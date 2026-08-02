@@ -1,6 +1,7 @@
 # OpenFOAM 工作流免参数脚本
 
-这些脚本是通用模板，不绑定具体算例。供“虚拟环境已经激活”的终端使用。首次使用只编辑：
+这些脚本是通用模板，不绑定具体算例。同时支持已激活虚拟环境和未激活的系统
+Python 3.10-3.13。首次使用只编辑：
 
 1. 从 `workflow.conf` 复制出的 `workflow.local.conf`：算例、OpenFOAM、权限、模型和超时。
 2. `request.md`：首次工况与计算需求。
@@ -16,7 +17,9 @@ nano workflow.local.conf
 ```
 
 `workflow.local.conf` 被 Git 忽略且由脚本优先读取，避免把本机路径提交到仓库。模板中的
-`PROJECT_DIR` 会从脚本位置自动推导，`EXPECTED_VIRTUAL_ENV` 默认采用当前环境。必须把
+`PROJECT_DIR` 会从脚本位置自动推导。默认 `PYTHON_ENV_MODE="venv"`；使用系统 Python 时改为
+`PYTHON_ENV_MODE="system"`、`PYTHON_COMMAND="python3"`、`EXPECTED_VIRTUAL_ENV=""`，并先
+`deactivate`。必须把
 `CASE_DIR` 和 `OPENFOAM_BASHRC` 占位符改为真实绝对路径；`RUNNER_SCRIPTS` 默认空数组，只按
 当前算例明确授权。项目自测 `./test_project.sh` 不依赖这些算例路径。
 

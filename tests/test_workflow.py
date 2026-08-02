@@ -166,7 +166,10 @@ class WorkflowTests(unittest.TestCase):
             path = scripts / name
             self.assertTrue(path.is_file(), name)
             self.assertTrue(path.stat().st_mode & 0o100, name)
-        self.assertIn("CASE_DIR=", (scripts / "workflow.conf").read_text())
+        workflow_config = (scripts / "workflow.conf").read_text()
+        self.assertIn("CASE_DIR=", workflow_config)
+        self.assertIn('PYTHON_ENV_MODE="venv"', workflow_config)
+        self.assertIn('PYTHON_COMMAND="python3"', workflow_config)
         self.assertIn("EDIT_REQUIRED", (scripts / "request.md").read_text())
         self.assertIn("EDIT_REQUIRED", (scripts / "adjustment.md").read_text())
 
@@ -186,6 +189,8 @@ class WorkflowTests(unittest.TestCase):
             self.assertTrue(paths["submit_script"].stat().st_mode & 0o100)
             submit_script = paths["submit_script"].read_text()
             self.assertIn("AUTO_INITIALIZE=true", submit_script)
+            self.assertIn('PYTHON_ENV_MODE="venv"', submit_script)
+            self.assertIn('PYTHON_COMMAND="python3"', submit_script)
             self.assertIn("--initialize-only", submit_script)
             self.assertIn('workflow_config="$CASE_DIR/task/workflow.json"', submit_script)
             event = append_event(case, {"task_id": "t", "from": "coder"})

@@ -8,9 +8,11 @@ load_openfoam_environment
 
 printf 'PROJECT_DIR=%s\n' "$PROJECT_DIR"
 printf 'CASE_DIR=%s\n' "$CASE_DIR"
-printf 'VIRTUAL_ENV=%s\n' "$VIRTUAL_ENV"
-printf 'Python: '
-python --version
+printf 'PYTHON_ENV_MODE=%s\n' "$PYTHON_ENV_MODE"
+printf 'VIRTUAL_ENV=%s\n' "${VIRTUAL_ENV:-<not-active>}"
+printf 'Python command: %s (%s)\n' "$PYTHON_COMMAND" "$(command -v "$PYTHON_COMMAND")"
+printf 'Python version: '
+"$PYTHON_COMMAND" --version
 printf 'Codex: '
 codex --version
 printf 'OpenFOAM: %s (%s)\n' "$WM_PROJECT_VERSION" "$WM_PROJECT_DIR"

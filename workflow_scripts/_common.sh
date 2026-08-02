@@ -18,7 +18,10 @@ fi
 # shellcheck disable=SC1090
 source "$WORKFLOW_CONFIG"
 
-# Backward-compatible defaults for workflow.conf files created before timestep tuning.
+# Backward-compatible defaults for workflow.conf files created before newer options.
+: "${PYTHON_ENV_MODE:=venv}"
+: "${PYTHON_COMMAND:=python3}"
+: "${EXPECTED_VIRTUAL_ENV:=}"
 : "${TIMESTEP_APPLY:=false}"
 : "${TIMESTEP_FIXED_MAX_CO:=}"
 : "${TIMESTEP_FIXED_DELTA_T:=}"
@@ -66,6 +69,10 @@ validate_relative_path() {
 }
 
 validate_config() {
+    [[ "$PYTHON_ENV_MODE" == "venv" || "$PYTHON_ENV_MODE" == "system" ]] || \
+        die "PYTHON_ENV_MODE 必须设置为 venv 或 system。"
+    [[ -n "$PYTHON_COMMAND" && "$PYTHON_COMMAND" != *[[:space:]]* ]] || \
+        die "PYTHON_COMMAND 必须是不含参数的命令名或绝对路径。"
     [[ "$CASE_DIR" == /* ]] || die "CASE_DIR 必须是绝对路径。"
     [[ "$PROJECT_DIR" == /* ]] || die "PROJECT_DIR 必须是绝对路径。"
     [[ -d "$PROJECT_DIR" ]] || die "项目目录不存在: $PROJECT_DIR"
@@ -123,13 +130,23 @@ validate_config() {
 }
 
 require_active_environment() {
-    [[ -n "${VIRTUAL_ENV:-}" ]] || \
-        die "当前未激活 Python 虚拟环境；请先 source 对应 activate。"
-    if [[ -n "$EXPECTED_VIRTUAL_ENV" && "$VIRTUAL_ENV" != "$EXPECTED_VIRTUAL_ENV" ]]; then
-        die "当前虚拟环境为 $VIRTUAL_ENV，预期为 $EXPECTED_VIRTUAL_ENV。"
+    if [[ "$PYTHON_ENV_MODE" == "venv" ]]; then
+        [[ -n "${VIRTUAL_ENV:-}" ]] || \
+            die "当前配置为 venv，但未激活 Python 虚拟环境。"
+        if [[ -n "$EXPECTED_VIRTUAL_ENV" && \
+              "$VIRTUAL_ENV" != "$EXPECTED_VIRTUAL_ENV" ]]; then
+            die "当前虚拟环境为 $VIRTUAL_ENV，预期为 $EXPECTED_VIRTUAL_ENV。"
+        fi
+    elif [[ -n "${VIRTUAL_ENV:-}" ]]; then
+        die "当前配置为 system，但检测到已激活虚拟环境 $VIRTUAL_ENV；请先 deactivate。"
     fi
+    command -v "$PYTHON_COMMAND" >/dev/null || \
+        die "环境中找不到 Python 解释器: $PYTHON_COMMAND"
+    "$PYTHON_COMMAND" -c \
+        'import sys; raise SystemExit(0 if (3, 10) <= sys.version_info < (3, 14) else 1)' || \
+        die "Python 版本必须为 3.10-3.13: $($PYTHON_COMMAND --version 2>&1)"
     local command_name
-    for command_name in python codex openfoam-team; do
+    for command_name in codex openfoam-team; do
         command -v "$command_name" >/dev/null || die "环境中找不到命令: $command_name"
     done
 }
@@ -213,7 +230,7 @@ runs_json() {
 latest_active_run_id() {
     local value
     value=$(runs_json)
-    python -c 'import json,sys
+    "$PYTHON_COMMAND" -c 'import json,sys
 runs=json.load(sys.stdin)
 active={"queued","running","stop_requested"}
 print(next((r["run_id"] for r in runs if r.get("status") in active), ""))' <<<"$value"
@@ -222,7 +239,7 @@ print(next((r["run_id"] for r in runs if r.get("status") in active), ""))' <<<"$
 latest_log_path() {
     local value
     value=$(runs_json)
-    python -c 'import json,sys
+    "$PYTHON_COMMAND" -c 'import json,sys
 runs=json.load(sys.stdin)
 print(runs[0].get("log_path", "") if runs else "")' <<<"$value"
 }

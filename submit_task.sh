@@ -13,8 +13,11 @@ fi
 
 # ======================== 修改以下参数 ========================
 
-# Python 虚拟环境激活脚本路径。
-# 将该工作流复制到其他计算机后，需要修改此路径。
+# Python 环境模式：venv 需要激活脚本；system 直接使用本机 Python。
+PYTHON_ENV_MODE="venv"
+# 解释器命令或绝对路径，必须为 Python 3.10-3.13。
+PYTHON_COMMAND="python3"
+# venv 模式必填；system 模式必须留空。
 VENV_ACTIVATE="/absolute/path/to/python310-venv/bin/activate"
 
 # 当前算例所使用的 OpenFOAM 环境配置文件。
@@ -119,12 +122,27 @@ TASK_REQUEST
 
 # ====================== 以下内容通常无需修改 ======================
 
-for required_file in "$VENV_ACTIVATE" "$OPENFOAM_BASHRC"; do
-    if [[ ! -f "$required_file" ]]; then
-        printf '环境文件不存在: %s\n' "$required_file" >&2
+if [[ "$PYTHON_ENV_MODE" != "venv" && "$PYTHON_ENV_MODE" != "system" ]]; then
+    printf 'PYTHON_ENV_MODE 必须设置为 venv 或 system。\n' >&2
+    exit 2
+fi
+if [[ -z "$PYTHON_COMMAND" || "$PYTHON_COMMAND" == *[[:space:]]* ]]; then
+    printf 'PYTHON_COMMAND 必须是不含参数的命令名或绝对路径。\n' >&2
+    exit 2
+fi
+if [[ "$PYTHON_ENV_MODE" == "venv" ]]; then
+    [[ -f "$VENV_ACTIVATE" ]] || {
+        printf '虚拟环境激活文件不存在: %s\n' "$VENV_ACTIVATE" >&2
         exit 2
-    fi
-done
+    }
+elif [[ -n "$VENV_ACTIVATE" ]]; then
+    printf 'system 模式下 VENV_ACTIVATE 必须留空。\n' >&2
+    exit 2
+fi
+if [[ ! -f "$OPENFOAM_BASHRC" ]]; then
+    printf 'OpenFOAM 环境文件不存在: %s\n' "$OPENFOAM_BASHRC" >&2
+    exit 2
+fi
 
 if [[ ! -d "$CASE_DIR" ]]; then
     printf '算例目录不存在: %s\n' "$CASE_DIR" >&2
@@ -179,10 +197,17 @@ done
 # 仅在加载环境时临时关闭 errexit/nounset，随后检查返回码并恢复严格模式。
 set +eu
 
-# 加载 Python 虚拟环境
-# shellcheck disable=SC1090
-source "$VENV_ACTIVATE"
-venv_source_status=$?
+# 按选定模式加载 Python 环境。
+python_source_status=0
+if [[ "$PYTHON_ENV_MODE" == "venv" ]]; then
+    # shellcheck disable=SC1090
+    source "$VENV_ACTIVATE"
+    python_source_status=$?
+elif [[ -n "${VIRTUAL_ENV:-}" ]]; then
+    printf 'system 模式检测到已激活虚拟环境 %s；请先 deactivate。\n' \
+        "$VIRTUAL_ENV" >&2
+    exit 2
+fi
 
 # 加载 OpenFOAM 环境
 # shellcheck disable=SC1090
@@ -191,9 +216,9 @@ openfoam_source_status=$?
 
 set -eu
 
-if (( venv_source_status != 0 || openfoam_source_status != 0 )); then
-    printf '环境加载失败: venv=%s, OpenFOAM=%s\n' \
-        "$venv_source_status" "$openfoam_source_status" >&2
+if (( python_source_status != 0 || openfoam_source_status != 0 )); then
+    printf '环境加载失败: Python=%s, OpenFOAM=%s\n' \
+        "$python_source_status" "$openfoam_source_status" >&2
     exit 2
 fi
 
@@ -203,7 +228,17 @@ if [[ -z "${WM_PROJECT_DIR:-}" ]]; then
 fi
 
 
-# 检查必要命令是否存在
+# 检查 Python 版本和必要命令。
+if ! command -v "$PYTHON_COMMAND" >/dev/null; then
+    printf '环境中找不到 Python 解释器: %s\n' "$PYTHON_COMMAND" >&2
+    exit 2
+fi
+if ! "$PYTHON_COMMAND" -c \
+    'import sys; raise SystemExit(0 if (3, 10) <= sys.version_info < (3, 14) else 1)'; then
+    printf 'Python 版本必须为 3.10-3.13: %s\n' \
+        "$("$PYTHON_COMMAND" --version 2>&1)" >&2
+    exit 2
+fi
 for required_command in codex openfoam-team; do
     if ! command -v "$required_command" >/dev/null; then
         printf '环境中找不到必要命令: %s\n' "$required_command" >&2

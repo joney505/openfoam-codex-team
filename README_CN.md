@@ -14,15 +14,26 @@
 
 ## 快速开始
 
-### 1. 激活 Python 环境并安装
+### 1. 选择 Python 环境并安装
 
 要求 Python 3.10-3.13、LangGraph 1.x、Codex CLI 和可用的 OpenFOAM 环境。
+虚拟环境方式（默认）：
 
 ```bash
 cd /path/to/openfoam-codex-team
 source /path/to/python310-venv/bin/activate
 python -m pip install -e .
 codex --version
+openfoam-team --help
+```
+
+目标电脑的系统 Python 及依赖已就绪时，可不激活虚拟环境：
+
+```bash
+deactivate 2>/dev/null || true
+cd /path/to/openfoam-codex-team
+python3 -m pip install --user -e . --no-deps --no-build-isolation
+export PATH="$HOME/.local/bin:$PATH"
 openfoam-team --help
 ```
 
@@ -46,7 +57,20 @@ OPENFOAM_BASHRC="/absolute/path/to/OpenFOAM/etc/bashrc"
 RUNNER_SCRIPTS=("run.sh")  # 只列出允许 runnner 修改的脚本；无授权时使用 ()
 ```
 
-`PROJECT_DIR` 默认从脚本位置推导，`EXPECTED_VIRTUAL_ENV` 默认采用当前已激活环境。
+二选一配置 Python 模式：
+
+```bash
+# 已激活虚拟环境
+PYTHON_ENV_MODE="venv"
+PYTHON_COMMAND="python3"
+
+# 或直接使用系统 Python（执行前不能有活动虚拟环境）
+PYTHON_ENV_MODE="system"
+PYTHON_COMMAND="python3"
+EXPECTED_VIRTUAL_ENV=""
+```
+
+`PROJECT_DIR` 默认从脚本位置推导。
 
 ### 3. 检查并初始化
 
@@ -249,14 +273,14 @@ analyzer。恢复机制不会伪造计算继续，是否从最新时间重启仍
 
 复制项目源码，不复制 `.venv`、Codex 凭据或 OpenFOAM 安装目录。目标电脑需要：
 
-1. 安装/准备 Python 3.10-3.13 虚拟环境。
-2. `python -m pip install -e /path/to/openfoam-codex-team`。
+1. 选择 Python 3.10-3.13 虚拟环境或系统 Python 模式。
+2. 使用选定解释器安装本项目；已有依赖可加 `--no-deps --no-build-isolation`。
 3. 安装并登录 Codex CLI。
 4. 安装对应发行版的 OpenFOAM。
 5. 复制 `workflow_scripts/workflow.conf` 为 `workflow.local.conf`，再编辑本机配置。
 6. 算例若同时复制，重新执行 `./initialize.sh` 更新绝对路径。
 
-默认 Python 3.10、已有虚拟环境和离线安装的完整命令见完整操作手册。
+默认 Python 3.10、虚拟环境、系统 Python 和离线安装的完整命令见完整操作手册。
 
 ## 角色、模型和 API
 
@@ -273,7 +297,7 @@ analyzer。恢复机制不会伪造计算继续，是否从最新时间重启仍
 
 ## 验证
 
-在已激活项目虚拟环境中执行：
+使用已选定的 Python 环境执行（虚拟环境或系统 Python 均可）：
 
 ```bash
 cd /path/to/openfoam-codex-team/workflow_scripts
