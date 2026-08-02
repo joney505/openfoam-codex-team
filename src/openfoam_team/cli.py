@@ -1,0 +1,227 @@
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+from typing import Optional, Sequence
+
+from .run_store import RunStore
+from .service import make_service_files
+from .storage import initialize_case, load_config, validate_case_relative
+from .timestep import review_timestep
+from .watcher import recover_active, request_stop
+from .workflow import submit
+
+
+def parser() -> argparse.ArgumentParser:
+    result = argparse.ArgumentParser(prog="openfoam-team")
+    commands = result.add_subparsers(dest="command", required=True)
+    init = commands.add_parser("init", help="initialize task/ and log/ in a case")
+    init.add_argument("--case", required=True, type=Path)
+    init.add_argument(
+        "--runner-script",
+        action="append",
+        default=[],
+        help="case-relative script runnner may edit; repeat as needed",
+    )
+    init.add_argument(
+        "--solver-workspace",
+        default="localSolver",
+        help="case-relative directory reserved for custom solver source/build/bin",
+    )
+    init.add_argument(
+        "--openfoam-bashrc",
+        default="",
+        help="absolute OpenFOAM bashrc path used by the recovery service",
+    )
+    run = commands.add_parser("submit", help="submit a condition and requirement")
+    run.add_argument("--case", required=True, type=Path)
+    request_group = run.add_mutually_exclusive_group(required=True)
+    request_group.add_argument("--request")
+    request_group.add_argument("--request-file", type=Path)
+    run.add_argument("--max-cycles", type=int, default=3)
+    run.add_argument("--model", default=None)
+    run.add_argument(
+        "--allow-solver-compile",
+        action="store_true",
+        help="explicitly authorize coder to compile only inside solver_workspace",
+    )
+    run.add_argument(
+        "--run-timeout",
+        type=int,
+        default=None,
+        help="enforce a watcher timeout in seconds for runs created by this task",
+    )
+    show = commands.add_parser("status", help="show workflow configuration")
+    show.add_argument("--case", required=True, type=Path)
+    runs = commands.add_parser("runs", help="list persistent calculation runs")
+    runs.add_argument("--case", required=True, type=Path)
+    runs.add_argument("--run-id")
+    stop = commands.add_parser("stop", help="request a monitored run to stop")
+    stop.add_argument("--case", required=True, type=Path)
+    stop.add_argument("--run-id", required=True)
+    recover = commands.add_parser("recover", help="recover watchers and handlers")
+    recover.add_argument("--case", required=True, type=Path)
+    service = commands.add_parser(
+        "make-service", help="write systemd user service/timer into task/"
+    )
+    service.add_argument("--case", required=True, type=Path)
+    timestep = commands.add_parser(
+        "timestep-review", help="analyze and optionally tune a running case"
+    )
+    timestep.add_argument("--case", required=True, type=Path)
+    timestep.add_argument("--run-id")
+    timestep.add_argument("--apply", action="store_true")
+    fixed = timestep.add_mutually_exclusive_group()
+    fixed.add_argument("--fixed-max-co", type=float)
+    fixed.add_argument("--fixed-delta-t", type=float)
+    timestep.add_argument("--window-steps", type=int, default=200)
+    timestep.add_argument("--min-max-co", type=float, default=0.05)
+    timestep.add_argument("--max-max-co", type=float, default=0.8)
+    timestep.add_argument("--max-increase-factor", type=float, default=1.2)
+    timestep.add_argument("--verify-steps", type=int, default=50)
+    timestep.add_argument("--verify-timeout", type=int, default=600)
+    timestep.add_argument("--no-auto-verify", action="store_true")
+    timestep.add_argument("--no-auto-rollback", action="store_true")
+    timestep.add_argument("--model")
+    timestep.add_argument("--review-force-coeffs", action="store_true")
+    timestep.add_argument("--configure-force-coeffs", action="store_true")
+    timestep.add_argument("--force-patch", action="append", default=[])
+    timestep.add_argument("--force-rho-inf", type=float)
+    timestep.add_argument("--force-u-inf", type=float)
+    timestep.add_argument("--force-area-ref", type=float)
+    timestep.add_argument("--force-length-ref", type=float)
+    timestep.add_argument("--force-center", nargs=3, type=float)
+    timestep.add_argument("--force-lift-dir", nargs=3, type=float)
+    timestep.add_argument("--force-drag-dir", nargs=3, type=float)
+    timestep.add_argument("--force-pitch-axis", nargs=3, type=float)
+    timestep.add_argument("--force-write-interval", type=int, default=1)
+    timestep.add_argument("--force-window-samples", type=int, default=200)
+    return result
+
+
+def main(argv: Optional[Sequence[str]] = None) -> None:
+    args = parser().parse_args(argv)
+    case_dir = args.case.expanduser().resolve()
+    if args.command == "init":
+        for item in args.runner_script:
+            candidate = Path(item)
+            if candidate.is_absolute() or ".." in candidate.parts:
+                raise SystemExit(f"runner script must be case-relative: {item}")
+        bashrc = args.openfoam_bashrc
+        if bashrc:
+            bashrc_path = Path(bashrc).expanduser().resolve()
+            if not bashrc_path.is_file():
+                raise SystemExit(f"OpenFOAM bashrc does not exist: {bashrc_path}")
+            bashrc = str(bashrc_path)
+        try:
+            validate_case_relative(args.solver_workspace, "solver workspace")
+            paths = initialize_case(
+                case_dir,
+                args.runner_script,
+                bashrc,
+                args.solver_workspace,
+            )
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
+        RunStore(case_dir)
+        print(json.dumps({key: str(value) for key, value in paths.items()}, indent=2))
+        return
+    if args.command == "status":
+        print(json.dumps(load_config(case_dir), ensure_ascii=False, indent=2))
+        return
+    if args.command == "runs":
+        store = RunStore(case_dir)
+        value = store.get(args.run_id) if args.run_id else store.list()
+        print(json.dumps(value, ensure_ascii=False, indent=2))
+        return
+    if args.command == "stop":
+        print(
+            json.dumps(
+                request_stop(case_dir, args.run_id), ensure_ascii=False, indent=2
+            )
+        )
+        return
+    if args.command == "recover":
+        print(json.dumps(recover_active(case_dir), ensure_ascii=False, indent=2))
+        return
+    if args.command == "make-service":
+        try:
+            files = make_service_files(case_dir)
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
+        print(
+            json.dumps(
+                {key: str(value) for key, value in files.items()},
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return
+    if args.command == "timestep-review":
+        try:
+            force_coeffs_options = None
+            if args.review_force_coeffs or args.configure_force_coeffs:
+                force_coeffs_options = {
+                    "review": True,
+                    "configure": args.configure_force_coeffs,
+                    "patches": args.force_patch,
+                    "rho_inf": args.force_rho_inf,
+                    "u_inf": args.force_u_inf,
+                    "area_ref": args.force_area_ref,
+                    "length_ref": args.force_length_ref,
+                    "center_of_rotation": args.force_center,
+                    "lift_direction": args.force_lift_dir,
+                    "drag_direction": args.force_drag_dir,
+                    "pitch_axis": args.force_pitch_axis,
+                    "write_interval": args.force_write_interval,
+                    "window_samples": args.force_window_samples,
+                }
+            value = review_timestep(
+                case_dir,
+                args.run_id,
+                apply=args.apply,
+                fixed_max_co=args.fixed_max_co,
+                fixed_delta_t=args.fixed_delta_t,
+                window_steps=args.window_steps,
+                min_max_co=args.min_max_co,
+                max_max_co=args.max_max_co,
+                max_increase_factor=args.max_increase_factor,
+                verify_steps=args.verify_steps,
+                verify_timeout=args.verify_timeout,
+                auto_verify=not args.no_auto_verify,
+                auto_rollback=not args.no_auto_rollback,
+                model=args.model,
+                force_coeffs_options=force_coeffs_options,
+            )
+        except (KeyError, OSError, ValueError, RuntimeError) as exc:
+            raise SystemExit(str(exc)) from exc
+        print(json.dumps(value, ensure_ascii=False, indent=2))
+        return
+    request = args.request
+    if args.request_file:
+        request = args.request_file.read_text(encoding="utf-8")
+    if args.max_cycles < 1:
+        raise SystemExit("--max-cycles must be >= 1")
+    if args.run_timeout is not None:
+        if args.run_timeout < 0:
+            raise SystemExit("--run-timeout must be >= 0")
+        request += (
+            f"\n\n编排器附加运行约束：watcher 超时设置为 {args.run_timeout} 秒；"
+            "runnner 必须在 timeout_seconds 中使用该数值。"
+        )
+    root = Path(__file__).resolve().parents[2]
+    result = submit(
+        case_dir,
+        request.strip(),
+        schema_path=root / "schemas" / "agent_result.schema.json",
+        max_cycles=args.max_cycles,
+        model=args.model,
+        run_timeout=args.run_timeout,
+        compile_allowed=args.allow_solver_compile,
+    )
+    print(json.dumps(dict(result), ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

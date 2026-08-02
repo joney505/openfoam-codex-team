@@ -1,0 +1,283 @@
+# OpenFOAM Codex 三 Agent 工作流
+
+面向 WSL2/Linux 的 LangGraph 1.x 工作流，通过已登录的 Codex CLI 调用三个权限隔离角色：
+
+- `coder`：编写和修改算例、运行脚本，执行有界字典/网格验证，不承担完整计算。
+- `runnner`：只确定运行命令并交给 watcher，不分析日志，不修改算例输入。
+- `analyzer`：只读分析日志和结果，提出修复、时间步调整或回滚意见。
+
+非 AI watcher 在独立进程组中运行 OpenFOAM，记录 PID、心跳、超时和退出码。正常完成、失败、
+超时、人工停止和进程中断都会自动唤醒 analyzer。角色名 `runnner` 按既有接口保留三个 `n`。
+
+> 日常使用从“快速开始”和“常用命令”开始。安装迁移、权限细节和故障处理见
+> [完整操作手册.md](完整操作手册.md)。
+
+## 快速开始
+
+### 1. 激活 Python 环境并安装
+
+要求 Python 3.10-3.13、LangGraph 1.x、Codex CLI 和可用的 OpenFOAM 环境。
+
+```bash
+cd /path/to/openfoam-codex-team
+source /path/to/python310-venv/bin/activate
+python -m pip install -e .
+codex --version
+openfoam-team --help
+```
+
+### 2. 配置一个算例
+
+复制通用模板为本机配置，再编辑本机文件：
+
+```bash
+cd /path/to/openfoam-codex-team/workflow_scripts
+cp workflow.conf workflow.local.conf
+nano workflow.local.conf
+```
+
+`workflow.local.conf` 已被 Git 忽略，脚本会优先读取它；因此切换算例不会污染项目提交。
+
+至少填写：
+
+```bash
+CASE_DIR="/absolute/path/to/CASE"
+OPENFOAM_BASHRC="/absolute/path/to/OpenFOAM/etc/bashrc"
+RUNNER_SCRIPTS=("run.sh")  # 只列出允许 runnner 修改的脚本；无授权时使用 ()
+```
+
+`PROJECT_DIR` 默认从脚本位置推导，`EXPECTED_VIRTUAL_ENV` 默认采用当前已激活环境。
+
+### 3. 检查并初始化
+
+```bash
+./check_environment.sh
+./initialize.sh
+```
+
+初始化只创建/更新算例内的 `task/`、`log/` 和受限 `localSolver/` 工作区，不运行求解器。
+
+### 4. 填写并提交任务
+
+编辑 [request.md](workflow_scripts/request.md)，删除 `EDIT_REQUIRED` 标记后执行：
+
+```bash
+./submit_task.sh
+```
+
+任务必须明确工况、单位、边界条件、网格、求解器能力、成功标准、计算授权、资源和停止条件。
+
+### 5. 查看状态
+
+```bash
+./show_status.sh
+./list_runs.sh
+./monitor.sh
+```
+
+`monitor.sh` 中按 `Ctrl-C` 只退出显示，不停止计算。需要停止已登记的 run 时使用
+`./stop_run.sh`。
+
+## 常用命令
+
+所有脚本均直接执行，不使用 `. script.sh` 或 `source script.sh`。
+
+| 目的 | 命令 | 说明 |
+|---|---|---|
+| 环境检查 | `./check_environment.sh` | 检查虚拟环境、Codex、OpenFOAM 和算例配置 |
+| 初始化 | `./initialize.sh` | 创建或更新 `task/workflow.json` |
+| 首次任务 | `./submit_task.sh` | 提交 `request.md` |
+| 调整任务 | `./submit_adjustment.sh` | 提交 `adjustment.md` |
+| 时间步审查 | `./review_timestep.sh` | 默认只建议，可显式授权应用和回滚 |
+| 状态摘要 | `./show_status.sh` | 显示配置、runs 和最近历史 |
+| run 列表 | `./list_runs.sh` | 可通过 `TARGET_RUN_ID` 指定 run |
+| 持续监控 | `./monitor.sh` | 只读跟踪历史、事件和日志 |
+| 停止计算 | `./stop_run.sh` | 停止指定或最新活动 run |
+| 恢复扫描 | `./recover.sh` | 恢复 watcher 或补做终态处理 |
+| 安装恢复服务 | `./install_recovery_service.sh` | 安装 systemd user timer |
+| 服务状态 | `./service_status.sh` | 查看恢复 timer |
+| 项目自测 | `./test_project.sh` | 不依赖具体算例配置 |
+
+脚本参数、副作用和 `forceCoeffs` 配置见
+[workflow_scripts/README.md](workflow_scripts/README.md)。
+
+## 工作流路线
+
+```text
+human -> coder -> runnner -> watcher -> analyzer -> human
+                   ^                       |
+                   +-------- coder <-------+ 需要修复/重跑
+
+running log -> analyzer -> coder 审核 -> 受限 controlDict 修改
+                                   -> 后台复查 -> 必要时回滚
+```
+
+准备阶段在前台运行；watcher 接管后，提交命令返回终端，计算继续在后台。退出码为 0 只代表
+命令正常结束，最终是否满足收敛、守恒和用户成功标准由 analyzer 判断。
+
+## 算例内数据
+
+```text
+CASE/
+├── log/                              # 所有运行、验证和编译日志
+├── localSolver/                      # 可配置名称；只允许本地求解器源码/二进制
+│   ├── src/
+│   └── bin/
+└── task/
+    ├── events.jsonl                  # Agent 机器通信
+    ├── history.md                    # 仅供人类阅读，Agent 禁止读取
+    ├── runs.jsonl                    # watcher 生命周期事件
+    ├── timestep-tuning.jsonl         # 时间步建议、应用和复查记录
+    ├── timestep-snapshots/           # controlDict 调整前快照
+    ├── workflow.json                 # 算例工作流配置
+    ├── workflow.sqlite3              # LangGraph checkpoint
+    ├── runs.sqlite3                  # run 状态数据库
+    └── .runtime/                     # Codex trace、结果和 watcher 日志
+```
+
+`history.md` 使用 `Asia/Shanghai` 时间，格式为：
+
+```text
+年-月-日-时-分-秒/(署名)
+内容
+```
+
+## 发布调整
+
+上一轮终止后编辑 [adjustment.md](workflow_scripts/adjustment.md)，写清：
+
+- 关联的 task/run ID 和具体日志。
+- 保持不变的几何、物性和边界条件。
+- 修改目标、原因和新值。
+- 是否允许停止、重启、完整计算或本地编译。
+- 调整后的验证标准。
+
+删除 `EDIT_REQUIRED` 后执行：
+
+```bash
+./submit_adjustment.sh
+```
+
+默认禁止在已有活动 run 时提交普通调整，避免修改正在使用的算例输入。
+
+## 运行中时间步审查
+
+默认仅获取建议：
+
+```bash
+TIMESTEP_APPLY=false
+TIMESTEP_FIXED_MAX_CO=""
+TIMESTEP_FIXED_DELTA_T=""
+./review_timestep.sh
+```
+
+允许 coder 审核后应用，并自动复查和回滚：
+
+```bash
+TIMESTEP_APPLY=true
+TIMESTEP_AUTO_VERIFY=true
+TIMESTEP_AUTO_ROLLBACK=true
+./review_timestep.sh
+```
+
+人类固定值在 `workflow.local.conf` 中填写，二者互斥：
+
+```bash
+TIMESTEP_FIXED_MAX_CO="0.5"      # 固定 maxCo，deltaT 项保持空
+TIMESTEP_FIXED_DELTA_T="0.0001" # 固定 deltaT，maxCo 项保持空
+```
+
+时间步审查适用于 laminar、RAS 和 LES，并预留拉格朗日颗粒判据：
+
+- 公共指标：Courant 数、逐场残差、连续性误差、迭代成本、fatal/NaN。
+- RAS：额外检查 `k/epsilon/omega/nut` 和 bounding。
+- LES：比较统计窗口和频谱，不要求瞬时相位逐点重合。
+- Lagrangian：检查颗粒 Courant 数、parcel 数量/质量、丢失颗粒和跟踪失败；物理出口逸出、
+  壁面捕集和注入不能仅凭数量变化判错。
+
+## forceCoeffs 审查
+
+工作流先识别 Foundation 或 ESI/OpenCFD，再检查本机 `FOAM_LIBBIN/libforces.so` 是否包含
+`forceCoeffs` 注册符号。能力不足时自动跳过，不配置、不读取也不调用该 function object。
+
+项目模板默认：
+
+```bash
+FORCE_COEFFS_REVIEW=true
+FORCE_COEFFS_CONFIGURE=false
+```
+
+只有确认 patches、密度、速度、参考面积/长度、中心和方向均正确后，才可将
+`FORCE_COEFFS_CONFIGURE=true`。活动算例还必须满足 `runTimeModifiable=true`；否则保持文件
+不变并报告需要重启。
+
+analyzer 可比较 `Cd` 均值、`Cl RMS`、峰值、频率和 Strouhal 估计。频率窗口至少覆盖五个
+参考对流时间 `lRef/UInf`。单个窗口不能证明时间步独立性或物理有效性。
+
+## 自动恢复
+
+手动扫描：
+
+```bash
+./recover.sh
+```
+
+需要 WSL/systemd 重启后定时扫描：
+
+```bash
+./install_recovery_service.sh
+./service_status.sh
+```
+
+若计算进程仍在而 watcher 丢失，恢复监控；若计算进程已经丢失，标记 `interrupted` 并唤醒
+analyzer。恢复机制不会伪造计算继续，是否从最新时间重启仍由算例策略决定。
+
+## 自定义求解器边界
+
+默认禁止编译。只有明确设置 `ALLOW_SOLVER_COMPILE=true` 或 CLI 使用
+`--allow-solver-compile` 才允许 coder 执行受审计的 `wmake`。
+
+- 源码、`Make/`、中间文件和二进制只能位于 `CASE/<solver_workspace>/`。
+- `Make/files` 的 `EXE` 必须指向 `<solver_workspace>/bin/`。
+- 禁止修改 OpenFOAM 安装树、写 `$FOAM_USER_APPBIN` 或使用 `sudo wmake`。
+- 禁止 Git remote、commit、push/pull/fetch、SSH/SCP、远程 rsync、curl/wget 上传。
+- runnner 对整个求解器工作区只读。
+
+完整审计规则见手册“自定义求解器”章节。
+
+## 复制到其他电脑
+
+复制项目源码，不复制 `.venv`、Codex 凭据或 OpenFOAM 安装目录。目标电脑需要：
+
+1. 安装/准备 Python 3.10-3.13 虚拟环境。
+2. `python -m pip install -e /path/to/openfoam-codex-team`。
+3. 安装并登录 Codex CLI。
+4. 安装对应发行版的 OpenFOAM。
+5. 复制 `workflow_scripts/workflow.conf` 为 `workflow.local.conf`，再编辑本机配置。
+6. 算例若同时复制，重新执行 `./initialize.sh` 更新绝对路径。
+
+默认 Python 3.10、已有虚拟环境和离线安装的完整命令见完整操作手册。
+
+## 角色、模型和 API
+
+- 角色职责：[prompts.py](src/openfoam_team/prompts.py)
+- LangGraph 路由：[workflow.py](src/openfoam_team/workflow.py)
+- Codex CLI 和 API 备用语法：[codex_backend.py](src/openfoam_team/codex_backend.py)
+- 角色结果 Schema：[agent_result.schema.json](schemas/agent_result.schema.json)
+- 时间步结果 Schema：[timestep_result.schema.json](schemas/timestep_result.schema.json)
+- 编译/上传审计：[compile_policy.py](src/openfoam_team/compile_policy.py)
+- forceCoeffs 能力与解析：[force_coeffs.py](src/openfoam_team/force_coeffs.py)
+
+临时模型通过 `workflow.local.conf` 的 `MODEL` 或 CLI `--model MODEL_ID` 指定。切换到 SDK/API 时必须
+保留相同的 `invoke(role, case_dir, prompt) -> dict` 契约、Schema、沙箱和 watcher 边界。
+
+## 验证
+
+在已激活项目虚拟环境中执行：
+
+```bash
+cd /path/to/openfoam-codex-team/workflow_scripts
+./test_project.sh
+```
+
+该脚本不依赖真实算例配置，会检查所有 Bash 脚本、JSON Schema、Python 编译和单元测试。

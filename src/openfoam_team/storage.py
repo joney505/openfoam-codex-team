@@ -1,0 +1,183 @@
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import shutil
+import uuid
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, Iterable, List
+from zoneinfo import ZoneInfo
+
+TZ = ZoneInfo("Asia/Shanghai")
+
+
+def now_iso() -> str:
+    return datetime.now(TZ).isoformat(timespec="seconds")
+
+
+def case_paths(case_dir: Path) -> Dict[str, Path]:
+    task_dir = case_dir / "task"
+    return {
+        "task": task_dir,
+        "log": case_dir / "log",
+        "events": task_dir / "events.jsonl",
+        "history": task_dir / "history.md",
+        "runs": task_dir / "runs.jsonl",
+        "database": task_dir / "workflow.sqlite3",
+        "runs_database": task_dir / "runs.sqlite3",
+        "runtime": task_dir / ".runtime",
+        "config": task_dir / "workflow.json",
+        "submit_script": task_dir / "submit_task.sh",
+    }
+
+
+def initialize_case(
+    case_dir: Path,
+    runner_scripts: Iterable[str],
+    openfoam_bashrc: str = "",
+    solver_workspace: str = "localSolver",
+) -> Dict[str, Path]:
+    if not case_dir.is_dir():
+        raise ValueError(f"Case directory does not exist: {case_dir}")
+    paths = case_paths(case_dir)
+    paths["task"].mkdir(exist_ok=True)
+    paths["log"].mkdir(exist_ok=True)
+    paths["runtime"].mkdir(exist_ok=True)
+    paths["events"].touch(exist_ok=True)
+    paths["history"].touch(exist_ok=True)
+    paths["runs"].touch(exist_ok=True)
+    solver_relative = validate_case_relative(solver_workspace, "solver workspace")
+    if solver_relative.parts[0] in {
+        "0",
+        "0.orig",
+        "constant",
+        "system",
+        "task",
+        "log",
+        "postProcessing",
+        ".git",
+    }:
+        raise ValueError(
+            "solver workspace must not overlap case inputs, logs, task metadata, or .git"
+        )
+    solver_root = case_dir / solver_relative
+    if solver_root.is_symlink():
+        raise ValueError("solver workspace must be a real directory, not a symlink")
+    (solver_root / "src").mkdir(parents=True, exist_ok=True)
+    (solver_root / "bin").mkdir(parents=True, exist_ok=True)
+    if case_dir.resolve() not in solver_root.resolve().parents:
+        raise ValueError("solver workspace resolves outside the case directory")
+    template = Path(__file__).resolve().parents[2] / "submit_task.sh"
+    if not paths["submit_script"].exists() and template.is_file():
+        shutil.copy2(template, paths["submit_script"])
+        paths["submit_script"].chmod(0o755)
+    if not openfoam_bashrc:
+        project_dir = os.environ.get("WM_PROJECT_DIR", "")
+        candidate = Path(project_dir) / "etc" / "bashrc" if project_dir else None
+        if candidate and candidate.is_file():
+            openfoam_bashrc = str(candidate)
+    config = {
+        "schema": "openfoam-codex-team/v3",
+        "case_dir": str(case_dir.resolve()),
+        "runner_editable_scripts": sorted(set(runner_scripts)),
+        "machine_communication": "task/events.jsonl",
+        "human_history": "task/history.md",
+        "simulation_logs": "log/",
+        "run_events": "task/runs.jsonl",
+        "state_database": "task/workflow.sqlite3",
+        "runs_database": "task/runs.sqlite3",
+        "openfoam_bashrc": openfoam_bashrc,
+        "solver_workspace": solver_relative.as_posix(),
+        "solver_source": (solver_relative / "src").as_posix(),
+        "solver_bin": (solver_relative / "bin").as_posix(),
+        "solver_compile_logs": "log/",
+        "git_remote_upload_allowed": False,
+    }
+    _atomic_json(paths["config"], config)
+    return paths
+
+
+def load_config(case_dir: Path) -> Dict[str, Any]:
+    path = case_paths(case_dir)["config"]
+    if not path.is_file():
+        raise ValueError(f"Case is not initialized; missing {path}")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def append_event(case_dir: Path, event: Dict[str, Any]) -> Dict[str, Any]:
+    record = {
+        "schema": "openfoam-agent-event/v1",
+        "event_id": str(uuid.uuid4()),
+        "timestamp": now_iso(),
+        **event,
+    }
+    path = case_paths(case_dir)["events"]
+    with path.open("a", encoding="utf-8") as stream:
+        fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
+        stream.write(
+            json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
+        )
+        stream.flush()
+        os.fsync(stream.fileno())
+        fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+    return record
+
+
+def append_history(case_dir: Path, agent: str, result: Dict[str, Any]) -> None:
+    stamp = datetime.now(TZ).strftime("%Y-%m-%d-%H-%M-%S")
+    lines = [
+        f"{stamp}/({agent})",
+        result["summary"],
+        f"状态：{result['status']}",
+    ]
+    for key, label in (
+        ("details", "详情"),
+        ("files_changed", "文件"),
+        ("commands", "命令"),
+        ("log_files", "日志"),
+    ):
+        values = result.get(key) or []
+        if values:
+            lines.append(f"{label}：")
+            lines.extend(f"- {value}" for value in values)
+    if result.get("next_request"):
+        lines.append(f"下一步：{result['next_request']}")
+    if result.get("run_command"):
+        lines.append(f"后台运行命令：{result['run_command']}")
+    if result.get("timeout_seconds"):
+        lines.append(f"运行超时：{result['timeout_seconds']} 秒")
+    path = case_paths(case_dir)["history"]
+    with path.open("a", encoding="utf-8") as stream:
+        fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
+        stream.write("\n".join(lines) + "\n\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+        fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+
+
+def read_events(case_dir: Path, task_id: str) -> List[Dict[str, Any]]:
+    records: List[Dict[str, Any]] = []
+    for line in case_paths(case_dir)["events"].read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        item = json.loads(line)
+        if item.get("task_id") == task_id:
+            records.append(item)
+    return records
+
+
+def validate_case_relative(value: str, label: str) -> Path:
+    candidate = Path(value)
+    if not value or candidate.is_absolute() or ".." in candidate.parts:
+        raise ValueError(f"{label} must be a non-empty case-relative path: {value}")
+    return candidate
+
+
+def _atomic_json(path: Path, value: Dict[str, Any]) -> None:
+    temp = path.with_suffix(path.suffix + ".tmp")
+    temp.write_text(
+        json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    temp.replace(path)

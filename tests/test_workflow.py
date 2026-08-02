@@ -1,0 +1,714 @@
+import json
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from openfoam_team.codex_backend import _read_trace_commands
+from openfoam_team.compile_policy import SolverSourceGuard, enforce_coder_policy
+from openfoam_team.force_coeffs import (
+    detect_force_coeffs_capability,
+    parse_force_coefficients,
+)
+from openfoam_team.guard import RunnerGuard
+from openfoam_team.run_store import RunStore
+from openfoam_team.service import make_service_files
+from openfoam_team.storage import append_event, append_history, initialize_case
+from openfoam_team.timestep import (
+    latest_pending_adjustment,
+    parse_solver_log,
+    read_timestep_controls,
+    review_timestep,
+    verify_timestep,
+)
+from openfoam_team.watcher import monitor_run
+from openfoam_team.workflow import (
+    _destination,
+    _invoke_persistent,
+    build_workflow,
+    continue_after_run,
+)
+
+
+def result(status, summary):
+    return {
+        "status": status,
+        "summary": summary,
+        "details": [],
+        "files_changed": [],
+        "commands": [],
+        "log_files": [],
+        "next_request": "",
+        "run_command": "",
+        "timeout_seconds": 0,
+    }
+
+
+class FakeBackend:
+    def invoke(self, role, case_dir, prompt):
+        if role == "coder":
+            return result("ready_for_run", "case ready")
+        if role == "runnner":
+            return result("completed", "run complete")
+        raise AssertionError(f"unexpected role: {role}")
+
+
+class FakeAnalyzerBackend:
+    def invoke(self, role, case_dir, prompt):
+        if role == "analyzer":
+            return result("validated", "validated result")
+        raise AssertionError(f"unexpected role: {role}")
+
+
+class FakeLaunchBackend:
+    def invoke(self, role, case_dir, prompt):
+        if role == "coder":
+            return result("ready_for_run", "case ready")
+        if role == "runnner":
+            value = result("launch_requested", "launch")
+            value["run_command"] = "true"
+            value["timeout_seconds"] = 5
+            return value
+        raise AssertionError(f"unexpected role: {role}")
+
+
+class FakeTimestepBackend:
+    def __init__(self):
+        self.recommendation = None
+
+    def invoke(self, role, case_dir, prompt):
+        if role == "analyzer":
+            value = {
+                "status": "proposal_ready",
+                "summary": "increase within configured limit",
+                "action": "set_max_co",
+                "max_co": 0.8,
+                "delta_t": None,
+                "risk_level": "low",
+                "evidence": ["stable recent window"],
+            }
+            self.recommendation = value
+            return dict(value)
+        if role == "coder":
+            value = json.loads(prompt.rsplit("建议：", 1)[1])
+            value["status"] = (
+                "rollback_approved"
+                if value["action"] == "rollback"
+                else "apply_approved"
+            )
+            return value
+        raise AssertionError(f"unexpected role: {role}")
+
+
+class WorkflowTests(unittest.TestCase):
+    def test_trace_audit_reads_only_executed_command(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            trace = root / "trace.jsonl"
+            events = [
+                {
+                    "item": {
+                        "type": "command_execution",
+                        "command": "sed -n '1,240p' SKILL.md",
+                        "aggregated_output": "wmake && git push origin main",
+                    }
+                },
+                {
+                    "item": {
+                        "type": "command_execution",
+                        "command": "sed -n '1,240p' SKILL.md",
+                        "aggregated_output": "completed",
+                    }
+                },
+                {
+                    "item": {
+                        "type": "command_execution",
+                        "command": ["git", "status", "--short"],
+                        "aggregated_output": "curl wget gcc",
+                    }
+                },
+            ]
+            trace.write_text("\n".join(json.dumps(event) for event in events))
+            commands = _read_trace_commands(trace)
+            self.assertEqual(
+                commands,
+                ["sed -n '1,240p' SKILL.md", "git status --short"],
+            )
+
+            case = root / "case"
+            case.mkdir()
+            initialize_case(case, [])
+            audited = result("ready_for_run", "safe trace")
+            audited["_trace_commands"] = commands
+            enforce_coder_policy(case, audited, "localSolver", False)
+            self.assertEqual(audited["status"], "ready_for_run")
+
+    def test_workflow_script_suite_is_complete_and_executable(self):
+        root = Path(__file__).resolve().parents[1]
+        scripts = root / "workflow_scripts"
+        expected = {
+            "check_environment.sh",
+            "initialize.sh",
+            "install_recovery_service.sh",
+            "list_runs.sh",
+            "monitor.sh",
+            "recover.sh",
+            "service_status.sh",
+            "show_status.sh",
+            "stop_run.sh",
+            "submit_adjustment.sh",
+            "submit_task.sh",
+            "test_project.sh",
+            "review_timestep.sh",
+        }
+        for name in expected:
+            path = scripts / name
+            self.assertTrue(path.is_file(), name)
+            self.assertTrue(path.stat().st_mode & 0o100, name)
+        self.assertIn("CASE_DIR=", (scripts / "workflow.conf").read_text())
+        self.assertIn("EDIT_REQUIRED", (scripts / "request.md").read_text())
+        self.assertIn("EDIT_REQUIRED", (scripts / "adjustment.md").read_text())
+
+    def test_routes(self):
+        self.assertEqual(_destination("coder", "ready_for_run"), "runnner")
+        self.assertEqual(_destination("runnner", "issue"), "analyzer")
+        self.assertEqual(_destination("runnner", "launch_requested"), "watcher")
+        self.assertEqual(_destination("analyzer", "proposal_ready"), "coder")
+        self.assertEqual(_destination("analyzer", "validated"), "human")
+        self.assertEqual(_destination("analyzer", "blocked"), "human")
+
+    def test_storage_and_history_signature(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            paths = initialize_case(case, ["run.sh"])
+            self.assertTrue(paths["submit_script"].is_file())
+            self.assertTrue(paths["submit_script"].stat().st_mode & 0o100)
+            submit_script = paths["submit_script"].read_text()
+            self.assertIn("AUTO_INITIALIZE=true", submit_script)
+            self.assertIn("--initialize-only", submit_script)
+            self.assertIn('workflow_config="$CASE_DIR/task/workflow.json"', submit_script)
+            event = append_event(case, {"task_id": "t", "from": "coder"})
+            self.assertEqual(event["schema"], "openfoam-agent-event/v1")
+            json.loads(paths["events"].read_text().strip())
+            result = {
+                "status": "ready_for_run",
+                "summary": "ready",
+                "details": [],
+                "files_changed": [],
+                "commands": [],
+                "log_files": [],
+                "next_request": "run",
+                "run_command": "",
+                "timeout_seconds": 0,
+            }
+            append_history(case, "coder", result)
+            self.assertIn("/(coder)\nready", paths["history"].read_text())
+
+    def test_runner_guard_restores_case_input_but_allows_log(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, ["run.sh"])
+            (case / "system").mkdir()
+            control = case / "system" / "controlDict"
+            control.write_text("original")
+            script = case / "run.sh"
+            script.write_text("old")
+            guard = RunnerGuard(case, ["run.sh"])
+            guard.capture()
+            control.write_text("forbidden")
+            script.write_text("allowed")
+            (case / "log" / "solver.log").write_text("runtime")
+            violations = guard.restore_violations()
+            self.assertEqual(violations, ["system/controlDict"])
+            self.assertEqual(control.read_text(), "original")
+            self.assertEqual(script.read_text(), "allowed")
+
+    def test_graph_runs_coder_then_runnner(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            state = {
+                "case_dir": str(case),
+                "task_id": "task-1",
+                "request": "prepare and run",
+                "cycle": 0,
+                "max_cycles": 3,
+                "last_agent": "human",
+                "last_status": "submitted",
+                "finished": False,
+                "result_summary": "",
+                "run_id": "",
+                "model": None,
+                "run_timeout": -1,
+                "compile_allowed": False,
+                "solver_workspace": "localSolver",
+            }
+            final = build_workflow(FakeBackend()).invoke(state)
+            self.assertEqual(final["last_agent"], "runnner")
+            self.assertEqual(final["last_status"], "completed")
+            history = (case / "task" / "history.md").read_text()
+            self.assertIn("/(coder)", history)
+            self.assertIn("/(runnner)", history)
+
+    def test_user_timeout_overrides_agent_timeout(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            state = {
+                "case_dir": str(case),
+                "task_id": "task-timeout",
+                "request": "run",
+                "cycle": 0,
+                "max_cycles": 2,
+                "last_agent": "human",
+                "last_status": "submitted",
+                "finished": False,
+                "result_summary": "",
+                "run_id": "",
+                "model": None,
+                "run_timeout": 99,
+                "compile_allowed": False,
+                "solver_workspace": "localSolver",
+            }
+            queued = {
+                "run_id": "run-1",
+                "log_path": "log/run-run-1.log",
+            }
+            with patch(
+                "openfoam_team.workflow.queue_and_spawn", return_value=queued
+            ) as call:
+                final = build_workflow(FakeLaunchBackend()).invoke(state)
+            self.assertEqual(call.call_args.kwargs["timeout_seconds"], 99)
+            self.assertEqual(final["run_id"], "run-1")
+
+    def test_sqlite_checkpoint_and_single_handler_claim(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            state = {
+                "case_dir": str(case),
+                "task_id": "checkpoint-task",
+                "request": "test",
+                "cycle": 0,
+                "max_cycles": 2,
+                "last_agent": "human",
+                "last_status": "submitted",
+                "finished": False,
+                "result_summary": "",
+                "run_id": "",
+                "model": None,
+                "run_timeout": -1,
+                "compile_allowed": False,
+                "solver_workspace": "localSolver",
+            }
+            _invoke_persistent(case, "thread-1", state, FakeBackend(), "coder", 12)
+            database = case / "task" / "workflow.sqlite3"
+            with sqlite3.connect(database) as connection:
+                count = connection.execute(
+                    "SELECT COUNT(*) FROM checkpoints"
+                ).fetchone()[0]
+            self.assertGreater(count, 0)
+            store = RunStore(case)
+            self.assertEqual(store.database, case / "task" / "runs.sqlite3")
+            self.assertNotEqual(store.database, database)
+            run = store.create("t", "test", "true", 0, 2, 0, None)
+            store.update(run["run_id"], status="completed", exit_code=0)
+            self.assertTrue(store.claim_handler(run["run_id"]))
+            self.assertFalse(store.claim_handler(run["run_id"]))
+            store.release_handler(run["run_id"], "retry")
+            self.assertTrue(store.claim_handler(run["run_id"]))
+
+    def test_legacy_runs_are_migrated_to_independent_database(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            store = RunStore(case)
+            legacy_run = store.create("legacy", "test", "true", 0, 2, 0, None)
+            with sqlite3.connect(store.database) as source:
+                source.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            legacy_database = case / "task" / "workflow.sqlite3"
+            legacy_database.write_bytes(store.database.read_bytes())
+            store.database.unlink()
+            migrated = RunStore(case)
+            self.assertEqual(migrated.get(legacy_run["run_id"])["task_id"], "legacy")
+            with sqlite3.connect(migrated.database) as connection:
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 1)
+
+    def test_launch_can_register_run_while_checkpoint_connection_is_open(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            RunStore(case)
+            state = {
+                "case_dir": str(case),
+                "task_id": "concurrent-sqlite-task",
+                "request": "launch a harmless command",
+                "cycle": 0,
+                "max_cycles": 2,
+                "last_agent": "human",
+                "last_status": "submitted",
+                "finished": False,
+                "result_summary": "",
+                "run_id": "",
+                "model": None,
+                "run_timeout": 5,
+                "compile_allowed": False,
+                "solver_workspace": "localSolver",
+            }
+            with patch("openfoam_team.watcher.spawn_watcher", return_value=12345):
+                final = _invoke_persistent(
+                    case,
+                    "concurrent-sqlite-thread",
+                    state,
+                    FakeLaunchBackend(),
+                    "coder",
+                    12,
+                )
+            self.assertEqual(final["last_status"], "launch_requested")
+            runs = RunStore(case).list()
+            self.assertEqual(len(runs), 1)
+            self.assertEqual(runs[0]["command"], "true")
+
+    def test_terminal_run_wakes_analyzer_once(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            store = RunStore(case)
+            run = store.create("task", "validate", "true", 0, 2, 0, None)
+            store.update(
+                run["run_id"],
+                status="completed",
+                exit_code=0,
+                termination_reason="done",
+            )
+            final = continue_after_run(case, run["run_id"], FakeAnalyzerBackend())
+            self.assertEqual(final["last_agent"], "analyzer")
+            self.assertEqual(final["last_status"], "validated")
+            self.assertIsNone(
+                continue_after_run(case, run["run_id"], FakeAnalyzerBackend())
+            )
+            self.assertIsNotNone(store.get(run["run_id"])["handled_at"])
+
+    def test_watcher_classifies_success_and_failure(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            store = RunStore(case)
+            success = store.create("t1", "test", "true", 0, 2, 0, None)
+            result_success = monitor_run(
+                case, success["run_id"], poll_seconds=0.01, invoke_handler=False
+            )
+            self.assertEqual(result_success["status"], "completed")
+            self.assertEqual(result_success["exit_code"], 0)
+            failed = store.create("t2", "test", "exit 7", 0, 2, 0, None)
+            result_failed = monitor_run(
+                case, failed["run_id"], poll_seconds=0.01, invoke_handler=False
+            )
+            self.assertEqual(result_failed["status"], "failed")
+            self.assertEqual(result_failed["exit_code"], 7)
+
+    def test_watcher_timeout_and_service_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [], "/bin/true")
+            store = RunStore(case)
+            run = store.create("t", "test", "sleep 3", 1, 2, 0, None)
+            result_timeout = monitor_run(
+                case, run["run_id"], poll_seconds=0.02, invoke_handler=False
+            )
+            self.assertEqual(result_timeout["status"], "timed_out")
+            files = make_service_files(case)
+            self.assertIn("recover --case", files["service"].read_text())
+            self.assertIn("OnUnitActiveSec=60s", files["timer"].read_text())
+            self.assertIn(f"Unit={files['service'].name}", files["timer"].read_text())
+
+    def test_timestep_review_applies_human_value_and_rolls_back_on_risk(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            (case / "system").mkdir()
+            control = case / "system" / "controlDict"
+            control.write_text(
+                "deltaT 0.0005;\nadjustTimeStep yes;\nmaxCo 0.5;\n"
+                "maxDeltaT 0.0005;\n"
+            )
+            solver_log = case / "log" / "pimpleFoam-attempt-1.log"
+            solver_log.write_text(self._solver_steps(0, 30, 0.45, 1e-7))
+            store = RunStore(case)
+            run = store.create("tune", "test", "true", 0, 2, 0, None)
+            store.update(run["run_id"], status="running")
+            backend = FakeTimestepBackend()
+            with (
+                patch("openfoam_team.timestep.shutil.which", return_value="/bin/true"),
+                patch("openfoam_team.timestep.spawn_timestep_verifier", return_value=99),
+            ):
+                applied = review_timestep(
+                    case,
+                    run["run_id"],
+                    apply=True,
+                    fixed_max_co=0.6,
+                    auto_verify=True,
+                    backend=backend,
+                )
+            self.assertTrue(applied["applied"])
+            self.assertEqual(applied["verifier_pid"], 99)
+            self.assertEqual(read_timestep_controls(control)["maxCo"], 0.6)
+            self.assertIsNotNone(latest_pending_adjustment(case, run["run_id"]))
+
+            with solver_log.open("a") as stream:
+                stream.write("\nFOAM FATAL ERROR\n")
+                stream.write(self._solver_steps(30, 40, 0.95, 1e-3))
+            backend = FakeTimestepBackend()
+            with patch("openfoam_team.timestep.shutil.which", return_value="/bin/true"):
+                rolled_back = review_timestep(
+                    case,
+                    run["run_id"],
+                    apply=True,
+                    auto_verify=False,
+                    backend=backend,
+                )
+            self.assertEqual(rolled_back["recommendation"]["action"], "rollback")
+            self.assertTrue(rolled_back["applied"])
+            self.assertEqual(read_timestep_controls(control)["maxCo"], 0.5)
+            self.assertIsNone(latest_pending_adjustment(case, run["run_id"]))
+
+    def test_timestep_parser_and_single_increase_limit(self):
+        with tempfile.TemporaryDirectory() as temp:
+            log = Path(temp) / "solver.log"
+            log.write_text(self._solver_steps(0, 20, 0.48, 1e-7))
+            metrics = parse_solver_log(log, 10)
+            self.assertEqual(metrics["steps"], 10)
+            self.assertAlmostEqual(metrics["max_co_peak"], 0.48)
+            self.assertEqual(metrics["fatal_markers"], [])
+
+    def test_force_coeffs_capability_gates_foundation_esi_and_unknown(self):
+        with tempfile.TemporaryDirectory() as temp:
+            library_dir = Path(temp)
+            (library_dir / "libforces.so").write_bytes(b"prefix forceCoeffs suffix")
+            foundation = detect_force_coeffs_capability(
+                {
+                    "WM_PROJECT_VERSION": "10",
+                    "WM_PROJECT_DIR": "/opt/OpenFOAM/OpenFOAM-10",
+                    "FOAM_LIBBIN": str(library_dir),
+                }
+            )
+            esi = detect_force_coeffs_capability(
+                {
+                    "WM_PROJECT_VERSION": "v2312",
+                    "WM_PROJECT_DIR": "/opt/OpenFOAM/OpenFOAM-v2312",
+                    "FOAM_LIBBIN": str(library_dir),
+                }
+            )
+            unknown = detect_force_coeffs_capability(
+                {
+                    "WM_PROJECT_VERSION": "custom",
+                    "WM_PROJECT_DIR": "/opt/custom",
+                    "FOAM_LIBBIN": str(library_dir),
+                }
+            )
+            self.assertTrue(foundation["supported"])
+            self.assertEqual(foundation["family"], "foundation")
+            self.assertTrue(esi["supported"])
+            self.assertEqual(esi["family"], "openfoam-com")
+            self.assertFalse(unknown["supported"])
+
+    def test_force_coeffs_parser_supports_foundation_and_esi_headers(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            foundation = root / "foundation.dat"
+            foundation.write_text(
+                "# Time Cm Cd Cl Cl(f) Cl(r)\n"
+                "0.1 0 1.0 -0.2 0 0\n"
+                "0.2 0 1.1 0.2 0 0\n"
+                "0.3 0 0.9 -0.2 0 0\n"
+                "0.4 0 1.0 0.2 0 0\n"
+            )
+            esi = root / "esi.dat"
+            esi.write_text(
+                "# Time Cd Cs Cl CmRoll CmPitch CmYaw\n"
+                "0.1 1.0 0 -0.2 0 0 0\n"
+                "0.2 1.1 0 0.2 0 0 0\n"
+                "0.3 0.9 0 -0.2 0 0 0\n"
+                "0.4 1.0 0 0.2 0 0 0\n"
+            )
+            org = parse_force_coefficients(
+                foundation, u_inf=5, length_ref=0.1
+            )
+            com = parse_force_coefficients(esi, u_inf=5, length_ref=0.1)
+            self.assertAlmostEqual(org["cd_mean"], 1.0)
+            self.assertAlmostEqual(com["cd_mean"], 1.0)
+            self.assertAlmostEqual(org["cl_rms"], com["cl_rms"])
+            self.assertIsNotNone(org["strouhal_estimate"])
+
+    def test_timestep_parser_associates_controls_before_time_line(self):
+        with tempfile.TemporaryDirectory() as temp:
+            log = Path(temp) / "solver.log"
+            log.write_text(
+                self._solver_steps(0, 3, 0.2, 1e-7)
+                + self._solver_steps(3, 6, 0.7, 1e-7)
+            )
+            metrics = parse_solver_log(log, 3)
+            self.assertAlmostEqual(metrics["max_co_median"], 0.7)
+            self.assertAlmostEqual(metrics["max_co_peak"], 0.7)
+
+    def test_timestep_parser_collects_ras_and_lagrangian_evidence(self):
+        with tempfile.TemporaryDirectory() as temp:
+            log = Path(temp) / "solver.log"
+            log.write_text(
+                self._solver_steps(0, 6, 0.4, 1e-7)
+                + "smoothSolver: Solving for omega, Initial residual = 0.1, "
+                "Final residual = 2e-6, No Iterations 2\n"
+                + "Particle Courant Number mean: 0.2 max: 0.8\n"
+                + "number of parcels = 120\n"
+                + "mass in system = 0.004\n"
+            )
+            metrics = parse_solver_log(log, 6)
+            self.assertIn("Ux", metrics["field_residual_medians"])
+            self.assertTrue(metrics["lagrangian"]["detected"])
+            self.assertAlmostEqual(
+                metrics["lagrangian"]["particle_courant_peak"], 0.8
+            )
+            self.assertEqual(metrics["lagrangian"]["parcel_count_last"], 120)
+
+    def test_timestep_verifier_records_insufficient_new_steps(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            solver_log = case / "log" / "solver.log"
+            solver_log.write_text(self._solver_steps(0, 3, 0.4, 1e-7))
+            store = RunStore(case)
+            run = store.create("tune", "test", "true", 0, 2, 0, None)
+            store.update(run["run_id"], status="running")
+            record = {
+                "review_id": "review-one",
+                "run_id": run["run_id"],
+                "log_file": "log/solver.log",
+                "log_offset": solver_log.stat().st_size,
+                "applied": True,
+                "verification": "pending",
+            }
+            from openfoam_team.timestep import append_timestep_record
+
+            append_timestep_record(case, record)
+            result = verify_timestep(
+                case,
+                run["run_id"],
+                "review-one",
+                verify_steps=3,
+                verify_timeout=0,
+                window_steps=10,
+                min_max_co=0.05,
+                max_max_co=0.8,
+                max_increase_factor=1.2,
+                model=None,
+                auto_rollback=True,
+            )
+            self.assertEqual(result["verification"], "blocked")
+            self.assertIn("至少需要 3 个", (case / "task" / "history.md").read_text())
+
+    @staticmethod
+    def _solver_steps(start, stop, max_co, residual):
+        lines = []
+        for index in range(start, stop):
+            lines.extend(
+                [
+                    f"Courant Number mean: 0.1 max: {max_co}",
+                    "deltaT = 0.0001",
+                    f"Time = {(index + 1) * 0.0001}s",
+                    "PIMPLE: Iteration 1",
+                    f"smoothSolver: Solving for Ux, Initial residual = 0.1, Final residual = {residual}, No Iterations 2",
+                    "time step continuity errors : sum local = 1e-8, global = 1e-9, cumulative = 1e-9",
+                    "ExecutionTime = 1 s  ClockTime = 1 s",
+                ]
+            )
+        return "\n".join(lines) + "\n"
+
+    def test_compile_policy_requires_authorization_and_blocks_upload(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            denied = result("ready_for_run", "compile")
+            denied["commands"] = ["cd localSolver/src/demo && wmake"]
+            enforce_coder_policy(case, denied, "localSolver", False)
+            self.assertEqual(denied["status"], "blocked")
+
+            upload = result("ready_for_run", "upload")
+            upload["commands"] = ["git push origin main"]
+            enforce_coder_policy(case, upload, "localSolver", True)
+            self.assertEqual(upload["status"], "blocked")
+
+    def test_compile_policy_requires_local_absolute_exe(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            make_dir = case / "localSolver" / "src" / "demo" / "Make"
+            make_dir.mkdir(parents=True)
+            make_files = make_dir / "files"
+            make_files.write_text("demo.C\nEXE = $(FOAM_USER_APPBIN)/demo\n")
+            denied = result("ready_for_run", "bad target")
+            enforce_coder_policy(case, denied, "localSolver", True)
+            self.assertEqual(denied["status"], "blocked")
+
+            target = case / "localSolver" / "bin" / "demo"
+            make_files.write_text(f"demo.C\nEXE = {target}\n")
+            allowed = result("ready_for_run", "local target")
+            allowed["commands"] = ["cd localSolver/src/demo && wmake"]
+            enforce_coder_policy(case, allowed, "localSolver", True)
+            self.assertEqual(allowed["status"], "ready_for_run")
+
+            compiler = result("ready_for_run", "direct compiler")
+            compiler["commands"] = ["cd localSolver/src/demo && gcc demo.C -o demo"]
+            enforce_coder_policy(case, compiler, "localSolver", True)
+            self.assertEqual(compiler["status"], "blocked")
+
+    def test_compile_policy_blocks_symlink_and_restores_external_artifact(self):
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            tempfile.TemporaryDirectory() as external,
+        ):
+            case = Path(temp)
+            initialize_case(case, [])
+            solver_bin = case / "localSolver" / "bin"
+            solver_bin.rmdir()
+            solver_bin.symlink_to(Path(external), target_is_directory=True)
+            symlinked = result("ready_for_run", "symlink")
+            enforce_coder_policy(case, symlinked, "localSolver", True)
+            self.assertEqual(symlinked["status"], "blocked")
+
+            solver_bin.unlink()
+            solver_bin.mkdir()
+            guard = SolverSourceGuard(case, "localSolver")
+            guard.capture()
+            escaped_object = case / "escaped.o"
+            escaped_object.write_bytes(b"compiled")
+            self.assertEqual(guard.restore_violations(), ["escaped.o"])
+            self.assertFalse(escaped_object.exists())
+
+    def test_solver_source_guard_and_runner_guard_restore_outside_changes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            outside = case / "customSolver.C"
+            outside.write_text("original")
+            local = case / "localSolver" / "src" / "demo.C"
+            local.write_text("local-original")
+            source_guard = SolverSourceGuard(case, "localSolver")
+            source_guard.capture()
+            outside.write_text("forbidden")
+            local.write_text("local-allowed")
+            self.assertEqual(source_guard.restore_violations(), ["customSolver.C"])
+            self.assertEqual(outside.read_text(), "original")
+            self.assertEqual(local.read_text(), "local-allowed")
+
+            runner_guard = RunnerGuard(case, [], ["localSolver"])
+            runner_guard.capture()
+            local.write_text("runner-forbidden")
+            self.assertEqual(
+                runner_guard.restore_violations(), ["localSolver/src/demo.C"]
+            )
+            self.assertEqual(local.read_text(), "local-allowed")
+
+
+if __name__ == "__main__":
+    unittest.main()

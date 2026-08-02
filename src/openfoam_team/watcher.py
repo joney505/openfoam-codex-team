@@ -1,0 +1,341 @@
+from __future__ import annotations
+
+import os
+import signal
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+from .run_store import (
+    ACTIVE_STATES,
+    RunStore,
+    process_start_ticks,
+    same_pid,
+    same_process,
+)
+from .storage import case_paths, now_iso
+
+
+def validate_run_command(command: str) -> str:
+    value = command.strip()
+    if not value:
+        raise ValueError("runnner returned an empty run_command")
+    if any(character in value for character in ("\x00", "\n", "\r")):
+        raise ValueError("run_command must be a single shell line")
+    return value
+
+
+def queue_and_spawn(
+    case_dir: Path,
+    task_id: str,
+    request: str,
+    command: str,
+    timeout_seconds: int,
+    max_cycles: int,
+    cycle: int,
+    model: Optional[str],
+    compile_allowed: bool,
+    solver_workspace: str,
+) -> Dict[str, Any]:
+    command = validate_run_command(command)
+    store = RunStore(case_dir)
+    run = store.create(
+        task_id,
+        request,
+        command,
+        timeout_seconds,
+        max_cycles,
+        cycle,
+        model,
+        compile_allowed,
+        solver_workspace,
+    )
+    try:
+        spawn_watcher(case_dir, run["run_id"])
+    except OSError as exc:
+        store.update(
+            run["run_id"],
+            status="interrupted",
+            ended_at=now_iso(),
+            termination_reason=f"无法启动 watcher：{exc}",
+        )
+        raise
+    return run
+
+
+def spawn_watcher(case_dir: Path, run_id: str) -> int:
+    runtime = case_paths(case_dir)["runtime"]
+    runtime.mkdir(parents=True, exist_ok=True)
+    watcher_log = runtime / f"watcher-{run_id}.log"
+    with watcher_log.open("a", encoding="utf-8") as stream:
+        process = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "openfoam_team.watch_worker",
+                "--case",
+                str(case_dir.resolve()),
+                "--run-id",
+                run_id,
+            ],
+            cwd=case_dir,
+            stdin=subprocess.DEVNULL,
+            stdout=stream,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+            close_fds=True,
+        )
+    return process.pid
+
+
+def monitor_run(
+    case_dir: Path,
+    run_id: str,
+    poll_seconds: float = 5.0,
+    invoke_handler: bool = True,
+) -> Dict[str, Any]:
+    store = RunStore(case_dir)
+    run = store.get(run_id)
+    store.update(
+        run_id,
+        watcher_pid=os.getpid(),
+        watcher_start_ticks=process_start_ticks(os.getpid()),
+    )
+    child: Optional[subprocess.Popen[Any]] = None
+    if run["status"] == "queued":
+        child = _start_child(case_dir, store, run)
+        run = store.get(run_id)
+    elif run["status"] not in ACTIVE_STATES:
+        return _handle(case_dir, run_id, invoke_handler)
+
+    if child is None and not same_process(
+        case_dir, run.get("pid"), run.get("process_start_ticks")
+    ):
+        store.update(
+            run_id,
+            status="interrupted",
+            ended_at=now_iso(),
+            termination_reason="监控恢复时未找到匹配的计算进程。",
+        )
+        return _handle(case_dir, run_id, invoke_handler)
+
+    while True:
+        run = store.get(run_id)
+        if run["status"] == "stop_requested":
+            _terminate_process_group(run, grace_seconds=10, child=child)
+            exit_code = child.wait() if child is not None else None
+            store.update(
+                run_id,
+                status="stopped",
+                ended_at=now_iso(),
+                exit_code=exit_code,
+                termination_reason="用户请求停止。",
+            )
+            break
+        if (
+            run["timeout_seconds"] > 0
+            and _elapsed_seconds(run) >= run["timeout_seconds"]
+        ):
+            _terminate_process_group(run, grace_seconds=10, child=child)
+            exit_code = child.wait() if child is not None else None
+            store.update(
+                run_id,
+                status="timed_out",
+                ended_at=now_iso(),
+                exit_code=exit_code,
+                termination_reason=f"超过 {run['timeout_seconds']} 秒运行时限。",
+            )
+            break
+        if child is not None:
+            exit_code = child.poll()
+            if exit_code is not None:
+                status = "completed" if exit_code == 0 else "failed"
+                store.update(
+                    run_id,
+                    status=status,
+                    ended_at=now_iso(),
+                    exit_code=exit_code,
+                    termination_reason=(
+                        "计算命令正常退出。"
+                        if exit_code == 0
+                        else f"计算命令以非零退出码 {exit_code} 结束。"
+                    ),
+                )
+                break
+        elif not same_process(case_dir, run.get("pid"), run.get("process_start_ticks")):
+            store.update(
+                run_id,
+                status="interrupted",
+                ended_at=now_iso(),
+                termination_reason="恢复监控的进程已结束，无法取得可靠退出码。",
+            )
+            break
+        store.update(run_id, heartbeat_at=now_iso())
+        time.sleep(poll_seconds)
+    return _handle(case_dir, run_id, invoke_handler)
+
+
+def request_stop(case_dir: Path, run_id: str) -> Dict[str, Any]:
+    store = RunStore(case_dir)
+    run = store.get(run_id)
+    if run["status"] not in ACTIVE_STATES:
+        return run
+    store.update(run_id, status="stop_requested")
+    if run["status"] == "running" and not same_process(
+        case_dir, run.get("pid"), run.get("process_start_ticks")
+    ):
+        store.update(
+            run_id,
+            status="interrupted",
+            ended_at=now_iso(),
+            termination_reason="停止时未找到匹配的计算进程。",
+        )
+    return store.get(run_id)
+
+
+def recover_active(case_dir: Path) -> Dict[str, int]:
+    store = RunStore(case_dir)
+    recovered = 0
+    interrupted = 0
+    runs = store.list()
+    for run in runs:
+        watcher_alive = same_process(
+            case_dir, run.get("watcher_pid"), run.get("watcher_start_ticks")
+        )
+        watcher_fresh = (
+            _timestamp_age(run.get("heartbeat_at") or run["created_at"]) < 120
+        )
+        if run["status"] in ACTIVE_STATES and watcher_alive and watcher_fresh:
+            continue
+        if run["status"] in ACTIVE_STATES and watcher_alive and not watcher_fresh:
+            try:
+                os.kill(run["watcher_pid"], signal.SIGTERM)
+                store.append_event(
+                    run["run_id"],
+                    "stale_watcher_replaced",
+                    {"watcher_pid": run["watcher_pid"]},
+                )
+            except ProcessLookupError:
+                pass
+        if run["status"] == "queued" or (
+            run["status"] in ACTIVE_STATES
+            and same_process(case_dir, run.get("pid"), run.get("process_start_ticks"))
+        ):
+            spawn_watcher(case_dir, run["run_id"])
+            recovered += 1
+        elif run["status"] in ACTIVE_STATES:
+            store.update(
+                run["run_id"],
+                status="interrupted",
+                ended_at=now_iso(),
+                termination_reason="恢复扫描未找到匹配的计算进程。",
+            )
+            spawn_watcher(case_dir, run["run_id"])
+            interrupted += 1
+        elif (
+            run["status"]
+            in {
+                "completed",
+                "failed",
+                "timed_out",
+                "stopped",
+                "interrupted",
+            }
+            and not run["handled_at"]
+            and (
+                not run["handler_claimed"]
+                or not same_pid(run.get("handler_pid"), run.get("handler_start_ticks"))
+            )
+        ):
+            spawn_watcher(case_dir, run["run_id"])
+            recovered += 1
+    return {"recovered": recovered, "interrupted": interrupted}
+
+
+def _start_child(
+    case_dir: Path, store: RunStore, run: Dict[str, Any]
+) -> subprocess.Popen[Any]:
+    log_path = case_dir / run["log_path"]
+    log_path.parent.mkdir(exist_ok=True)
+    stream = log_path.open("a", encoding="utf-8")
+    stream.write(f"\n[{now_iso()}] run_id={run['run_id']}\n")
+    stream.write(f"command={run['command']}\n")
+    stream.flush()
+    child = subprocess.Popen(
+        ["/bin/bash", "-lc", run["command"]],
+        cwd=case_dir,
+        stdin=subprocess.DEVNULL,
+        stdout=stream,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+        close_fds=True,
+    )
+    stream.close()
+    store.update(
+        run["run_id"],
+        status="running",
+        pid=child.pid,
+        pgid=os.getpgid(child.pid),
+        process_start_ticks=process_start_ticks(child.pid),
+        started_at=now_iso(),
+        heartbeat_at=now_iso(),
+    )
+    return child
+
+
+def _terminate_process_group(
+    run: Dict[str, Any],
+    grace_seconds: int,
+    child: Optional[subprocess.Popen[Any]] = None,
+) -> None:
+    pgid = run.get("pgid")
+    if not pgid or not same_process(
+        Path(run["case_dir"]), run.get("pid"), run.get("process_start_ticks")
+    ):
+        return
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    if child is not None:
+        try:
+            child.wait(timeout=grace_seconds)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+    deadline = time.monotonic() + grace_seconds
+    while time.monotonic() < deadline:
+        if not same_process(
+            Path(run["case_dir"]), run.get("pid"), run.get("process_start_ticks")
+        ):
+            return
+        time.sleep(0.2)
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def _handle(case_dir: Path, run_id: str, invoke_handler: bool) -> Dict[str, Any]:
+    if invoke_handler:
+        from .workflow import continue_after_run
+
+        continue_after_run(case_dir, run_id)
+    return RunStore(case_dir).get(run_id)
+
+
+def _elapsed_seconds(run: Dict[str, Any]) -> float:
+    if not run.get("started_at"):
+        return 0.0
+    started = datetime.fromisoformat(run["started_at"])
+    return max(0.0, datetime.now(started.tzinfo).timestamp() - started.timestamp())
+
+
+def _timestamp_age(value: Optional[str]) -> float:
+    if not value:
+        return float("inf")
+    timestamp = datetime.fromisoformat(value)
+    return max(0.0, datetime.now(timestamp.tzinfo).timestamp() - timestamp.timestamp())

@@ -1,0 +1,20 @@
+[project]
+name = "openfoam-codex-team"
+version = "0.3.0"
+description = "LangGraph 1.x orchestration for three role-scoped Codex CLI agents"
+requires-python = ">=3.10,<3.14"
+dependencies = [
+  "langgraph>=1.0,<2",
+  "langgraph-checkpoint-sqlite>=2.0,<4",
+  "typing-extensions>=4.8",
+]
+
+[project.scripts]
+openfoam-team = "openfoam_team.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OpenFOAM agent handoff",
+  "type": "object",
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": [
+        "ready_for_run",
+        "need_analysis",
+        "completed",
+        "issue",
+        "launch_requested",
+        "proposal_ready",
+        "validated",
+        "blocked"
+      ]
+    },
+    "summary": {"type": "string"},
+    "details": {"type": "array", "items": {"type": "string"}},
+    "files_changed": {"type": "array", "items": {"type": "string"}},
+    "commands": {"type": "array", "items": {"type": "string"}},
+    "log_files": {"type": "array", "items": {"type": "string"}},
+    "next_request": {"type": "string"},
+    "run_command": {"type": "string"},
+    "timeout_seconds": {"type": "integer", "minimum": 0}
+  },
+  "required": [
+    "status",
+    "summary",
+    "details",
+    "files_changed",
+    "commands",
+    "log_files",
+    "next_request",
+    "run_command",
+    "timeout_seconds"
+  ],
+  "additionalProperties": false
+}

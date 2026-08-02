@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "status",
+    "summary",
+    "action",
+    "max_co",
+    "delta_t",
+    "risk_level",
+    "evidence"
+  ],
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": [
+        "keep",
+        "proposal_ready",
+        "rollback_proposed",
+        "apply_approved",
+        "rollback_approved",
+        "blocked"
+      ]
+    },
+    "summary": {"type": "string"},
+    "action": {
+      "type": "string",
+      "enum": ["keep", "set_max_co", "set_delta_t", "rollback"]
+    },
+    "max_co": {"type": ["number", "null"], "exclusiveMinimum": 0},
+    "delta_t": {"type": ["number", "null"], "exclusiveMinimum": 0},
+    "risk_level": {
+      "type": "string",
+      "enum": ["low", "medium", "high", "critical"]
+    },
+    "evidence": {"type": "array", "items": {"type": "string"}}
+  }
+}

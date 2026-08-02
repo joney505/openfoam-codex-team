@@ -1,0 +1,228 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+WORKFLOW_SCRIPTS_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -z "${WORKFLOW_CONFIG:-}" ]]; then
+    if [[ -f "$WORKFLOW_SCRIPTS_DIR/workflow.local.conf" ]]; then
+        WORKFLOW_CONFIG="$WORKFLOW_SCRIPTS_DIR/workflow.local.conf"
+    else
+        WORKFLOW_CONFIG="$WORKFLOW_SCRIPTS_DIR/workflow.conf"
+    fi
+fi
+
+if [[ ! -f "$WORKFLOW_CONFIG" ]]; then
+    printf '找不到共享配置: %s\n' "$WORKFLOW_CONFIG" >&2
+    exit 2
+fi
+
+# shellcheck disable=SC1090
+source "$WORKFLOW_CONFIG"
+
+# Backward-compatible defaults for workflow.conf files created before timestep tuning.
+: "${TIMESTEP_APPLY:=false}"
+: "${TIMESTEP_FIXED_MAX_CO:=}"
+: "${TIMESTEP_FIXED_DELTA_T:=}"
+: "${TIMESTEP_WINDOW_STEPS:=200}"
+: "${TIMESTEP_MIN_MAX_CO:=0.05}"
+: "${TIMESTEP_MAX_MAX_CO:=0.8}"
+: "${TIMESTEP_MAX_INCREASE_FACTOR:=1.2}"
+: "${TIMESTEP_VERIFY_STEPS:=50}"
+: "${TIMESTEP_VERIFY_TIMEOUT:=600}"
+: "${TIMESTEP_AUTO_VERIFY:=true}"
+: "${TIMESTEP_AUTO_ROLLBACK:=true}"
+: "${FORCE_COEFFS_REVIEW:=true}"
+: "${FORCE_COEFFS_CONFIGURE:=false}"
+: "${FORCE_COEFFS_RHO_INF:=}"
+: "${FORCE_COEFFS_U_INF:=}"
+: "${FORCE_COEFFS_AREA_REF:=}"
+: "${FORCE_COEFFS_LENGTH_REF:=}"
+: "${FORCE_COEFFS_WRITE_INTERVAL:=1}"
+: "${FORCE_COEFFS_WINDOW_SAMPLES:=200}"
+declare -p FORCE_COEFFS_PATCHES >/dev/null 2>&1 || FORCE_COEFFS_PATCHES=()
+declare -p FORCE_COEFFS_CENTER >/dev/null 2>&1 || FORCE_COEFFS_CENTER=()
+declare -p FORCE_COEFFS_LIFT_DIR >/dev/null 2>&1 || FORCE_COEFFS_LIFT_DIR=()
+declare -p FORCE_COEFFS_DRAG_DIR >/dev/null 2>&1 || FORCE_COEFFS_DRAG_DIR=()
+declare -p FORCE_COEFFS_PITCH_AXIS >/dev/null 2>&1 || FORCE_COEFFS_PITCH_AXIS=()
+
+die() {
+    printf '%s\n' "$*" >&2
+    exit 2
+}
+
+validate_boolean() {
+    local name=$1
+    local value=$2
+    [[ "$value" == "true" || "$value" == "false" ]] || \
+        die "$name 必须设置为 true 或 false。"
+}
+
+validate_relative_path() {
+    local label=$1
+    local value=$2
+    [[ -n "$value" ]] || die "$label 不能为空。"
+    [[ "$value" != /* && "$value" != ".." && "$value" != ../* &&
+       "$value" != */../* && "$value" != */.. ]] || \
+        die "$label 必须是算例内的安全相对路径: $value"
+}
+
+validate_config() {
+    [[ "$CASE_DIR" == /* ]] || die "CASE_DIR 必须是绝对路径。"
+    [[ "$PROJECT_DIR" == /* ]] || die "PROJECT_DIR 必须是绝对路径。"
+    [[ -d "$PROJECT_DIR" ]] || die "项目目录不存在: $PROJECT_DIR"
+    [[ -f "$OPENFOAM_BASHRC" ]] || die "OpenFOAM 环境文件不存在: $OPENFOAM_BASHRC"
+    [[ "$MAX_CYCLES" =~ ^[1-9][0-9]*$ ]] || die "MAX_CYCLES 必须是大于 0 的整数。"
+    [[ "$RUN_TIMEOUT" =~ ^[0-9]+$ ]] || die "RUN_TIMEOUT 必须是非负整数。"
+    [[ "$TAIL_LINES" =~ ^[0-9]+$ ]] || die "TAIL_LINES 必须是非负整数。"
+    validate_boolean AUTO_INITIALIZE "$AUTO_INITIALIZE"
+    validate_boolean ALLOW_SOLVER_COMPILE "$ALLOW_SOLVER_COMPILE"
+    validate_boolean ALLOW_ADJUSTMENT_DURING_ACTIVE_RUN \
+        "$ALLOW_ADJUSTMENT_DURING_ACTIVE_RUN"
+    validate_boolean TIMESTEP_APPLY "$TIMESTEP_APPLY"
+    validate_boolean TIMESTEP_AUTO_VERIFY "$TIMESTEP_AUTO_VERIFY"
+    validate_boolean TIMESTEP_AUTO_ROLLBACK "$TIMESTEP_AUTO_ROLLBACK"
+    validate_boolean FORCE_COEFFS_REVIEW "$FORCE_COEFFS_REVIEW"
+    validate_boolean FORCE_COEFFS_CONFIGURE "$FORCE_COEFFS_CONFIGURE"
+    [[ "$TIMESTEP_WINDOW_STEPS" =~ ^[1-9][0-9]*$ ]] || \
+        die "TIMESTEP_WINDOW_STEPS 必须是正整数。"
+    [[ "$TIMESTEP_VERIFY_STEPS" =~ ^[1-9][0-9]*$ ]] || \
+        die "TIMESTEP_VERIFY_STEPS 必须是正整数。"
+    [[ "$TIMESTEP_VERIFY_TIMEOUT" =~ ^[0-9]+$ ]] || \
+        die "TIMESTEP_VERIFY_TIMEOUT 必须是非负整数。"
+    if [[ -n "$TIMESTEP_FIXED_MAX_CO" && -n "$TIMESTEP_FIXED_DELTA_T" ]]; then
+        die "TIMESTEP_FIXED_MAX_CO 与 TIMESTEP_FIXED_DELTA_T 只能填写一个。"
+    fi
+    [[ "$FORCE_COEFFS_WRITE_INTERVAL" =~ ^[1-9][0-9]*$ ]] || \
+        die "FORCE_COEFFS_WRITE_INTERVAL 必须是正整数。"
+    [[ "$FORCE_COEFFS_WINDOW_SAMPLES" =~ ^[1-9][0-9]*$ ]] || \
+        die "FORCE_COEFFS_WINDOW_SAMPLES 必须是正整数。"
+    if [[ "$FORCE_COEFFS_CONFIGURE" == "true" ]]; then
+        [[ "$FORCE_COEFFS_REVIEW" == "true" ]] || \
+            die "FORCE_COEFFS_CONFIGURE=true 时必须启用 FORCE_COEFFS_REVIEW。"
+        [[ ${#FORCE_COEFFS_PATCHES[@]} -gt 0 ]] || \
+            die "启用 forceCoeffs 配置时必须填写 FORCE_COEFFS_PATCHES。"
+        local vector_name
+        for vector_name in FORCE_COEFFS_CENTER FORCE_COEFFS_LIFT_DIR \
+            FORCE_COEFFS_DRAG_DIR FORCE_COEFFS_PITCH_AXIS; do
+            local -n vector_ref="$vector_name"
+            [[ ${#vector_ref[@]} -eq 3 ]] || die "$vector_name 必须包含 3 个数值。"
+        done
+        local scalar_name
+        for scalar_name in FORCE_COEFFS_RHO_INF FORCE_COEFFS_U_INF \
+            FORCE_COEFFS_AREA_REF FORCE_COEFFS_LENGTH_REF; do
+            [[ -n "${!scalar_name}" ]] || die "$scalar_name 不能为空。"
+        done
+    fi
+    validate_relative_path SOLVER_WORKSPACE "$SOLVER_WORKSPACE"
+    local runner_script
+    for runner_script in "${RUNNER_SCRIPTS[@]}"; do
+        [[ "$runner_script" != *","* ]] || \
+            die "RUNNER_SCRIPTS 元素之间必须使用空格: $runner_script"
+        [[ -z "$runner_script" ]] || \
+            validate_relative_path "运行脚本" "$runner_script"
+    done
+}
+
+require_active_environment() {
+    [[ -n "${VIRTUAL_ENV:-}" ]] || \
+        die "当前未激活 Python 虚拟环境；请先 source 对应 activate。"
+    if [[ -n "$EXPECTED_VIRTUAL_ENV" && "$VIRTUAL_ENV" != "$EXPECTED_VIRTUAL_ENV" ]]; then
+        die "当前虚拟环境为 $VIRTUAL_ENV，预期为 $EXPECTED_VIRTUAL_ENV。"
+    fi
+    local command_name
+    for command_name in python codex openfoam-team; do
+        command -v "$command_name" >/dev/null || die "环境中找不到命令: $command_name"
+    done
+}
+
+load_openfoam_environment() {
+    local source_status
+    set +eu
+    # shellcheck disable=SC1090
+    source "$OPENFOAM_BASHRC"
+    source_status=$?
+    set -eu
+    (( source_status == 0 )) || die "OpenFOAM 环境加载失败，返回码: $source_status"
+    [[ -n "${WM_PROJECT_DIR:-}" ]] || die "OpenFOAM 环境加载后 WM_PROJECT_DIR 仍为空。"
+}
+
+resolve_script_file() {
+    local value=$1
+    if [[ "$value" == /* ]]; then
+        printf '%s\n' "$value"
+    else
+        printf '%s/%s\n' "$WORKFLOW_SCRIPTS_DIR" "$value"
+    fi
+}
+
+initialize_workflow() {
+    [[ -d "$CASE_DIR" ]] || die "算例目录不存在: $CASE_DIR"
+    local init_args=(
+        init
+        --case "$CASE_DIR"
+        --solver-workspace "$SOLVER_WORKSPACE"
+        --openfoam-bashrc "$OPENFOAM_BASHRC"
+    )
+    local runner_script
+    for runner_script in "${RUNNER_SCRIPTS[@]}"; do
+        [[ -z "$runner_script" ]] || init_args+=(--runner-script "$runner_script")
+    done
+    openfoam-team "${init_args[@]}"
+}
+
+ensure_initialized() {
+    [[ -d "$CASE_DIR" ]] || die "算例目录不存在: $CASE_DIR"
+    if [[ ! -f "$CASE_DIR/task/workflow.json" ]]; then
+        [[ "$AUTO_INITIALIZE" == "true" ]] || \
+            die "算例未初始化且 AUTO_INITIALIZE=false。请执行 ./initialize.sh。"
+        printf '检测到未初始化算例，正在初始化: %s\n' "$CASE_DIR"
+        initialize_workflow
+    fi
+    openfoam-team status --case "$CASE_DIR" >/dev/null
+}
+
+require_initialized() {
+    [[ -d "$CASE_DIR" ]] || die "算例目录不存在: $CASE_DIR"
+    [[ -f "$CASE_DIR/task/workflow.json" ]] || \
+        die "算例未初始化: $CASE_DIR；请执行 ./initialize.sh。"
+}
+
+submit_request_file() {
+    local request_file=$1
+    request_file=$(resolve_script_file "$request_file")
+    [[ -s "$request_file" ]] || die "需求文件不存在或为空: $request_file"
+    if grep -q 'EDIT_REQUIRED' "$request_file"; then
+        die "需求文件仍包含 EDIT_REQUIRED 标记；填写完成并删除该标记后再提交: $request_file"
+    fi
+    local submit_args=(
+        submit
+        --case "$CASE_DIR"
+        --request-file "$request_file"
+        --max-cycles "$MAX_CYCLES"
+        --run-timeout "$RUN_TIMEOUT"
+    )
+    [[ -z "$MODEL" ]] || submit_args+=(--model "$MODEL")
+    [[ "$ALLOW_SOLVER_COMPILE" != "true" ]] || \
+        submit_args+=(--allow-solver-compile)
+    openfoam-team "${submit_args[@]}"
+}
+
+runs_json() {
+    openfoam-team runs --case "$CASE_DIR"
+}
+
+latest_active_run_id() {
+    local value
+    value=$(runs_json)
+    python -c 'import json,sys
+runs=json.load(sys.stdin)
+active={"queued","running","stop_requested"}
+print(next((r["run_id"] for r in runs if r.get("status") in active), ""))' <<<"$value"
+}
+
+latest_log_path() {
+    local value
+    value=$(runs_json)
+    python -c 'import json,sys
+runs=json.load(sys.stdin)
+print(runs[0].get("log_path", "") if runs else "")' <<<"$value"
+}

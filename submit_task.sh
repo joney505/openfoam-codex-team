@@ -1,0 +1,270 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+INITIALIZE_ONLY=false
+if [[ "${1:-}" == "--initialize-only" ]]; then
+    INITIALIZE_ONLY=true
+    shift
+fi
+if (( $# != 0 )); then
+    printf '用法: %s [--initialize-only]\n' "$0" >&2
+    exit 2
+fi
+
+# ======================== 修改以下参数 ========================
+
+# Python 虚拟环境激活脚本路径。
+# 将该工作流复制到其他计算机后，需要修改此路径。
+VENV_ACTIVATE="/absolute/path/to/python310-venv/bin/activate"
+
+# 当前算例所使用的 OpenFOAM 环境配置文件。
+# 不要混用 OpenFOAM Foundation 版本和 OpenCFD/ESI 版本环境。
+OPENFOAM_BASHRC="/absolute/path/to/OpenFOAM/etc/bashrc"
+
+# OpenFOAM 算例绝对路径。
+# AUTO_INITIALIZE=true 时无需预先执行 `openfoam-team init`。
+# 所有任务文件、日志文件、求解器源码以及计算结果均保存在此目录。
+CASE_DIR="/absolute/path/to/CASE"
+
+# 是否在缺少 task/workflow.json 时自动初始化当前算例。
+# 推荐保持 true；设为 false 时，未初始化算例会停止并提示手动初始化。
+AUTO_INITIALIZE=true
+
+# 自定义求解器的算例内工作区。必须是 CASE_DIR 内的安全相对路径。
+# 通常保持 localSolver；初始化后修改此参数不会改写已有 workflow.json。
+SOLVER_WORKSPACE="localSolver"
+
+# runnner 允许修改的运行脚本，路径必须相对于 CASE_DIR。
+# 多个元素使用空格分隔，不能使用逗号；不授权任何脚本时写成 ()。
+RUNNER_SCRIPTS=("run.sh")
+
+# 本次任务允许的最大：
+# 分析器 -> 编码器 -> 运行器 自动恢复循环次数。
+# 调试阶段建议设置为 2-3。
+# 只有在确实需要自动重试时才增加该数值。
+MAX_CYCLES=3
+
+# 每次计算任务watcher运行的最大等待时间（秒）。
+# 示例：
+# 7200  = 2小时
+# 86400 = 24小时
+# 0     = 不启用自动超时限制
+RUN_TIMEOUT=86400
+
+# 可选 Codex 模型指定。
+# 留空表示使用当前 Codex CLI 默认模型。
+# 只有登录账户中实际可用的模型 ID 才能填写。
+MODEL=""
+
+# 是否允许自动修改/编译自定义求解器。
+#
+# false：
+#   编码器禁止执行 wmake/make/编译命令。
+#
+# true：
+#   编码器允许编译，但只能：
+#   1. 在 workflow.json 指定的 solver_workspace 目录内操作；
+#   2. 最终可执行文件必须输出到 solver_workspace/bin；
+#   3. 永远禁止上传代码到 git 或远程仓库。
+ALLOW_SOLVER_COMPILE=false
+
+
+# ======================== 输入 CFD 任务要求 ========================
+#
+# 请在 TASK_REQUEST 标记之间填写完整计算需求。
+#
+# 建议包含：
+# - OpenFOAM 发行版本和具体版本
+# - 物理模型
+# - 几何尺寸和单位
+# - 材料物性
+# - 边界条件
+# - 网格要求
+# - 求解器需求
+# - 自定义求解器需求
+# - 收敛标准
+# - 守恒检查要求
+# - 并行计算资源
+# - 重启策略
+# - 后处理输出要求
+# - 禁止执行的操作
+#
+TASK_REQUEST=$(cat <<'TASK_REQUEST'
+OpenFOAM 发行版本和具体版本：
+
+几何模型和单位：
+
+流体物性和物理模型：
+
+初始条件和边界条件：
+
+网格生成方法、目标尺寸以及网格质量限制：
+
+所需求解器能力：
+
+自定义求解器需求、源码基础以及开发原因（如果需要）：
+
+收敛标准、守恒检查以及验证要求：
+
+并行计算资源以及完整计算授权：
+
+计算失败或中断后的重启策略：
+
+需要输出的结果以及后处理要求：
+
+禁止执行的操作：
+TASK_REQUEST
+)
+
+
+# ====================== 以下内容通常无需修改 ======================
+
+for required_file in "$VENV_ACTIVATE" "$OPENFOAM_BASHRC"; do
+    if [[ ! -f "$required_file" ]]; then
+        printf '环境文件不存在: %s\n' "$required_file" >&2
+        exit 2
+    fi
+done
+
+if [[ ! -d "$CASE_DIR" ]]; then
+    printf '算例目录不存在: %s\n' "$CASE_DIR" >&2
+    exit 2
+fi
+
+if [[ "$ALLOW_SOLVER_COMPILE" != "true" && "$ALLOW_SOLVER_COMPILE" != "false" ]]; then
+    printf 'ALLOW_SOLVER_COMPILE 参数必须设置为 true 或 false。\n' >&2
+    exit 2
+fi
+
+if [[ "$AUTO_INITIALIZE" != "true" && "$AUTO_INITIALIZE" != "false" ]]; then
+    printf 'AUTO_INITIALIZE 参数必须设置为 true 或 false。\n' >&2
+    exit 2
+fi
+
+if [[ ! "$MAX_CYCLES" =~ ^[0-9]+$ || ! "$RUN_TIMEOUT" =~ ^[0-9]+$ ]]; then
+    printf 'MAX_CYCLES 和 RUN_TIMEOUT 必须是非负整数。\n' >&2
+    exit 2
+fi
+
+if (( MAX_CYCLES < 1 )); then
+    printf 'MAX_CYCLES 必须 >= 1，RUN_TIMEOUT 必须 >= 0。\n' >&2
+    exit 2
+fi
+
+if [[ -z "$SOLVER_WORKSPACE" || "$SOLVER_WORKSPACE" == /* ||
+      "$SOLVER_WORKSPACE" == ".." || "$SOLVER_WORKSPACE" == ../* ||
+      "$SOLVER_WORKSPACE" == */../* || "$SOLVER_WORKSPACE" == */.. ]]; then
+    printf 'SOLVER_WORKSPACE 必须是 CASE_DIR 内的安全非空相对路径。\n' >&2
+    exit 2
+fi
+
+for runner_script in "${RUNNER_SCRIPTS[@]}"; do
+    if [[ "$runner_script" == *","* ]]; then
+        printf 'RUNNER_SCRIPTS 元素之间必须使用空格，不能使用逗号: %s\n' \
+            "$runner_script" >&2
+        exit 2
+    fi
+    if [[ "$runner_script" == /* || "$runner_script" == ".." ||
+          "$runner_script" == ../* || "$runner_script" == */../* ||
+          "$runner_script" == */.. ]]; then
+        printf '运行脚本必须是 CASE_DIR 内的安全相对路径: %s\n' \
+            "$runner_script" >&2
+        exit 2
+    fi
+done
+
+
+# Python/OpenFOAM 环境脚本可能读取尚未定义的可选变量（例如 ZSH_NAME），
+# 也可能包含返回非零但不代表加载失败的探测命令。
+# 仅在加载环境时临时关闭 errexit/nounset，随后检查返回码并恢复严格模式。
+set +eu
+
+# 加载 Python 虚拟环境
+# shellcheck disable=SC1090
+source "$VENV_ACTIVATE"
+venv_source_status=$?
+
+# 加载 OpenFOAM 环境
+# shellcheck disable=SC1090
+source "$OPENFOAM_BASHRC"
+openfoam_source_status=$?
+
+set -eu
+
+if (( venv_source_status != 0 || openfoam_source_status != 0 )); then
+    printf '环境加载失败: venv=%s, OpenFOAM=%s\n' \
+        "$venv_source_status" "$openfoam_source_status" >&2
+    exit 2
+fi
+
+if [[ -z "${WM_PROJECT_DIR:-}" ]]; then
+    printf 'OpenFOAM 环境加载后 WM_PROJECT_DIR 仍为空。\n' >&2
+    exit 2
+fi
+
+
+# 检查必要命令是否存在
+for required_command in codex openfoam-team; do
+    if ! command -v "$required_command" >/dev/null; then
+        printf '环境中找不到必要命令: %s\n' "$required_command" >&2
+        exit 2
+    fi
+done
+
+
+# 缺少配置时只初始化一次；已有 workflow.json、SQLite 和历史记录不会被覆盖。
+workflow_config="$CASE_DIR/task/workflow.json"
+if [[ ! -f "$workflow_config" ]]; then
+    if [[ "$AUTO_INITIALIZE" != "true" ]]; then
+        printf '算例尚未初始化，且 AUTO_INITIALIZE=false: %s\n' "$workflow_config" >&2
+        exit 2
+    fi
+
+    init_args=(
+        init
+        --case "$CASE_DIR"
+        --solver-workspace "$SOLVER_WORKSPACE"
+        --openfoam-bashrc "$OPENFOAM_BASHRC"
+    )
+    for runner_script in "${RUNNER_SCRIPTS[@]}"; do
+        if [[ -n "$runner_script" ]]; then
+            init_args+=(--runner-script "$runner_script")
+        fi
+    done
+    printf '首次运行，正在初始化工作流: %s\n' "$CASE_DIR"
+    openfoam-team "${init_args[@]}"
+fi
+
+# 检查 OpenFOAM Team 工作流状态
+openfoam-team status --case "$CASE_DIR" >/dev/null
+
+if [[ "$INITIALIZE_ONLY" == "true" ]]; then
+    printf '工作流初始化和配置检查完成: %s\n' "$CASE_DIR"
+    exit 0
+fi
+
+
+submit_args=(
+    submit
+    --case "$CASE_DIR"
+    --request "$TASK_REQUEST"
+    --max-cycles "$MAX_CYCLES"
+    --run-timeout "$RUN_TIMEOUT"
+)
+
+
+if [[ -n "$MODEL" ]]; then
+    submit_args+=(--model "$MODEL")
+fi
+
+
+if [[ "$ALLOW_SOLVER_COMPILE" == "true" ]]; then
+    submit_args+=(--allow-solver-compile)
+fi
+
+
+printf '正在提交 OpenFOAM 工作流任务，算例路径: %s\n' "$CASE_DIR"
+printf '自定义求解器编译权限: %s\n' "$ALLOW_SOLVER_COMPILE"
+
+
+openfoam-team "${submit_args[@]}"

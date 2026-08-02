@@ -1,0 +1,88 @@
+# OpenFOAM 工作流免参数脚本
+
+这些脚本是通用模板，不绑定具体算例。供“虚拟环境已经激活”的终端使用。首次使用只编辑：
+
+1. 从 `workflow.conf` 复制出的 `workflow.local.conf`：算例、OpenFOAM、权限、模型和超时。
+2. `request.md`：首次工况与计算需求。
+3. `adjustment.md`：后续修正要求，需要调整时再编辑。
+
+两个需求模板包含 `EDIT_REQUIRED` 标记。填写完成后删除该标记，否则提交脚本会拒绝调用模型。
+
+首次执行：
+
+```bash
+cp workflow.conf workflow.local.conf
+nano workflow.local.conf
+```
+
+`workflow.local.conf` 被 Git 忽略且由脚本优先读取，避免把本机路径提交到仓库。模板中的
+`PROJECT_DIR` 会从脚本位置自动推导，`EXPECTED_VIRTUAL_ENV` 默认采用当前环境。必须把
+`CASE_DIR` 和 `OPENFOAM_BASHRC` 占位符改为真实绝对路径；`RUNNER_SCRIPTS` 默认空数组，只按
+当前算例明确授权。项目自测 `./test_project.sh` 不依赖这些算例路径。
+
+然后在本目录执行对应脚本：
+
+| 操作 | 脚本 | 是否有外部副作用 |
+|---|---|---|
+| 检查环境和配置 | `./check_environment.sh` | 否 |
+| 初始化或显式更新 workflow.json | `./initialize.sh` | 写算例 `task/log/localSolver` |
+| 提交首次任务 | `./submit_task.sh` | 调用 Agent，可能启动计算 |
+| 提交调整任务 | `./submit_adjustment.sh` | 调用 Agent，可能启动计算 |
+| 评估或应用运行中时间步设置 | `./review_timestep.sh` | 默认只建议；启用应用后修改 controlDict |
+| 查看配置、runs 和最近历史 | `./show_status.sh` | 否 |
+| 查看全部或指定 run | `./list_runs.sh` | 否 |
+| 持续显示历史、事件和最新日志 | `./monitor.sh` | 否；`Ctrl-C` 只退出显示 |
+| 停止指定或最新活动计算 | `./stop_run.sh` | 向计算进程组发停止请求 |
+| 恢复 watcher/终态处理器 | `./recover.sh` | 可能唤醒 analyzer |
+| 生成并安装用户恢复 timer | `./install_recovery_service.sh` | 修改 systemd user 状态 |
+| 查看恢复 timer | `./service_status.sh` | 否 |
+| 检查项目代码与脚本 | `./test_project.sh` | 只写常规测试缓存 |
+
+`stop_run.sh` 默认自动选择最新的 `queued/running/stop_requested` run。需要操作指定 run
+时，在 `workflow.local.conf` 设置 `TARGET_RUN_ID`，完成后再清空。
+
+`monitor.sh` 中按 `Ctrl-C` 不会停止计算。任务仍处于 coder/runnner 前台调用、尚未创建
+watcher run 时，只能在提交脚本所在终端按 `Ctrl-C`；`stop_run.sh` 只负责已经登记的计算。
+
+## 运行中时间步调优
+
+`review_timestep.sh` 只针对已有的单个 `running` run；也可在 `TARGET_RUN_ID` 指定该 run。
+默认 `TIMESTEP_APPLY=false`，只调用只读 analyzer 给出建议，不修改算例。允许实际应用时：
+
+```bash
+TIMESTEP_APPLY=true
+TIMESTEP_AUTO_VERIFY=true
+TIMESTEP_AUTO_ROLLBACK=true
+```
+
+保存配置后执行 `./review_timestep.sh`。coder 仅审核 analyzer 返回的精确动作，实际修改由
+编排器限制在 `system/controlDict` 顶层的 `deltaT`、`adjustTimeStep`、`maxCo`、
+`maxDeltaT`；修改前快照保存于 `task/timestep-snapshots/`。后台 verifier 等待新增时间步，
+只分析修改后的日志。出现 fatal/NaN、残差明显恶化、连续性误差过高或 Courant 数明显超调时，
+analyzer 会提议回滚，coder 审核后恢复快照。
+
+人类固定最大 Courant 数：
+
+```bash
+TIMESTEP_FIXED_MAX_CO="0.5"
+TIMESTEP_FIXED_DELTA_T=""
+```
+
+人类固定时间步：
+
+```bash
+TIMESTEP_FIXED_MAX_CO=""
+TIMESTEP_FIXED_DELTA_T="0.0001"
+```
+
+两项不能同时填写。固定 `maxCo` 会设置 `adjustTimeStep yes`；固定 `deltaT` 会设置
+`adjustTimeStep no`。人类固定值优先，但不能绕过硬边界和语法检查。若仅需意见，保持
+`TIMESTEP_APPLY=false`。
+
+`FORCE_COEFFS_REVIEW=true` 时先识别 Foundation/ESI 发行版并检查本机 `libforces.so` 中的
+`forceCoeffs` 注册符号；能力不足就跳过。`FORCE_COEFFS_CONFIGURE=true` 只有在参考密度、
+速度、面积、长度、方向和 patches 全部填写且 `runTimeModifiable=true` 时才热加入
+`forceCoeffsReview`，无需停止求解。laminar、RAS、LES 均可审查；若日志包含拉格朗日数据，
+还分析颗粒 Courant 数、parcel 数量/质量和跟踪失败。单次窗口不构成时间步独立性证明。
+
+不要使用 `. script.sh` 或 `source script.sh`，应直接执行 `./script.sh`。
