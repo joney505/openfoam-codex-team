@@ -29,6 +29,7 @@ openfoam-team --help
 
 不要在在线安装中加 `--no-build-isolation`。如出现 `UNKNOWN-0.0.0`，说明旧版
 setuptools 未能读取项目元数据；清理方法见完整操作手册 13.2。
+项目保留 `setup.py` 作为旧版 pip/setuptools 的 editable 安装兼容入口。
 
 目标电脑的系统 Python 及依赖已就绪时，可不激活虚拟环境：
 

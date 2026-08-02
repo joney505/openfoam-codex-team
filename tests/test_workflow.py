@@ -175,6 +175,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn(
             'requires = ["setuptools>=68"]', (root / "pyproject.toml").read_text()
         )
+        setup_compat = (root / "setup.py").read_text()
+        self.assertIn('name="openfoam-codex-team"', setup_compat)
+        self.assertIn('version="0.3.0"', setup_compat)
+        self.assertIn('"openfoam-team=openfoam_team.cli:main"', setup_compat)
         self.assertIn("EDIT_REQUIRED", (scripts / "request.md").read_text())
         self.assertIn("EDIT_REQUIRED", (scripts / "adjustment.md").read_text())
 
