@@ -27,12 +27,15 @@ codex --version
 openfoam-team --help
 ```
 
+不要在在线安装中加 `--no-build-isolation`。如出现 `UNKNOWN-0.0.0`，说明旧版
+setuptools 未能读取项目元数据；清理方法见完整操作手册 13.2。
+
 目标电脑的系统 Python 及依赖已就绪时，可不激活虚拟环境：
 
 ```bash
 deactivate 2>/dev/null || true
 cd /path/to/openfoam-codex-team
-python3 -m pip install --user -e . --no-deps --no-build-isolation
+python3 -m pip install --user -e . --no-deps
 export PATH="$HOME/.local/bin:$PATH"
 openfoam-team --help
 ```
@@ -274,7 +277,7 @@ analyzer。恢复机制不会伪造计算继续，是否从最新时间重启仍
 复制项目源码，不复制 `.venv`、Codex 凭据或 OpenFOAM 安装目录。目标电脑需要：
 
 1. 选择 Python 3.10-3.13 虚拟环境或系统 Python 模式。
-2. 使用选定解释器安装本项目；已有依赖可加 `--no-deps --no-build-isolation`。
+2. 使用选定解释器安装本项目；已有运行依赖时可加 `--no-deps`。
 3. 安装并登录 Codex CLI。
 4. 安装对应发行版的 OpenFOAM。
 5. 复制 `workflow_scripts/workflow.conf` 为 `workflow.local.conf`，再编辑本机配置。

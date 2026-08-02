@@ -170,6 +170,11 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("CASE_DIR=", workflow_config)
         self.assertIn('PYTHON_ENV_MODE="venv"', workflow_config)
         self.assertIn('PYTHON_COMMAND="python3"', workflow_config)
+        build_requirements = (root / "requirements-build.txt").read_text()
+        self.assertIn("setuptools>=68", build_requirements)
+        self.assertIn(
+            'requires = ["setuptools>=68"]', (root / "pyproject.toml").read_text()
+        )
         self.assertIn("EDIT_REQUIRED", (scripts / "request.md").read_text())
         self.assertIn("EDIT_REQUIRED", (scripts / "adjustment.md").read_text())
 
