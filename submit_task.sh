@@ -37,9 +37,10 @@ AUTO_INITIALIZE=true
 # 通常保持 localSolver；初始化后修改此参数不会改写已有 workflow.json。
 SOLVER_WORKSPACE="localSolver"
 
-# runnner 允许修改的运行脚本，路径必须相对于 CASE_DIR。
-# 多个元素使用空格分隔，不能使用逗号；不授权任何脚本时写成 ()。
-RUNNER_SCRIPTS=("run.sh")
+# coder 必须创建的唯一生产运行入口；runnner 只能前台启动该脚本。
+RUN_SCRIPT="run_case.sh"
+# runnner 另外允许修改的辅助脚本。RUN_SCRIPT 已自动授权，不要重复填写。
+RUNNER_SCRIPTS=()
 
 # 本次任务允许的最大：
 # 分析器 -> 编码器 -> 运行器 自动恢复循环次数。
@@ -176,6 +177,13 @@ if [[ -z "$SOLVER_WORKSPACE" || "$SOLVER_WORKSPACE" == /* ||
     exit 2
 fi
 
+if [[ -z "$RUN_SCRIPT" || "$RUN_SCRIPT" == /* ||
+      "$RUN_SCRIPT" == ".." || "$RUN_SCRIPT" == ../* ||
+      "$RUN_SCRIPT" == */../* || "$RUN_SCRIPT" == */.. ]]; then
+    printf 'RUN_SCRIPT 必须是 CASE_DIR 内的安全非空相对路径。\n' >&2
+    exit 2
+fi
+
 for runner_script in "${RUNNER_SCRIPTS[@]}"; do
     if [[ "$runner_script" == *","* ]]; then
         printf 'RUNNER_SCRIPTS 元素之间必须使用空格，不能使用逗号: %s\n' \
@@ -247,10 +255,10 @@ for required_command in codex openfoam-team; do
 done
 
 
-# 缺少配置时只初始化一次；已有 workflow.json、SQLite 和历史记录不会被覆盖。
+# 缺少配置时自动初始化；--initialize-only 会显式同步配置。SQLite 和历史记录不会被覆盖。
 workflow_config="$CASE_DIR/task/workflow.json"
-if [[ ! -f "$workflow_config" ]]; then
-    if [[ "$AUTO_INITIALIZE" != "true" ]]; then
+if [[ ! -f "$workflow_config" || "$INITIALIZE_ONLY" == "true" ]]; then
+    if [[ ! -f "$workflow_config" && "$AUTO_INITIALIZE" != "true" ]]; then
         printf '算例尚未初始化，且 AUTO_INITIALIZE=false: %s\n' "$workflow_config" >&2
         exit 2
     fi
@@ -258,6 +266,7 @@ if [[ ! -f "$workflow_config" ]]; then
     init_args=(
         init
         --case "$CASE_DIR"
+        --run-script "$RUN_SCRIPT"
         --solver-workspace "$SOLVER_WORKSPACE"
         --openfoam-bashrc "$OPENFOAM_BASHRC"
     )
@@ -270,8 +279,18 @@ if [[ ! -f "$workflow_config" ]]; then
     openfoam-team "${init_args[@]}"
 fi
 
-# 检查 OpenFOAM Team 工作流状态
-openfoam-team status --case "$CASE_DIR" >/dev/null
+# 检查 OpenFOAM Team 工作流状态和唯一主运行脚本契约。
+workflow_status=$(openfoam-team status --case "$CASE_DIR")
+configured_run_script=$(
+    "$PYTHON_COMMAND" -c \
+        'import json,sys; print(json.load(sys.stdin)["primary_run_script"])' \
+        <<<"$workflow_status"
+)
+if [[ "$configured_run_script" != "$RUN_SCRIPT" ]]; then
+    printf 'RUN_SCRIPT 为 %s，但 workflow.json 为 %s；请先使用 --initialize-only 同步。\n' \
+        "$RUN_SCRIPT" "$configured_run_script" >&2
+    exit 2
+fi
 
 if [[ "$INITIALIZE_ONLY" == "true" ]]; then
     printf '工作流初始化和配置检查完成: %s\n' "$CASE_DIR"

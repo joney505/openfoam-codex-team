@@ -58,8 +58,14 @@ nano workflow.local.conf
 ```bash
 CASE_DIR="/absolute/path/to/CASE"
 OPENFOAM_BASHRC="/absolute/path/to/OpenFOAM/etc/bashrc"
-RUNNER_SCRIPTS=("run.sh")  # 只列出允许 runnner 修改的脚本；无授权时使用 ()
+RUN_SCRIPT="run_case.sh"    # coder 必须创建、runnner 必须启动的唯一主入口
+RUNNER_SCRIPTS=()           # runnner 额外可修改的辅助脚本
 ```
+
+`RUN_SCRIPT` 会自动加入 runnner 白名单，不需要在 `RUNNER_SCRIPTS` 重复填写。
+coder 不得自行更换名称；编排器会检查脚本存在且 `bash -n` 通过，并限制
+runnner 只能返回该脚本的前台调用。
+修改 `RUN_SCRIPT` 后必须执行 `./initialize.sh`；否则环境检查和提交脚本会报配置不一致。
 
 二选一配置 Python 模式：
 
@@ -282,7 +288,7 @@ analyzer。恢复机制不会伪造计算继续，是否从最新时间重启仍
 3. 安装并登录 Codex CLI。
 4. 安装对应发行版的 OpenFOAM。
 5. 复制 `workflow_scripts/workflow.conf` 为 `workflow.local.conf`，再编辑本机配置。
-6. 算例若同时复制，重新执行 `./initialize.sh` 更新绝对路径。
+6. 算例若同时复制，重新执行 `./initialize.sh` 更新绝对路径和 `RUN_SCRIPT` 契约。
 
 默认 Python 3.10、虚拟环境、系统 Python 和离线安装的完整命令见完整操作手册。
 

@@ -22,6 +22,10 @@ source "$WORKFLOW_CONFIG"
 : "${PYTHON_ENV_MODE:=venv}"
 : "${PYTHON_COMMAND:=python3}"
 : "${EXPECTED_VIRTUAL_ENV:=}"
+declare -p RUNNER_SCRIPTS >/dev/null 2>&1 || RUNNER_SCRIPTS=()
+if [[ -z "${RUN_SCRIPT+x}" ]]; then
+    RUN_SCRIPT="${RUNNER_SCRIPTS[0]:-run_case.sh}"
+fi
 : "${TIMESTEP_APPLY:=false}"
 : "${TIMESTEP_FIXED_MAX_CO:=}"
 : "${TIMESTEP_FIXED_DELTA_T:=}"
@@ -120,6 +124,7 @@ validate_config() {
         done
     fi
     validate_relative_path SOLVER_WORKSPACE "$SOLVER_WORKSPACE"
+    validate_relative_path RUN_SCRIPT "$RUN_SCRIPT"
     local runner_script
     for runner_script in "${RUNNER_SCRIPTS[@]}"; do
         [[ "$runner_script" != *","* ]] || \
@@ -176,6 +181,7 @@ initialize_workflow() {
     local init_args=(
         init
         --case "$CASE_DIR"
+        --run-script "$RUN_SCRIPT"
         --solver-workspace "$SOLVER_WORKSPACE"
         --openfoam-bashrc "$OPENFOAM_BASHRC"
     )
@@ -194,13 +200,25 @@ ensure_initialized() {
         printf '检测到未初始化算例，正在初始化: %s\n' "$CASE_DIR"
         initialize_workflow
     fi
-    openfoam-team status --case "$CASE_DIR" >/dev/null
+    require_workflow_contract
 }
 
 require_initialized() {
     [[ -d "$CASE_DIR" ]] || die "算例目录不存在: $CASE_DIR"
     [[ -f "$CASE_DIR/task/workflow.json" ]] || \
         die "算例未初始化: $CASE_DIR；请执行 ./initialize.sh。"
+    require_workflow_contract
+}
+
+require_workflow_contract() {
+    local configured_run_script
+    configured_run_script=$(
+        openfoam-team status --case "$CASE_DIR" | \
+            "$PYTHON_COMMAND" -c \
+            'import json,sys; print(json.load(sys.stdin)["primary_run_script"])'
+    )
+    [[ "$configured_run_script" == "$RUN_SCRIPT" ]] || \
+        die "RUN_SCRIPT 为 $RUN_SCRIPT，但 workflow.json 为 $configured_run_script；请执行 ./initialize.sh 同步。"
 }
 
 submit_request_file() {

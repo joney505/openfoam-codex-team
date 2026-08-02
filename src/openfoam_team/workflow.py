@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+import subprocess
 import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -35,6 +36,40 @@ class WorkflowState(TypedDict):
     solver_workspace: str
 
 
+def enforce_primary_run_script(
+    case_dir: Path,
+    primary_run_script: str,
+    result: Dict[str, Any],
+    role: str,
+) -> Dict[str, Any]:
+    expected_status = "ready_for_run" if role == "coder" else "launch_requested"
+    if result.get("status") != expected_status:
+        return result
+    path = case_dir / primary_run_script
+    failure = ""
+    if path.is_symlink() or not path.is_file():
+        failure = f"主运行脚本不存在或为符号链接：{primary_run_script}"
+    else:
+        checked = subprocess.run(
+            ["bash", "-n", str(path)],
+            cwd=case_dir,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            check=False,
+        )
+        if checked.returncode != 0:
+            failure = f"主运行脚本语法检查失败：{checked.stdout.strip()}"
+    if failure:
+        failure_status = "blocked" if role == "coder" else "issue"
+        blocked = empty_result(failure_status, failure)
+        blocked["next_request"] = (
+            f"coder 必须修复 {primary_run_script} 后重新提交。"
+        )
+        return blocked
+    return result
+
+
 def empty_result(status: str, summary: str) -> Dict[str, Any]:
     return {
         "status": status,
@@ -64,6 +99,7 @@ def build_workflow(
             state["task_id"],
             state["request"],
             events,
+            config["primary_run_script"],
             config["runner_editable_scripts"],
             config["solver_workspace"],
             state["compile_allowed"],
@@ -94,6 +130,9 @@ def build_workflow(
                 state["compile_allowed"],
                 restored_sources,
             )
+            result = enforce_primary_run_script(
+                case_dir, config["primary_run_script"], result, role
+            )
         else:
             result.pop("_trace_commands", None)
         if guard is not None:
@@ -105,6 +144,9 @@ def build_workflow(
                 result["files_changed"] = [
                     item for item in result["files_changed"] if item not in violations
                 ]
+            result = enforce_primary_run_script(
+                case_dir, config["primary_run_script"], result, role
+            )
 
         run_id = state.get("run_id", "")
         if role == "runnner" and result["status"] == "launch_requested":
@@ -124,6 +166,7 @@ def build_workflow(
                     model=state.get("model"),
                     compile_allowed=state["compile_allowed"],
                     solver_workspace=state["solver_workspace"],
+                    primary_run_script=config["primary_run_script"],
                 )
                 run_id = run["run_id"]
                 result["summary"] += f" 后台 watcher 已接管，run_id={run_id}。"

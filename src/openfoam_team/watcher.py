@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -19,12 +20,31 @@ from .run_store import (
 from .storage import case_paths, now_iso
 
 
-def validate_run_command(command: str) -> str:
+def validate_run_command(command: str, required_script: str = "") -> str:
     value = command.strip()
     if not value:
         raise ValueError("runnner returned an empty run_command")
     if any(character in value for character in ("\x00", "\n", "\r")):
         raise ValueError("run_command must be a single shell line")
+    if required_script:
+        try:
+            tokens = shlex.split(value)
+        except ValueError as exc:
+            raise ValueError(f"run_command has invalid shell quoting: {exc}") from exc
+        script = required_script.removeprefix("./")
+        direct = len(tokens) == 1 and tokens[0].startswith("./") and (
+            tokens[0].removeprefix("./") == script
+        )
+        via_bash = (
+            len(tokens) == 2
+            and Path(tokens[0]).name == "bash"
+            and tokens[1].removeprefix("./") == script
+        )
+        if not (direct or via_bash):
+            raise ValueError(
+                "run_command must launch only the configured primary script: "
+                f"bash {required_script}"
+            )
     return value
 
 
@@ -39,8 +59,9 @@ def queue_and_spawn(
     model: Optional[str],
     compile_allowed: bool,
     solver_workspace: str,
+    primary_run_script: str = "",
 ) -> Dict[str, Any]:
-    command = validate_run_command(command)
+    command = validate_run_command(command, primary_run_script)
     store = RunStore(case_dir)
     run = store.create(
         task_id,

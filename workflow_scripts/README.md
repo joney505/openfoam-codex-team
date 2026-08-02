@@ -20,8 +20,9 @@ nano workflow.local.conf
 `PROJECT_DIR` 会从脚本位置自动推导。默认 `PYTHON_ENV_MODE="venv"`；使用系统 Python 时改为
 `PYTHON_ENV_MODE="system"`、`PYTHON_COMMAND="python3"`、`EXPECTED_VIRTUAL_ENV=""`，并先
 `deactivate`。必须把
-`CASE_DIR` 和 `OPENFOAM_BASHRC` 占位符改为真实绝对路径；`RUNNER_SCRIPTS` 默认空数组，只按
-当前算例明确授权。项目自测 `./test_project.sh` 不依赖这些算例路径。
+`CASE_DIR` 和 `OPENFOAM_BASHRC` 占位符改为真实绝对路径。`RUN_SCRIPT` 是 coder 必须创建且
+runnner 必须启动的唯一主入口，并会自动加入可编辑白名单；`RUNNER_SCRIPTS` 只填额外辅助
+脚本。项目自测 `./test_project.sh` 不依赖这些算例路径。
 
 然后在本目录执行对应脚本：
 

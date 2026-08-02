@@ -13,6 +13,7 @@ COMMON = """
 当前任务 ID：{task_id}
 用户需求：{request}
 自定义求解器本地工作区：{solver_workspace}
+唯一生产运行入口：{primary_run_script}
 本轮是否明确授权编译：{compile_allowed}
 本任务已有机器事件：
 {events}
@@ -32,6 +33,9 @@ ROLE_PROMPTS = {
 9. 获得授权后，只能复制官方源码到本地工作区再修改，禁止修改 OpenFOAM 安装源码、$WM_PROJECT_USER_DIR 和 $FOAM_USER_APPBIN。Make/files 的 EXE 必须是算例内 {solver_workspace}/bin 下的绝对目标。
 10. 编译命令必须以 `(cd {solver_workspace}/src/<solver> && wmake) > log/compile-<solver>.log 2>&1` 形式在本地目录执行；不得 sudo。完成后执行本地 bin/<solver> -help 和有界 smoke test，不执行生产计算。
 11. 禁止 git push、git fetch、git pull、gh、scp、rsync 远端、curl/wget 上传以及任何网络发布。允许只读的本地 git status/diff，但不创建远程、不提交、不上传。
+12. 必须创建或更新唯一生产运行入口 {primary_run_script}，不得自行改名或以另一个主脚本代替。辅助脚本可由该入口调用。
+13. {primary_run_script} 必须以前台方式完成网格、分解、求解、重构和验收流程；不得使用 nohup、后台 `&` 或脱离 watcher 进程组。
+14. 只有 {primary_run_script} 已存在且 `bash -n {primary_run_script}` 通过时才能返回 status=ready_for_run；files_changed 必须包含该脚本（本轮未修改时可在 details 中确认复用）。
 """.strip(),
     "runnner": """
 职责边界：
@@ -44,6 +48,7 @@ ROLE_PROMPTS = {
 7. 缺少运行命令、资源、完整计算授权或高成本计算确认时 status=blocked，并保持 run_command 为空。
 8. 不得修改或清理既有算例输入。不要删除失败日志和配置快照。
 9. {solver_workspace}/ 对 runnner 完全只读；不得执行 wmake 或修改其中任何源码、Make 文件和二进制。
+10. 唯一允许启动的生产入口是 {primary_run_script}。必须确认该文件存在；run_command 只能是 `bash {primary_run_script}` 或 `./{primary_run_script}` 形式，不得猜测或改用其他脚本。
 """.strip(),
     "analyzer": """
 职责边界：
@@ -63,6 +68,7 @@ def build_prompt(
     task_id: str,
     request: str,
     events: List[Dict[str, Any]],
+    primary_run_script: str,
     runner_scripts: List[str],
     solver_workspace: str,
     compile_allowed: bool,
@@ -74,10 +80,12 @@ def build_prompt(
         request=request,
         events=compact_events,
         solver_workspace=solver_workspace,
+        primary_run_script=primary_run_script,
         compile_allowed=str(compile_allowed).lower(),
     )
     role_text = ROLE_PROMPTS[role].format(
         runner_scripts=json.dumps(runner_scripts, ensure_ascii=False),
+        primary_run_script=primary_run_script,
         solver_workspace=solver_workspace,
         compile_allowed=str(compile_allowed).lower(),
     )

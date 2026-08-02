@@ -38,6 +38,7 @@ def initialize_case(
     runner_scripts: Iterable[str],
     openfoam_bashrc: str = "",
     solver_workspace: str = "localSolver",
+    primary_run_script: str = "run_case.sh",
 ) -> Dict[str, Path]:
     if not case_dir.is_dir():
         raise ValueError(f"Case directory does not exist: {case_dir}")
@@ -48,6 +49,25 @@ def initialize_case(
     paths["events"].touch(exist_ok=True)
     paths["history"].touch(exist_ok=True)
     paths["runs"].touch(exist_ok=True)
+    run_script_relative = validate_case_relative(
+        primary_run_script, "primary run script"
+    )
+    if run_script_relative.parts[0] in {
+        "0",
+        "0.orig",
+        "constant",
+        "system",
+        "task",
+        "log",
+        "postProcessing",
+        ".git",
+    }:
+        raise ValueError("primary run script must be outside protected case directories")
+    editable_scripts = {
+        validate_case_relative(item, "runner editable script").as_posix()
+        for item in runner_scripts
+    }
+    editable_scripts.add(run_script_relative.as_posix())
     solver_relative = validate_case_relative(solver_workspace, "solver workspace")
     if solver_relative.parts[0] in {
         "0",
@@ -79,9 +99,10 @@ def initialize_case(
         if candidate and candidate.is_file():
             openfoam_bashrc = str(candidate)
     config = {
-        "schema": "openfoam-codex-team/v3",
+        "schema": "openfoam-codex-team/v4",
         "case_dir": str(case_dir.resolve()),
-        "runner_editable_scripts": sorted(set(runner_scripts)),
+        "primary_run_script": run_script_relative.as_posix(),
+        "runner_editable_scripts": sorted(editable_scripts),
         "machine_communication": "task/events.jsonl",
         "human_history": "task/history.md",
         "simulation_logs": "log/",
@@ -103,7 +124,18 @@ def load_config(case_dir: Path) -> Dict[str, Any]:
     path = case_paths(case_dir)["config"]
     if not path.is_file():
         raise ValueError(f"Case is not initialized; missing {path}")
-    return json.loads(path.read_text(encoding="utf-8"))
+    config = json.loads(path.read_text(encoding="utf-8"))
+    editable = list(config.get("runner_editable_scripts", []))
+    primary = config.get("primary_run_script")
+    if not primary:
+        primary = next(
+            (item for item in ("run_case.sh", "run.sh", "Allrun") if item in editable),
+            editable[0] if editable else "run_case.sh",
+        )
+    primary = validate_case_relative(primary, "primary run script").as_posix()
+    config["primary_run_script"] = primary
+    config["runner_editable_scripts"] = sorted(set(editable + [primary]))
+    return config
 
 
 def append_event(case_dir: Path, event: Dict[str, Any]) -> Dict[str, Any]:

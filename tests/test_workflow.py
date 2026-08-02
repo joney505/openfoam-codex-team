@@ -14,7 +14,12 @@ from openfoam_team.force_coeffs import (
 from openfoam_team.guard import RunnerGuard
 from openfoam_team.run_store import RunStore
 from openfoam_team.service import make_service_files
-from openfoam_team.storage import append_event, append_history, initialize_case
+from openfoam_team.storage import (
+    append_event,
+    append_history,
+    initialize_case,
+    load_config,
+)
 from openfoam_team.timestep import (
     latest_pending_adjustment,
     parse_solver_log,
@@ -22,7 +27,7 @@ from openfoam_team.timestep import (
     review_timestep,
     verify_timestep,
 )
-from openfoam_team.watcher import monitor_run
+from openfoam_team.watcher import monitor_run, validate_run_command
 from openfoam_team.workflow import (
     _destination,
     _invoke_persistent,
@@ -48,6 +53,7 @@ def result(status, summary):
 class FakeBackend:
     def invoke(self, role, case_dir, prompt):
         if role == "coder":
+            (case_dir / "run_case.sh").write_text("#!/usr/bin/env bash\ntrue\n")
             return result("ready_for_run", "case ready")
         if role == "runnner":
             return result("completed", "run complete")
@@ -64,10 +70,11 @@ class FakeAnalyzerBackend:
 class FakeLaunchBackend:
     def invoke(self, role, case_dir, prompt):
         if role == "coder":
+            (case_dir / "run_case.sh").write_text("#!/usr/bin/env bash\ntrue\n")
             return result("ready_for_run", "case ready")
         if role == "runnner":
             value = result("launch_requested", "launch")
-            value["run_command"] = "true"
+            value["run_command"] = "bash run_case.sh"
             value["timeout_seconds"] = 5
             return value
         raise AssertionError(f"unexpected role: {role}")
@@ -170,6 +177,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("CASE_DIR=", workflow_config)
         self.assertIn('PYTHON_ENV_MODE="venv"', workflow_config)
         self.assertIn('PYTHON_COMMAND="python3"', workflow_config)
+        self.assertIn('RUN_SCRIPT="run_case.sh"', workflow_config)
         build_requirements = (root / "requirements-build.txt").read_text()
         self.assertIn("setuptools>=68", build_requirements)
         self.assertIn(
@@ -194,12 +202,18 @@ class WorkflowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             case = Path(temp)
             paths = initialize_case(case, ["run.sh"])
+            config = load_config(case)
+            self.assertEqual(config["primary_run_script"], "run_case.sh")
+            self.assertEqual(
+                config["runner_editable_scripts"], ["run.sh", "run_case.sh"]
+            )
             self.assertTrue(paths["submit_script"].is_file())
             self.assertTrue(paths["submit_script"].stat().st_mode & 0o100)
             submit_script = paths["submit_script"].read_text()
             self.assertIn("AUTO_INITIALIZE=true", submit_script)
             self.assertIn('PYTHON_ENV_MODE="venv"', submit_script)
             self.assertIn('PYTHON_COMMAND="python3"', submit_script)
+            self.assertIn('RUN_SCRIPT="run_case.sh"', submit_script)
             self.assertIn("--initialize-only", submit_script)
             self.assertIn('workflow_config="$CASE_DIR/task/workflow.json"', submit_script)
             event = append_event(case, {"task_id": "t", "from": "coder"})
@@ -264,6 +278,105 @@ class WorkflowTests(unittest.TestCase):
             history = (case / "task" / "history.md").read_text()
             self.assertIn("/(coder)", history)
             self.assertIn("/(runnner)", history)
+
+    def test_primary_run_script_contract_and_legacy_config(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, ["helper.sh"], primary_run_script="Allrun")
+            config = load_config(case)
+            self.assertEqual(config["primary_run_script"], "Allrun")
+            self.assertEqual(
+                config["runner_editable_scripts"], ["Allrun", "helper.sh"]
+            )
+            self.assertEqual(validate_run_command("bash Allrun", "Allrun"), "bash Allrun")
+            self.assertEqual(validate_run_command("./Allrun", "Allrun"), "./Allrun")
+            with self.assertRaisesRegex(ValueError, "configured primary script"):
+                validate_run_command("bash helper.sh", "Allrun")
+            with self.assertRaisesRegex(ValueError, "configured primary script"):
+                validate_run_command("simpleFoam", "Allrun")
+
+            workflow_path = case / "task" / "workflow.json"
+            legacy = json.loads(workflow_path.read_text())
+            legacy.pop("primary_run_script")
+            legacy["runner_editable_scripts"] = ["legacy-run.sh", "helper.sh"]
+            workflow_path.write_text(json.dumps(legacy))
+            migrated = load_config(case)
+            self.assertEqual(migrated["primary_run_script"], "legacy-run.sh")
+
+    def test_missing_primary_run_script_blocks_coder_handoff(self):
+        class MissingScriptBackend:
+            def invoke(self, role, case_dir, prompt):
+                if role == "coder":
+                    self.prompt = prompt
+                    return result("ready_for_run", "claimed ready")
+                raise AssertionError(f"unexpected role: {role}")
+
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [], primary_run_script="scripts/production.sh")
+            backend = MissingScriptBackend()
+            state = {
+                "case_dir": str(case),
+                "task_id": "missing-script",
+                "request": "prepare",
+                "cycle": 0,
+                "max_cycles": 2,
+                "last_agent": "human",
+                "last_status": "submitted",
+                "finished": False,
+                "result_summary": "",
+                "run_id": "",
+                "model": None,
+                "run_timeout": -1,
+                "compile_allowed": False,
+                "solver_workspace": "localSolver",
+            }
+            final = build_workflow(backend).invoke(state)
+            self.assertEqual(final["last_status"], "blocked")
+            self.assertIn("scripts/production.sh", backend.prompt)
+            self.assertIn("主运行脚本不存在", final["result_summary"])
+
+    def test_runner_cannot_launch_after_breaking_primary_script(self):
+        class BrokenRunnerBackend(FakeBackend):
+            def invoke(self, role, case_dir, prompt):
+                if role == "runnner":
+                    (case_dir / "run_case.sh").write_text("if then\n")
+                    value = result("launch_requested", "launch")
+                    value["run_command"] = "bash run_case.sh"
+                    return value
+                if role == "analyzer":
+                    return result("blocked", "runner script requires repair")
+                return super().invoke(role, case_dir, prompt)
+
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            state = {
+                "case_dir": str(case),
+                "task_id": "broken-runner-script",
+                "request": "prepare and run",
+                "cycle": 0,
+                "max_cycles": 1,
+                "last_agent": "human",
+                "last_status": "submitted",
+                "finished": False,
+                "result_summary": "",
+                "run_id": "",
+                "model": None,
+                "run_timeout": -1,
+                "compile_allowed": False,
+                "solver_workspace": "localSolver",
+            }
+            final = build_workflow(BrokenRunnerBackend()).invoke(state)
+            self.assertEqual(final["last_status"], "blocked")
+            events = [
+                json.loads(line)
+                for line in (case / "task" / "events.jsonl").read_text().splitlines()
+            ]
+            runner_event = next(item for item in events if item["from"] == "runnner")
+            self.assertEqual(runner_event["status"], "issue")
+            self.assertIn("语法检查失败", runner_event["summary"])
+            self.assertEqual(RunStore(case).list(), [])
 
     def test_user_timeout_overrides_agent_timeout(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -382,7 +495,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(final["last_status"], "launch_requested")
             runs = RunStore(case).list()
             self.assertEqual(len(runs), 1)
-            self.assertEqual(runs[0]["command"], "true")
+            self.assertEqual(runs[0]["command"], "bash run_case.sh")
 
     def test_terminal_run_wakes_analyzer_once(self):
         with tempfile.TemporaryDirectory() as temp:
