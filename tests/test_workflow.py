@@ -231,7 +231,15 @@ class WorkflowTests(unittest.TestCase):
                 "timeout_seconds": 0,
             }
             append_history(case, "coder", result)
-            self.assertIn("/(coder)\nready", paths["history"].read_text())
+            history = paths["history"].read_text()
+            self.assertRegex(
+                history,
+                r"^## \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} coder\n"
+                r"### ready\n### 状态：\(ready_for_run\)\n",
+            )
+            multiline = dict(result, summary="line one\nline two")
+            append_history(case, "analyzer", multiline)
+            self.assertIn("### line one line two\n", paths["history"].read_text())
 
     def test_runner_guard_restores_case_input_but_allows_log(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -276,8 +284,8 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(final["last_agent"], "runnner")
             self.assertEqual(final["last_status"], "completed")
             history = (case / "task" / "history.md").read_text()
-            self.assertIn("/(coder)", history)
-            self.assertIn("/(runnner)", history)
+            self.assertRegex(history, r"## .* coder\n### case ready")
+            self.assertRegex(history, r"## .* runnner\n### run complete")
 
     def test_primary_run_script_contract_and_legacy_config(self):
         with tempfile.TemporaryDirectory() as temp:

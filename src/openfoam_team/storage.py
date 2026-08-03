@@ -158,12 +158,8 @@ def append_event(case_dir: Path, event: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def append_history(case_dir: Path, agent: str, result: Dict[str, Any]) -> None:
-    stamp = datetime.now(TZ).strftime("%Y-%m-%d-%H-%M-%S")
-    lines = [
-        f"{stamp}/({agent})",
-        result["summary"],
-        f"状态：{result['status']}",
-    ]
+    summary = " ".join(str(result["summary"]).splitlines()).strip() or "无摘要"
+    body: List[str] = []
     for key, label in (
         ("details", "详情"),
         ("files_changed", "文件"),
@@ -172,17 +168,24 @@ def append_history(case_dir: Path, agent: str, result: Dict[str, Any]) -> None:
     ):
         values = result.get(key) or []
         if values:
-            lines.append(f"{label}：")
-            lines.extend(f"- {value}" for value in values)
+            body.append(f"{label}：")
+            body.extend(f"- {value}" for value in values)
     if result.get("next_request"):
-        lines.append(f"下一步：{result['next_request']}")
+        body.append(f"下一步：{result['next_request']}")
     if result.get("run_command"):
-        lines.append(f"后台运行命令：{result['run_command']}")
+        body.append(f"后台运行命令：{result['run_command']}")
     if result.get("timeout_seconds"):
-        lines.append(f"运行超时：{result['timeout_seconds']} 秒")
+        body.append(f"运行超时：{result['timeout_seconds']} 秒")
     path = case_paths(case_dir)["history"]
     with path.open("a", encoding="utf-8") as stream:
         fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
+        stamp = datetime.now(TZ).strftime("%Y-%m-%d %H:%M:%S")
+        lines = [
+            f"## {stamp} {agent}",
+            f"### {summary}",
+            f"### 状态：({result['status']})",
+            *body,
+        ]
         stream.write("\n".join(lines) + "\n\n")
         stream.flush()
         os.fsync(stream.fileno())
