@@ -11,6 +11,16 @@ from typing import Any, Dict, Iterable, List
 from zoneinfo import ZoneInfo
 
 TZ = ZoneInfo("Asia/Shanghai")
+PROTECTED_CASE_DIRECTORIES = {
+    "0",
+    "0.orig",
+    "constant",
+    "system",
+    "task",
+    "log",
+    "postProcessing",
+    ".git",
+}
 
 
 def now_iso() -> str:
@@ -39,6 +49,8 @@ def initialize_case(
     openfoam_bashrc: str = "",
     solver_workspace: str = "localSolver",
     primary_run_script: str = "run_case.sh",
+    mesh_validation_script: str = "validate_mesh.sh",
+    clean_script: str = "clean_case.sh",
 ) -> Dict[str, Path]:
     if not case_dir.is_dir():
         raise ValueError(f"Case directory does not exist: {case_dir}")
@@ -49,36 +61,34 @@ def initialize_case(
     paths["events"].touch(exist_ok=True)
     paths["history"].touch(exist_ok=True)
     paths["runs"].touch(exist_ok=True)
-    run_script_relative = validate_case_relative(
-        primary_run_script, "primary run script"
+    run_script_relative = validate_case_script(primary_run_script, "primary run script")
+    mesh_script_relative = validate_case_script(
+        mesh_validation_script, "mesh validation script"
     )
-    if run_script_relative.parts[0] in {
-        "0",
-        "0.orig",
-        "constant",
-        "system",
-        "task",
-        "log",
-        "postProcessing",
-        ".git",
-    }:
-        raise ValueError("primary run script must be outside protected case directories")
+    clean_script_relative = validate_case_script(clean_script, "clean script")
+    script_paths = {
+        run_script_relative.as_posix(),
+        mesh_script_relative.as_posix(),
+        clean_script_relative.as_posix(),
+    }
+    if len(script_paths) != 3:
+        raise ValueError("run, mesh validation, and clean scripts must be different")
     editable_scripts = {
         validate_case_relative(item, "runner editable script").as_posix()
         for item in runner_scripts
     }
+    forbidden_runner_scripts = editable_scripts & {
+        mesh_script_relative.as_posix(),
+        clean_script_relative.as_posix(),
+    }
+    if forbidden_runner_scripts:
+        raise ValueError(
+            "mesh validation and clean scripts must remain read-only for runnner: "
+            + ", ".join(sorted(forbidden_runner_scripts))
+        )
     editable_scripts.add(run_script_relative.as_posix())
     solver_relative = validate_case_relative(solver_workspace, "solver workspace")
-    if solver_relative.parts[0] in {
-        "0",
-        "0.orig",
-        "constant",
-        "system",
-        "task",
-        "log",
-        "postProcessing",
-        ".git",
-    }:
+    if solver_relative.parts[0] in PROTECTED_CASE_DIRECTORIES:
         raise ValueError(
             "solver workspace must not overlap case inputs, logs, task metadata, or .git"
         )
@@ -99,9 +109,11 @@ def initialize_case(
         if candidate and candidate.is_file():
             openfoam_bashrc = str(candidate)
     config = {
-        "schema": "openfoam-codex-team/v4",
+        "schema": "openfoam-codex-team/v5",
         "case_dir": str(case_dir.resolve()),
         "primary_run_script": run_script_relative.as_posix(),
+        "mesh_validation_script": mesh_script_relative.as_posix(),
+        "clean_script": clean_script_relative.as_posix(),
         "runner_editable_scripts": sorted(editable_scripts),
         "machine_communication": "task/events.jsonl",
         "human_history": "task/history.md",
@@ -132,9 +144,22 @@ def load_config(case_dir: Path) -> Dict[str, Any]:
             (item for item in ("run_case.sh", "run.sh", "Allrun") if item in editable),
             editable[0] if editable else "run_case.sh",
         )
-    primary = validate_case_relative(primary, "primary run script").as_posix()
+    primary = validate_case_script(primary, "primary run script").as_posix()
+    mesh_script = validate_case_script(
+        config.get("mesh_validation_script", "validate_mesh.sh"),
+        "mesh validation script",
+    ).as_posix()
+    clean_script = validate_case_script(
+        config.get("clean_script", "clean_case.sh"), "clean script"
+    ).as_posix()
+    if len({primary, mesh_script, clean_script}) != 3:
+        raise ValueError("run, mesh validation, and clean scripts must be different")
     config["primary_run_script"] = primary
-    config["runner_editable_scripts"] = sorted(set(editable + [primary]))
+    config["mesh_validation_script"] = mesh_script
+    config["clean_script"] = clean_script
+    config["runner_editable_scripts"] = sorted(
+        set(editable + [primary]) - {mesh_script, clean_script}
+    )
     return config
 
 
@@ -207,6 +232,13 @@ def validate_case_relative(value: str, label: str) -> Path:
     candidate = Path(value)
     if not value or candidate.is_absolute() or ".." in candidate.parts:
         raise ValueError(f"{label} must be a non-empty case-relative path: {value}")
+    return candidate
+
+
+def validate_case_script(value: str, label: str) -> Path:
+    candidate = validate_case_relative(value, label)
+    if candidate.parts[0] in PROTECTED_CASE_DIRECTORIES:
+        raise ValueError(f"{label} must be outside protected case directories")
     return candidate
 
 

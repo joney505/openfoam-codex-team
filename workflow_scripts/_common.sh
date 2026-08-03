@@ -26,6 +26,8 @@ declare -p RUNNER_SCRIPTS >/dev/null 2>&1 || RUNNER_SCRIPTS=()
 if [[ -z "${RUN_SCRIPT+x}" ]]; then
     RUN_SCRIPT="${RUNNER_SCRIPTS[0]:-run_case.sh}"
 fi
+: "${MESH_SCRIPT:=validate_mesh.sh}"
+: "${CLEAN_SCRIPT:=clean_case.sh}"
 : "${TIMESTEP_APPLY:=false}"
 : "${TIMESTEP_FIXED_MAX_CO:=}"
 : "${TIMESTEP_FIXED_DELTA_T:=}"
@@ -125,12 +127,20 @@ validate_config() {
     fi
     validate_relative_path SOLVER_WORKSPACE "$SOLVER_WORKSPACE"
     validate_relative_path RUN_SCRIPT "$RUN_SCRIPT"
+    validate_relative_path MESH_SCRIPT "$MESH_SCRIPT"
+    validate_relative_path CLEAN_SCRIPT "$CLEAN_SCRIPT"
+    [[ "$RUN_SCRIPT" != "$MESH_SCRIPT" && "$RUN_SCRIPT" != "$CLEAN_SCRIPT" && \
+       "$MESH_SCRIPT" != "$CLEAN_SCRIPT" ]] || \
+        die "RUN_SCRIPT、MESH_SCRIPT 和 CLEAN_SCRIPT 必须互不相同。"
     local runner_script
     for runner_script in "${RUNNER_SCRIPTS[@]}"; do
         [[ "$runner_script" != *","* ]] || \
             die "RUNNER_SCRIPTS 元素之间必须使用空格: $runner_script"
         [[ -z "$runner_script" ]] || \
             validate_relative_path "运行脚本" "$runner_script"
+        [[ "$runner_script" != "$MESH_SCRIPT" && \
+           "$runner_script" != "$CLEAN_SCRIPT" ]] || \
+            die "MESH_SCRIPT 和 CLEAN_SCRIPT 对 runnner 始终只读，不能加入 RUNNER_SCRIPTS。"
     done
 }
 
@@ -182,6 +192,8 @@ initialize_workflow() {
         init
         --case "$CASE_DIR"
         --run-script "$RUN_SCRIPT"
+        --mesh-script "$MESH_SCRIPT"
+        --clean-script "$CLEAN_SCRIPT"
         --solver-workspace "$SOLVER_WORKSPACE"
         --openfoam-bashrc "$OPENFOAM_BASHRC"
     )
@@ -211,14 +223,14 @@ require_initialized() {
 }
 
 require_workflow_contract() {
-    local configured_run_script
-    configured_run_script=$(
+    local configured_scripts
+    configured_scripts=$(
         openfoam-team status --case "$CASE_DIR" | \
             "$PYTHON_COMMAND" -c \
-            'import json,sys; print(json.load(sys.stdin)["primary_run_script"])'
+            'import json,sys; c=json.load(sys.stdin); print("\t".join((c["primary_run_script"], c["mesh_validation_script"], c["clean_script"])))'
     )
-    [[ "$configured_run_script" == "$RUN_SCRIPT" ]] || \
-        die "RUN_SCRIPT 为 $RUN_SCRIPT，但 workflow.json 为 $configured_run_script；请执行 ./initialize.sh 同步。"
+    [[ "$configured_scripts" == "$RUN_SCRIPT"$'\t'"$MESH_SCRIPT"$'\t'"$CLEAN_SCRIPT" ]] || \
+        die "三个脚本契约与 workflow.json 不一致；请执行 ./initialize.sh 同步。"
 }
 
 submit_request_file() {

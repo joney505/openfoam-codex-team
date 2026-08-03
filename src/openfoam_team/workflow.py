@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import re
 import sqlite3
 import subprocess
 import uuid
@@ -36,35 +38,147 @@ class WorkflowState(TypedDict):
     solver_workspace: str
 
 
-def enforce_primary_run_script(
+MESH_COMMANDS = (
+    "blockMesh",
+    "snappyHexMesh",
+    "surfaceFeatureExtract",
+    "cartesianMesh",
+    "cartesian2DMesh",
+    "foamyHexMesh",
+    "tetMesh",
+    "pMesh",
+    "gmsh",
+    "mshToFoam",
+    "plot3dToFoam",
+    "ansysToFoam",
+    "abaqusToFoam",
+    "vtkUnstructuredToFoam",
+    "fluentMeshToFoam",
+    "ideasUnvToFoam",
+    "ccmToFoam",
+    "starToFoam",
+    "renumberMesh",
+    "extrudeMesh",
+    "createPatch",
+    "stitchMesh",
+    "topoSet",
+)
+
+
+def _contains_command(script: str, commands: tuple[str, ...]) -> bool:
+    wrappers = r"(?:(?:if|then|while|until|command|exec|time|runApplication|runParallel)\s+)*"
+    for raw_line in script.splitlines():
+        line = raw_line.split("#", 1)[0]
+        for command in commands:
+            pattern = (
+                rf"(?:^|[;&|()]\s*){wrappers}(?:[^\s;&|()]+/)?"
+                rf"{re.escape(command)}(?=$|[\s;&|()<>])"
+            )
+            if re.search(pattern, line):
+                return True
+    return False
+
+
+def _script_failure(case_dir: Path, relative: str, label: str) -> str:
+    path = case_dir / relative
+    if path.is_symlink() or not path.is_file():
+        return f"{label}不存在或为符号链接：{relative}"
+    if not os.access(path, os.X_OK):
+        return f"{label}没有执行权限：{relative}"
+    checked = subprocess.run(
+        ["bash", "-n", str(path)],
+        cwd=case_dir,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        check=False,
+    )
+    if checked.returncode != 0:
+        return f"{label}语法检查失败：{checked.stdout.strip()}"
+    return ""
+
+
+def enforce_script_contracts(
     case_dir: Path,
     primary_run_script: str,
+    mesh_validation_script: str,
+    clean_script: str,
+    solver_workspace: str,
     result: Dict[str, Any],
     role: str,
 ) -> Dict[str, Any]:
     expected_status = "ready_for_run" if role == "coder" else "launch_requested"
     if result.get("status") != expected_status:
         return result
-    path = case_dir / primary_run_script
-    failure = ""
-    if path.is_symlink() or not path.is_file():
-        failure = f"主运行脚本不存在或为符号链接：{primary_run_script}"
-    else:
-        checked = subprocess.run(
-            ["bash", "-n", str(path)],
-            cwd=case_dir,
-            text=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            check=False,
+    required = [(primary_run_script, "主运行脚本")]
+    if role == "coder":
+        required.extend(
+            [
+                (mesh_validation_script, "网格验证脚本"),
+                (clean_script, "清理脚本"),
+            ]
         )
-        if checked.returncode != 0:
-            failure = f"主运行脚本语法检查失败：{checked.stdout.strip()}"
+    failure = next(
+        (
+            issue
+            for relative, label in required
+            if (issue := _script_failure(case_dir, relative, label))
+        ),
+        "",
+    )
+    if not failure and role == "coder":
+        run_text = (case_dir / primary_run_script).read_text(
+            encoding="utf-8", errors="replace"
+        )
+        mesh_text = (case_dir / mesh_validation_script).read_text(
+            encoding="utf-8", errors="replace"
+        )
+        solver_bin_pattern = rf"{re.escape(solver_workspace)}/bin/[^\s;&|()]+"
+        has_solver = _contains_command(run_text, ("foamRun",)) or bool(
+            re.search(
+                r"(?:^|[;&|()]\s*)"
+                r"(?:(?:if|then|while|until|command|exec|time|runApplication|runParallel)\s+)*"
+                r"(?:[^\s;&|()]+/)?[A-Za-z][A-Za-z0-9_]*Foam(?=$|[\s;&|()<>])",
+                "\n".join(line.split("#", 1)[0] for line in run_text.splitlines()),
+                re.MULTILINE,
+            )
+        ) or bool(
+            re.search(
+                r"(?:^|[;&|()]\s*)(?:(?:command|exec|time)\s+)*"
+                rf"(?:[^\s;&|()]+/)?{solver_bin_pattern}",
+                "\n".join(line.split("#", 1)[0] for line in run_text.splitlines()),
+                re.MULTILINE,
+            )
+        )
+        mpi_solver = re.search(
+            r"(?:^|[;&|()]\s*)mpi(?:run|exec)\b[^\n;&|]*"
+            rf"(?:[A-Za-z][A-Za-z0-9_]*Foam|{solver_bin_pattern})",
+            "\n".join(line.split("#", 1)[0] for line in run_text.splitlines()),
+            re.MULTILINE,
+        )
+        control_dict_solver = re.search(
+            r"(?:^|[;&|()]\s*)run(?:Application|Parallel)\s+"
+            r"(?:\$\(\s*getApplication\s*\)|`\s*getApplication\s*`)",
+            "\n".join(line.split("#", 1)[0] for line in run_text.splitlines()),
+            re.MULTILINE,
+        )
+        has_solver = has_solver or bool(mpi_solver) or bool(control_dict_solver)
+        if not has_solver:
+            failure = (
+                f"主运行脚本未包含当前算例的实际求解命令：{primary_run_script}"
+            )
+        elif not _contains_command(mesh_text, ("checkMesh",)):
+            failure = f"网格验证脚本未执行 checkMesh：{mesh_validation_script}"
+        elif not _contains_command(mesh_text, MESH_COMMANDS):
+            failure = (
+                f"网格验证脚本未包含实际网格生成或导入命令：{mesh_validation_script}"
+            )
     if failure:
         failure_status = "blocked" if role == "coder" else "issue"
         blocked = empty_result(failure_status, failure)
         blocked["next_request"] = (
-            f"coder 必须修复 {primary_run_script} 后重新提交。"
+            "coder 必须修复三个固定脚本契约后重新提交："
+            f"{primary_run_script}、{mesh_validation_script}、{clean_script}。"
         )
         return blocked
     return result
@@ -100,6 +214,8 @@ def build_workflow(
             state["request"],
             events,
             config["primary_run_script"],
+            config["mesh_validation_script"],
+            config["clean_script"],
             config["runner_editable_scripts"],
             config["solver_workspace"],
             state["compile_allowed"],
@@ -130,8 +246,14 @@ def build_workflow(
                 state["compile_allowed"],
                 restored_sources,
             )
-            result = enforce_primary_run_script(
-                case_dir, config["primary_run_script"], result, role
+            result = enforce_script_contracts(
+                case_dir,
+                config["primary_run_script"],
+                config["mesh_validation_script"],
+                config["clean_script"],
+                config["solver_workspace"],
+                result,
+                role,
             )
         else:
             result.pop("_trace_commands", None)
@@ -144,8 +266,14 @@ def build_workflow(
                 result["files_changed"] = [
                     item for item in result["files_changed"] if item not in violations
                 ]
-            result = enforce_primary_run_script(
-                case_dir, config["primary_run_script"], result, role
+            result = enforce_script_contracts(
+                case_dir,
+                config["primary_run_script"],
+                config["mesh_validation_script"],
+                config["clean_script"],
+                config["solver_workspace"],
+                result,
+                role,
             )
 
         run_id = state.get("run_id", "")

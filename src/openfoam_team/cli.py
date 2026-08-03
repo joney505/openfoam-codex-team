@@ -24,6 +24,16 @@ def parser() -> argparse.ArgumentParser:
         help="case-relative primary run script coder must create and runnner must launch",
     )
     init.add_argument(
+        "--mesh-script",
+        default="validate_mesh.sh",
+        help="case-relative mesh generation and check script coder must create",
+    )
+    init.add_argument(
+        "--clean-script",
+        default="clean_case.sh",
+        help="case-relative runtime-result cleanup script coder must create",
+    )
+    init.add_argument(
         "--runner-script",
         action="append",
         default=[],
@@ -109,7 +119,12 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     args = parser().parse_args(argv)
     case_dir = args.case.expanduser().resolve()
     if args.command == "init":
-        for item in [args.run_script, *args.runner_script]:
+        for item in [
+            args.run_script,
+            args.mesh_script,
+            args.clean_script,
+            *args.runner_script,
+        ]:
             candidate = Path(item)
             if candidate.is_absolute() or ".." in candidate.parts:
                 raise SystemExit(f"runner script must be case-relative: {item}")
@@ -127,6 +142,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                 bashrc,
                 args.solver_workspace,
                 args.run_script,
+                args.mesh_script,
+                args.clean_script,
             )
         except ValueError as exc:
             raise SystemExit(str(exc)) from exc

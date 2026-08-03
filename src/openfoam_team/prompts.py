@@ -14,6 +14,8 @@ COMMON = """
 用户需求：{request}
 自定义求解器本地工作区：{solver_workspace}
 唯一生产运行入口：{primary_run_script}
+唯一网格生成与验证入口：{mesh_validation_script}
+唯一算例清理入口：{clean_script}
 本轮是否明确授权编译：{compile_allowed}
 本任务已有机器事件：
 {events}
@@ -33,9 +35,11 @@ ROLE_PROMPTS = {
 9. 获得授权后，只能复制官方源码到本地工作区再修改，禁止修改 OpenFOAM 安装源码、$WM_PROJECT_USER_DIR 和 $FOAM_USER_APPBIN。Make/files 的 EXE 必须是算例内 {solver_workspace}/bin 下的绝对目标。
 10. 编译命令必须以 `(cd {solver_workspace}/src/<solver> && wmake) > log/compile-<solver>.log 2>&1` 形式在本地目录执行；不得 sudo。完成后执行本地 bin/<solver> -help 和有界 smoke test，不执行生产计算。
 11. 禁止 git push、git fetch、git pull、gh、scp、rsync 远端、curl/wget 上传以及任何网络发布。允许只读的本地 git status/diff，但不创建远程、不提交、不上传。
-12. 必须创建或更新唯一生产运行入口 {primary_run_script}，不得自行改名或以另一个主脚本代替。辅助脚本可由该入口调用。
-13. {primary_run_script} 必须以前台方式完成网格、分解、求解、重构和验收流程；不得使用 nohup、后台 `&` 或脱离 watcher 进程组。
-14. 只有 {primary_run_script} 已存在且 `bash -n {primary_run_script}` 通过时才能返回 status=ready_for_run；files_changed 必须包含该脚本（本轮未修改时可在 details 中确认复用）。
+12. 必须创建或更新三个名称固定的脚本：生产入口 {primary_run_script}、网格验证入口 {mesh_validation_script}、清理入口 {clean_script}；不得自行改名、猜测名称或生成替代入口。
+13. {primary_run_script} 必须依据当前算例的求解器、网格流程、并行设置和验收要求，以前台方式完成实际生产流程；不得使用 true、echo/printf 等占位流程，不得使用 nohup、后台 `&` 或脱离 watcher 进程组。
+14. {mesh_validation_script} 必须依据当前算例实际采用的网格工具和字典执行完整网格生成步骤，并执行 checkMesh；所有输出写入 log/，不得启动生产求解器。不得用只含 checkMesh、true 或输出说明的通用占位脚本冒充网格流程。
+15. {clean_script} 可采用通用安全逻辑，但只能清除可再生成的计算结果、processor* 和临时产物；必须保留 0/、0.orig/、system/、整个 constant/、task/、log/、{solver_workspace}/ 及上述三个脚本。未经人类明确授权，不得执行该清理脚本。
+16. 只有三个脚本均为算例内普通文件、具有执行权限且 `bash -n` 通过，生产脚本包含实际求解命令、网格脚本包含实际网格生成命令和 checkMesh 时，才能返回 status=ready_for_run。files_changed 必须列出本轮实际修改的脚本；复用时在 details 中明确说明。
 """.strip(),
     "runnner": """
 职责边界：
@@ -49,6 +53,7 @@ ROLE_PROMPTS = {
 8. 不得修改或清理既有算例输入。不要删除失败日志和配置快照。
 9. {solver_workspace}/ 对 runnner 完全只读；不得执行 wmake 或修改其中任何源码、Make 文件和二进制。
 10. 唯一允许启动的生产入口是 {primary_run_script}。必须确认该文件存在；run_command 只能是 `bash {primary_run_script}` 或 `./{primary_run_script}` 形式，不得猜测或改用其他脚本。
+11. {mesh_validation_script} 和 {clean_script} 对 runnner 始终只读且禁止启动；网格验证由 coder 有界执行，清理仅在人类明确授权后由 coder 处理。
 """.strip(),
     "analyzer": """
 职责边界：
@@ -69,6 +74,8 @@ def build_prompt(
     request: str,
     events: List[Dict[str, Any]],
     primary_run_script: str,
+    mesh_validation_script: str,
+    clean_script: str,
     runner_scripts: List[str],
     solver_workspace: str,
     compile_allowed: bool,
@@ -81,11 +88,15 @@ def build_prompt(
         events=compact_events,
         solver_workspace=solver_workspace,
         primary_run_script=primary_run_script,
+        mesh_validation_script=mesh_validation_script,
+        clean_script=clean_script,
         compile_allowed=str(compile_allowed).lower(),
     )
     role_text = ROLE_PROMPTS[role].format(
         runner_scripts=json.dumps(runner_scripts, ensure_ascii=False),
         primary_run_script=primary_run_script,
+        mesh_validation_script=mesh_validation_script,
+        clean_script=clean_script,
         solver_workspace=solver_workspace,
         compile_allowed=str(compile_allowed).lower(),
     )

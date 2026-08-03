@@ -20,9 +20,13 @@ nano workflow.local.conf
 `PROJECT_DIR` 会从脚本位置自动推导。默认 `PYTHON_ENV_MODE="venv"`；使用系统 Python 时改为
 `PYTHON_ENV_MODE="system"`、`PYTHON_COMMAND="python3"`、`EXPECTED_VIRTUAL_ENV=""`，并先
 `deactivate`。必须把
-`CASE_DIR` 和 `OPENFOAM_BASHRC` 占位符改为真实绝对路径。`RUN_SCRIPT` 是 coder 必须创建且
-runnner 必须启动的唯一主入口，并会自动加入可编辑白名单；`RUNNER_SCRIPTS` 只填额外辅助
-脚本。项目自测 `./test_project.sh` 不依赖这些算例路径。
+`CASE_DIR` 和 `OPENFOAM_BASHRC` 占位符改为真实绝对路径。三个固定脚本契约分别是
+`RUN_SCRIPT`（生产计算）、`MESH_SCRIPT`（按当前算例生成网格并执行 `checkMesh`）和
+`CLEAN_SCRIPT`（清除可再生成结果并保留基础算例）。coder 必须使用这些确切名称，不能另起
+替代脚本。三个脚本都必须具有执行权限；生产和网格脚本必须包含当前算例可执行的真实流程；只有清理脚本允许采用通用安全
+逻辑。`RUN_SCRIPT` 自动加入 runnner 可编辑白名单，后两个脚本对 runnner 始终只读且禁止
+启动；不要把它们填入 `RUNNER_SCRIPTS`。修改任一名称后运行 `./initialize.sh`。
+项目自测 `./test_project.sh` 不依赖这些算例路径。
 
 然后在本目录执行对应脚本：
 

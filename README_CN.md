@@ -59,13 +59,18 @@ nano workflow.local.conf
 CASE_DIR="/absolute/path/to/CASE"
 OPENFOAM_BASHRC="/absolute/path/to/OpenFOAM/etc/bashrc"
 RUN_SCRIPT="run_case.sh"    # coder 必须创建、runnner 必须启动的唯一主入口
+MESH_SCRIPT="validate_mesh.sh" # coder 必须创建的唯一网格生成与验证入口
+CLEAN_SCRIPT="clean_case.sh"   # coder 必须创建的唯一清理入口
 RUNNER_SCRIPTS=()           # runnner 额外可修改的辅助脚本
 ```
 
 `RUN_SCRIPT` 会自动加入 runnner 白名单，不需要在 `RUNNER_SCRIPTS` 重复填写。
-coder 不得自行更换名称；编排器会检查脚本存在且 `bash -n` 通过，并限制
-runnner 只能返回该脚本的前台调用。
-修改 `RUN_SCRIPT` 后必须执行 `./initialize.sh`；否则环境检查和提交脚本会报配置不一致。
+三个名称都是固定工作流契约，必须互不相同，coder 不得自行更换或猜测名称。
+生产脚本和网格脚本必须按当前算例的求解器、网格工具、并行方案及字典编写，不能使用
+`true`、纯输出或只运行 `checkMesh` 的占位内容；清理脚本可以使用通用安全逻辑。
+编排器会检查三个脚本存在、不是符号链接、具有执行权限且 `bash -n` 通过，并检查前两个脚本包含实际
+求解和网格生成命令。runnner 只能修改和启动 `RUN_SCRIPT`，后两个脚本始终只读且禁止启动。
+修改任一名称后必须执行 `./initialize.sh`，否则提交会因配置不一致而停止。
 
 二选一配置 Python 模式：
 
@@ -294,7 +299,7 @@ analyzer。恢复机制不会伪造计算继续，是否从最新时间重启仍
 3. 安装并登录 Codex CLI。
 4. 安装对应发行版的 OpenFOAM。
 5. 复制 `workflow_scripts/workflow.conf` 为 `workflow.local.conf`，再编辑本机配置。
-6. 算例若同时复制，重新执行 `./initialize.sh` 更新绝对路径和 `RUN_SCRIPT` 契约。
+6. 算例若同时复制，重新执行 `./initialize.sh` 更新绝对路径和三个固定脚本契约。
 
 默认 Python 3.10、虚拟环境、系统 Python 和离线安装的完整命令见完整操作手册。
 

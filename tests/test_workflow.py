@@ -50,10 +50,27 @@ def result(status, summary):
     }
 
 
+def write_contract_scripts(case_dir, run_body="pimpleFoam"):
+    (case_dir / "run_case.sh").write_text(
+        f"#!/usr/bin/env bash\nset -euo pipefail\n{run_body}\n"
+    )
+    (case_dir / "validate_mesh.sh").write_text(
+        "#!/usr/bin/env bash\nset -euo pipefail\n"
+        "blockMesh > log/blockMesh.log 2>&1\n"
+        "checkMesh > log/checkMesh.log 2>&1\n"
+    )
+    (case_dir / "clean_case.sh").write_text(
+        "#!/usr/bin/env bash\nset -euo pipefail\n"
+        "find . -maxdepth 1 -type d -name 'processor*' -print\n"
+    )
+    for name in ("run_case.sh", "validate_mesh.sh", "clean_case.sh"):
+        (case_dir / name).chmod(0o755)
+
+
 class FakeBackend:
     def invoke(self, role, case_dir, prompt):
         if role == "coder":
-            (case_dir / "run_case.sh").write_text("#!/usr/bin/env bash\ntrue\n")
+            write_contract_scripts(case_dir)
             return result("ready_for_run", "case ready")
         if role == "runnner":
             return result("completed", "run complete")
@@ -70,7 +87,7 @@ class FakeAnalyzerBackend:
 class FakeLaunchBackend:
     def invoke(self, role, case_dir, prompt):
         if role == "coder":
-            (case_dir / "run_case.sh").write_text("#!/usr/bin/env bash\ntrue\n")
+            write_contract_scripts(case_dir)
             return result("ready_for_run", "case ready")
         if role == "runnner":
             value = result("launch_requested", "launch")
@@ -178,6 +195,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('PYTHON_ENV_MODE="venv"', workflow_config)
         self.assertIn('PYTHON_COMMAND="python3"', workflow_config)
         self.assertIn('RUN_SCRIPT="run_case.sh"', workflow_config)
+        self.assertIn('MESH_SCRIPT="validate_mesh.sh"', workflow_config)
+        self.assertIn('CLEAN_SCRIPT="clean_case.sh"', workflow_config)
         build_requirements = (root / "requirements-build.txt").read_text()
         self.assertIn("setuptools>=68", build_requirements)
         self.assertIn(
@@ -204,6 +223,8 @@ class WorkflowTests(unittest.TestCase):
             paths = initialize_case(case, ["run.sh"])
             config = load_config(case)
             self.assertEqual(config["primary_run_script"], "run_case.sh")
+            self.assertEqual(config["mesh_validation_script"], "validate_mesh.sh")
+            self.assertEqual(config["clean_script"], "clean_case.sh")
             self.assertEqual(
                 config["runner_editable_scripts"], ["run.sh", "run_case.sh"]
             )
@@ -214,6 +235,8 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn('PYTHON_ENV_MODE="venv"', submit_script)
             self.assertIn('PYTHON_COMMAND="python3"', submit_script)
             self.assertIn('RUN_SCRIPT="run_case.sh"', submit_script)
+            self.assertIn('MESH_SCRIPT="validate_mesh.sh"', submit_script)
+            self.assertIn('CLEAN_SCRIPT="clean_case.sh"', submit_script)
             self.assertIn("--initialize-only", submit_script)
             self.assertIn('workflow_config="$CASE_DIR/task/workflow.json"', submit_script)
             event = append_event(case, {"task_id": "t", "from": "coder"})
@@ -290,9 +313,17 @@ class WorkflowTests(unittest.TestCase):
     def test_primary_run_script_contract_and_legacy_config(self):
         with tempfile.TemporaryDirectory() as temp:
             case = Path(temp)
-            initialize_case(case, ["helper.sh"], primary_run_script="Allrun")
+            initialize_case(
+                case,
+                ["helper.sh"],
+                primary_run_script="Allrun",
+                mesh_validation_script="Allmesh",
+                clean_script="Allclean",
+            )
             config = load_config(case)
             self.assertEqual(config["primary_run_script"], "Allrun")
+            self.assertEqual(config["mesh_validation_script"], "Allmesh")
+            self.assertEqual(config["clean_script"], "Allclean")
             self.assertEqual(
                 config["runner_editable_scripts"], ["Allrun", "helper.sh"]
             )
@@ -310,6 +341,63 @@ class WorkflowTests(unittest.TestCase):
             workflow_path.write_text(json.dumps(legacy))
             migrated = load_config(case)
             self.assertEqual(migrated["primary_run_script"], "legacy-run.sh")
+            self.assertEqual(migrated["mesh_validation_script"], "Allmesh")
+            self.assertEqual(migrated["clean_script"], "Allclean")
+
+    def test_script_names_must_be_distinct_and_runner_cannot_edit_auxiliary(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            with self.assertRaisesRegex(ValueError, "must be different"):
+                initialize_case(case, [], mesh_validation_script="run_case.sh")
+            with self.assertRaisesRegex(ValueError, "read-only for runnner"):
+                initialize_case(case, ["validate_mesh.sh"])
+
+    def test_placeholder_scripts_block_coder_handoff(self):
+        class PlaceholderBackend:
+            def __init__(self, mode):
+                self.mode = mode
+
+            def invoke(self, role, case_dir, prompt):
+                if role != "coder":
+                    raise AssertionError(f"unexpected role: {role}")
+                write_contract_scripts(case_dir)
+                if self.mode == "run":
+                    (case_dir / "run_case.sh").write_text(
+                        "#!/usr/bin/env bash\necho pimpleFoam is ready\ntrue\n"
+                    )
+                else:
+                    (case_dir / "validate_mesh.sh").write_text(
+                        "#!/usr/bin/env bash\ncheckMesh > log/checkMesh.log 2>&1\n"
+                    )
+                return result("ready_for_run", "claimed ready")
+
+        state_template = {
+            "task_id": "placeholder",
+            "request": "prepare",
+            "cycle": 0,
+            "max_cycles": 2,
+            "last_agent": "human",
+            "last_status": "submitted",
+            "finished": False,
+            "result_summary": "",
+            "run_id": "",
+            "model": None,
+            "run_timeout": -1,
+            "compile_allowed": False,
+            "solver_workspace": "localSolver",
+        }
+        for mode, expected in (
+            ("run", "实际求解命令"),
+            ("mesh", "实际网格生成或导入命令"),
+        ):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as temp:
+                case = Path(temp)
+                initialize_case(case, [])
+                final = build_workflow(PlaceholderBackend(mode)).invoke(
+                    {**state_template, "case_dir": str(case)}
+                )
+                self.assertEqual(final["last_status"], "blocked")
+                self.assertIn(expected, final["result_summary"])
 
     def test_missing_primary_run_script_blocks_coder_handoff(self):
         class MissingScriptBackend:

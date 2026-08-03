@@ -39,6 +39,10 @@ SOLVER_WORKSPACE="localSolver"
 
 # coder 必须创建的唯一生产运行入口；runnner 只能前台启动该脚本。
 RUN_SCRIPT="run_case.sh"
+# coder 必须按当前算例网格方案编写的网格生成与检查脚本。
+MESH_SCRIPT="validate_mesh.sh"
+# coder 必须编写的运行结果清理脚本，保留经验证基础算例与网格。
+CLEAN_SCRIPT="clean_case.sh"
 # runnner 另外允许修改的辅助脚本。RUN_SCRIPT 已自动授权，不要重复填写。
 RUNNER_SCRIPTS=()
 
@@ -184,6 +188,20 @@ if [[ -z "$RUN_SCRIPT" || "$RUN_SCRIPT" == /* ||
     exit 2
 fi
 
+for script_contract in "$MESH_SCRIPT" "$CLEAN_SCRIPT"; do
+    if [[ -z "$script_contract" || "$script_contract" == /* ||
+          "$script_contract" == ".." || "$script_contract" == ../* ||
+          "$script_contract" == */../* || "$script_contract" == */.. ]]; then
+        printf 'MESH_SCRIPT 和 CLEAN_SCRIPT 必须是 CASE_DIR 内的安全非空相对路径。\n' >&2
+        exit 2
+    fi
+done
+if [[ "$RUN_SCRIPT" == "$MESH_SCRIPT" || "$RUN_SCRIPT" == "$CLEAN_SCRIPT" ||
+      "$MESH_SCRIPT" == "$CLEAN_SCRIPT" ]]; then
+    printf 'RUN_SCRIPT、MESH_SCRIPT 和 CLEAN_SCRIPT 必须互不相同。\n' >&2
+    exit 2
+fi
+
 for runner_script in "${RUNNER_SCRIPTS[@]}"; do
     if [[ "$runner_script" == *","* ]]; then
         printf 'RUNNER_SCRIPTS 元素之间必须使用空格，不能使用逗号: %s\n' \
@@ -195,6 +213,11 @@ for runner_script in "${RUNNER_SCRIPTS[@]}"; do
           "$runner_script" == */.. ]]; then
         printf '运行脚本必须是 CASE_DIR 内的安全相对路径: %s\n' \
             "$runner_script" >&2
+        exit 2
+    fi
+    if [[ "$runner_script" == "$MESH_SCRIPT" ||
+          "$runner_script" == "$CLEAN_SCRIPT" ]]; then
+        printf 'MESH_SCRIPT 和 CLEAN_SCRIPT 对 runnner 始终只读，不能加入 RUNNER_SCRIPTS。\n' >&2
         exit 2
     fi
 done
@@ -267,6 +290,8 @@ if [[ ! -f "$workflow_config" || "$INITIALIZE_ONLY" == "true" ]]; then
         init
         --case "$CASE_DIR"
         --run-script "$RUN_SCRIPT"
+        --mesh-script "$MESH_SCRIPT"
+        --clean-script "$CLEAN_SCRIPT"
         --solver-workspace "$SOLVER_WORKSPACE"
         --openfoam-bashrc "$OPENFOAM_BASHRC"
     )
@@ -281,14 +306,14 @@ fi
 
 # 检查 OpenFOAM Team 工作流状态和唯一主运行脚本契约。
 workflow_status=$(openfoam-team status --case "$CASE_DIR")
-configured_run_script=$(
+configured_scripts=$(
     "$PYTHON_COMMAND" -c \
-        'import json,sys; print(json.load(sys.stdin)["primary_run_script"])' \
+        'import json,sys; c=json.load(sys.stdin); print("\t".join((c["primary_run_script"], c["mesh_validation_script"], c["clean_script"])))' \
         <<<"$workflow_status"
 )
-if [[ "$configured_run_script" != "$RUN_SCRIPT" ]]; then
-    printf 'RUN_SCRIPT 为 %s，但 workflow.json 为 %s；请先使用 --initialize-only 同步。\n' \
-        "$RUN_SCRIPT" "$configured_run_script" >&2
+expected_scripts="$RUN_SCRIPT"$'\t'"$MESH_SCRIPT"$'\t'"$CLEAN_SCRIPT"
+if [[ "$configured_scripts" != "$expected_scripts" ]]; then
+    printf '三个脚本契约与 workflow.json 不一致；请先使用 --initialize-only 同步。\n' >&2
     exit 2
 fi
 
