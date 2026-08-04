@@ -17,7 +17,15 @@ from .compile_policy import SolverSourceGuard, enforce_coder_policy
 from .guard import RunnerGuard
 from .prompts import build_prompt
 from .run_store import RunStore
-from .storage import append_event, append_history, case_paths, load_config, read_events
+from .storage import (
+    append_event,
+    append_history,
+    append_reader_evidence,
+    case_paths,
+    load_config,
+    read_events,
+    validate_reader_directories,
+)
 from .watcher import queue_and_spawn
 
 
@@ -36,6 +44,11 @@ class WorkflowState(TypedDict):
     run_timeout: int
     compile_allowed: bool
     solver_workspace: str
+    reader_directories: list[str]
+    reader_request: str
+    reader_return_to: str
+    reader_requester: str
+    reader_calls: int
 
 
 MESH_COMMANDS = (
@@ -195,7 +208,76 @@ def empty_result(status: str, summary: str) -> Dict[str, Any]:
         "next_request": "",
         "run_command": "",
         "timeout_seconds": 0,
+        "request_or_discovery": [],
+        "data_or_evidence": [],
+        "source_analysis": [],
     }
+
+
+def enforce_reader_result(
+    case_dir: Path,
+    result: Dict[str, Any],
+    reader_request: str,
+    reader_directories: list[str],
+) -> Dict[str, Any]:
+    allowed_statuses = {"evidence_ready", "insufficient", "blocked"}
+    failure = ""
+    if result.get("status") not in allowed_statuses:
+        failure = "reader 返回了不允许的状态。"
+    elif result.get("files_changed") or result.get("log_files"):
+        failure = "reader 声称修改或生成了文件，违反只读边界。"
+    elif result.get("run_command") or result.get("timeout_seconds"):
+        failure = "reader 返回了运行命令或运行超时，违反只读边界。"
+    elif any(
+        not result.get(key)
+        for key in ("request_or_discovery", "data_or_evidence", "source_analysis")
+    ):
+        failure = "reader 未完整提供需求/发现、数据/证据和文档位置/分析。"
+    elif result.get("status") == "evidence_ready" and len(
+        result["source_analysis"]
+    ) < len(result["data_or_evidence"]):
+        failure = "reader 没有为每项数据或证据提供对应的文档位置/分析。"
+    elif result.get("status") == "evidence_ready" and any(
+        not _source_has_allowed_file(case_dir, source, reader_directories)
+        or not re.search(
+            r"(?:第\s*\d+|页|page|section|章节|第?\s*\d*\s*节|图|figure|表|table|"
+            r"公式|equation|行|row|列|column|记录|record|键|key|sheet|单元格|cell)",
+            source,
+            re.IGNORECASE,
+        )
+        for source in result["source_analysis"]
+    ):
+        failure = "reader 的证据来源缺少获准文件路径或页/节/图/表/行/列等精确定位。"
+    if not failure:
+        return result
+    blocked = empty_result("blocked", failure)
+    blocked["request_or_discovery"] = [reader_request or "本轮 reader 证据请求未明确。"]
+    blocked["data_or_evidence"] = ["未形成可交付的数据或证据。"]
+    blocked["source_analysis"] = [
+        "reader 输出未通过结构或权限审计，未采信任何材料位置。"
+    ]
+    blocked["next_request"] = "检查 reader 请求、材料可读性和结构化输出后重新提交。"
+    return blocked
+
+
+def _source_has_allowed_file(
+    case_dir: Path, source: str, reader_directories: list[str]
+) -> bool:
+    candidates = re.findall(r"`([^`]+)`", source)
+    candidates.extend(re.findall(r"[^\s，,；;：:()（）\[\]]+/[^\s，,；;：:()（）\[\]]+", source))
+    for raw_path in candidates:
+        relative = Path(raw_path.strip("`'\".。"))
+        if relative.is_absolute() or ".." in relative.parts:
+            continue
+        if not any(
+            relative == Path(directory) or Path(directory) in relative.parents
+            for directory in reader_directories
+        ):
+            continue
+        candidate = case_dir / relative
+        if candidate.is_file() and not candidate.is_symlink():
+            return True
+    return False
 
 
 def build_workflow(
@@ -219,6 +301,8 @@ def build_workflow(
             config["runner_editable_scripts"],
             config["solver_workspace"],
             state["compile_allowed"],
+            state.get("reader_directories", []),
+            state.get("reader_request", ""),
         )
         guard: Optional[RunnerGuard] = None
         solver_guard: Optional[SolverSourceGuard] = None
@@ -232,11 +316,17 @@ def build_workflow(
         elif role == "coder":
             solver_guard = SolverSourceGuard(case_dir, config["solver_workspace"])
             solver_guard.capture()
-        try:
-            result = backend.invoke(role, case_dir, prompt)
-        except (CodexInvocationError, OSError) as exc:
-            result = empty_result("blocked", str(exc))
-            result["next_request"] = "检查 Codex CLI 认证、权限和 trace 文件后重试。"
+        if role == "reader" and state.get("reader_calls", 0) >= state["max_cycles"]:
+            result = empty_result("blocked", "reader 已达到本任务最大调用次数。")
+            result["next_request"] = "需要人类检查证据需求后重新提交任务。"
+        else:
+            try:
+                result = backend.invoke(role, case_dir, prompt)
+            except (CodexInvocationError, OSError) as exc:
+                result = empty_result("blocked", str(exc))
+                result["next_request"] = "检查 Codex CLI 认证、权限和 trace 文件后重试。"
+        for key in ("request_or_discovery", "data_or_evidence", "source_analysis"):
+            result.setdefault(key, [])
         if role == "coder":
             restored_sources = solver_guard.restore_violations() if solver_guard else []
             result = enforce_coder_policy(
@@ -257,6 +347,26 @@ def build_workflow(
             )
         else:
             result.pop("_trace_commands", None)
+        if role == "reader":
+            result = enforce_reader_result(
+                case_dir,
+                result,
+                state.get("reader_request", ""),
+                state.get("reader_directories", []),
+            )
+        elif result.get("status") == "need_evidence" and not state.get(
+            "reader_directories", []
+        ):
+            result = empty_result(
+                "blocked", "当前任务未由人类显式启用 reader，不能自动读取辅助材料。"
+            )
+            result["next_request"] = (
+                "人类需在 READER_DIRECTORIES 中明确授权算例内目录后重新提交。"
+            )
+        elif role != "reader":
+            result["request_or_discovery"] = []
+            result["data_or_evidence"] = []
+            result["source_analysis"] = []
         if guard is not None:
             violations = guard.restore_violations()
             if violations:
@@ -305,10 +415,34 @@ def build_workflow(
                 result = empty_result("issue", f"后台运行启动失败：{exc}")
 
         cycle = state["cycle"] + (1 if role == "analyzer" else 0)
-        destination = _destination(role, result["status"])
+        reader_calls = state.get("reader_calls", 0) + (1 if role == "reader" else 0)
+        if role == "reader":
+            destination = (
+                state.get("reader_return_to", "coder")
+                if result["status"] in {"evidence_ready", "insufficient"}
+                else "human"
+            )
+        else:
+            destination = _destination(role, result["status"])
         if cycle >= state["max_cycles"] and destination not in {"watcher", "human"}:
             destination = "human"
             result["next_request"] = "已达到最大分析循环次数，需要人类检查后重新提交。"
+        evidence_file = ""
+        if role == "reader":
+            try:
+                evidence_file = append_reader_evidence(
+                    case_dir,
+                    state["task_id"],
+                    state.get("reader_requester", "human"),
+                    result,
+                )
+                result["details"] = list(result["details"]) + [
+                    f"机器证据包：{evidence_file}"
+                ]
+            except OSError as exc:
+                result = empty_result("blocked", f"reader 证据持久化失败：{exc}")
+                result["next_request"] = "检查 task/evidence 和 reader_report.md 写权限。"
+                destination = "human"
         append_event(
             case_dir,
             {
@@ -317,6 +451,7 @@ def build_workflow(
                 "from": role,
                 "to": destination,
                 "kind": "handoff",
+                "evidence_file": evidence_file,
                 **result,
             },
         )
@@ -329,6 +464,25 @@ def build_workflow(
             "finished": finished,
             "result_summary": result["summary"],
             "run_id": run_id,
+            "reader_calls": reader_calls,
+            "reader_request": (
+                result.get("next_request", "")
+                if role in {"coder", "analyzer"}
+                and result.get("status") == "need_evidence"
+                else state.get("reader_request", "")
+            ),
+            "reader_return_to": (
+                role
+                if role in {"coder", "analyzer"}
+                and result.get("status") == "need_evidence"
+                else state.get("reader_return_to", "coder")
+            ),
+            "reader_requester": (
+                role
+                if role in {"coder", "analyzer"}
+                and result.get("status") == "need_evidence"
+                else state.get("reader_requester", "human")
+            ),
         }
 
     def coder(state: WorkflowState) -> Dict[str, Any]:
@@ -340,11 +494,16 @@ def build_workflow(
     def analyzer(state: WorkflowState) -> Dict[str, Any]:
         return run_role(state, "analyzer")
 
+    def reader(state: WorkflowState) -> Dict[str, Any]:
+        return run_role(state, "reader")
+
     def after_coder(state: WorkflowState) -> str:
         if state["finished"] or state["last_status"] == "blocked":
             return END
         if state["last_status"] == "need_analysis":
             return "analyzer"
+        if state["last_status"] == "need_evidence":
+            return "reader"
         if state["last_status"] == "ready_for_run":
             return "runnner"
         return END
@@ -361,16 +520,29 @@ def build_workflow(
     def after_analyzer(state: WorkflowState) -> str:
         if state["finished"] or state["last_status"] in {"blocked", "validated"}:
             return END
+        if state["last_status"] == "need_evidence":
+            return "reader"
         return "coder" if state["last_status"] == "proposal_ready" else END
+
+    def after_reader(state: WorkflowState) -> str:
+        if state["finished"] or state["last_status"] == "blocked":
+            return END
+        if state["last_status"] in {"evidence_ready", "insufficient"}:
+            return state.get("reader_return_to", "coder")
+        return END
 
     graph = StateGraph(WorkflowState)
     graph.add_node("coder", coder)
     graph.add_node("runnner", runnner)
     graph.add_node("analyzer", analyzer)
+    graph.add_node("reader", reader)
     graph.add_edge(START, entry_point)
-    graph.add_conditional_edges("coder", after_coder, ["runnner", "analyzer", END])
+    graph.add_conditional_edges(
+        "coder", after_coder, ["runnner", "analyzer", "reader", END]
+    )
     graph.add_conditional_edges("runnner", after_runnner, ["analyzer", END])
-    graph.add_conditional_edges("analyzer", after_analyzer, ["coder", END])
+    graph.add_conditional_edges("analyzer", after_analyzer, ["coder", "reader", END])
+    graph.add_conditional_edges("reader", after_reader, ["coder", "analyzer", END])
     return graph.compile(checkpointer=checkpointer)
 
 
@@ -384,10 +556,15 @@ def submit(
     compile_allowed: bool = False,
     task_id: Optional[str] = None,
     record_request: bool = True,
+    reader_directories: Optional[list[str]] = None,
 ) -> WorkflowState:
     task_id = task_id or str(uuid.uuid4())
+    config = load_config(case_dir)
+    reader_directories = validate_reader_directories(
+        case_dir, reader_directories or [], config["solver_workspace"]
+    )
     if record_request:
-        append_request_event(case_dir, task_id, request)
+        append_request_event(case_dir, task_id, request, reader_directories)
     initial: WorkflowState = {
         "case_dir": str(case_dir.resolve()),
         "task_id": task_id,
@@ -401,9 +578,18 @@ def submit(
         "run_id": "",
         "model": model,
         "run_timeout": run_timeout if run_timeout is not None else -1,
+        "reader_directories": reader_directories,
+        "reader_request": (
+            "根据人类任务要求主动检查获准辅助材料，提取与算例设置和验证有关的数据或证据。"
+            if reader_directories
+            else ""
+        ),
+        "reader_return_to": "coder",
+        "reader_requester": "human",
+        "reader_calls": 0,
     }
     backend = CodexCliBackend(schema_path=schema_path, model=model)
-    solver_workspace = load_config(case_dir)["solver_workspace"]
+    solver_workspace = config["solver_workspace"]
     initial["compile_allowed"] = compile_allowed
     initial["solver_workspace"] = solver_workspace
     return _invoke_persistent(
@@ -411,22 +597,32 @@ def submit(
         task_id,
         initial,
         backend,
-        entry_point="coder",
-        recursion_limit=max_cycles * 4 + 4,
+        entry_point="reader" if reader_directories else "coder",
+        recursion_limit=max_cycles * 6 + 6,
     )
 
 
-def append_request_event(case_dir: Path, task_id: str, request: str) -> None:
+def append_request_event(
+    case_dir: Path,
+    task_id: str,
+    request: str,
+    reader_directories: Optional[list[str]] = None,
+) -> None:
     append_event(
         case_dir,
         {
             "task_id": task_id,
             "run_id": "",
             "from": "human",
-            "to": "coder",
+            "to": "reader" if reader_directories else "coder",
             "kind": "request",
+            "reader_directories": reader_directories or [],
             **empty_result("submitted", request),
-            "next_request": "coder 接收工况与需求。",
+            "next_request": (
+                "reader 先检查人类明确授权的辅助材料。"
+                if reader_directories
+                else "coder 接收工况与需求。"
+            ),
         },
     )
 
@@ -460,6 +656,15 @@ def continue_after_run(
                 "log_files": [run["log_path"]],
             },
         )
+        task_events = read_events(case_dir, run["task_id"])
+        reader_directories = next(
+            (
+                event.get("reader_directories", [])
+                for event in task_events
+                if event.get("kind") == "request"
+            ),
+            [],
+        )
         initial: WorkflowState = {
             "case_dir": str(case_dir.resolve()),
             "task_id": run["task_id"],
@@ -475,6 +680,11 @@ def continue_after_run(
             "run_timeout": run["timeout_seconds"],
             "compile_allowed": bool(run["compile_allowed"]),
             "solver_workspace": run["solver_workspace"],
+            "reader_directories": reader_directories,
+            "reader_request": "",
+            "reader_return_to": "analyzer",
+            "reader_requester": "analyzer",
+            "reader_calls": 0,
         }
         schema = (
             Path(__file__).resolve().parents[2] / "schemas" / "agent_result.schema.json"
@@ -487,7 +697,7 @@ def continue_after_run(
             initial,
             backend,
             entry_point="analyzer",
-            recursion_limit=run["max_cycles"] * 4 + 4,
+            recursion_limit=run["max_cycles"] * 6 + 6,
         )
         store.mark_handled(run_id)
         return result
@@ -529,10 +739,14 @@ def _destination(role: str, status: str) -> str:
     routes = {
         ("coder", "ready_for_run"): "runnner",
         ("coder", "need_analysis"): "analyzer",
+        ("coder", "need_evidence"): "reader",
         ("runnner", "launch_requested"): "watcher",
         ("runnner", "completed"): "human",
         ("runnner", "issue"): "analyzer",
         ("analyzer", "proposal_ready"): "coder",
+        ("analyzer", "need_evidence"): "reader",
         ("analyzer", "validated"): "human",
+        ("reader", "evidence_ready"): "coder",
+        ("reader", "insufficient"): "coder",
     }
     return routes.get((role, status), "human")

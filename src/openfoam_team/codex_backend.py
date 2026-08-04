@@ -27,7 +27,7 @@ class CodexCliBackend:
         trace_path = runtime / f"{run_id}-{role}-codex.jsonl"
         local_tmp = runtime / "tmp"
         local_tmp.mkdir(exist_ok=True)
-        sandbox = "read-only" if role == "analyzer" else "workspace-write"
+        sandbox = "read-only" if role in {"analyzer", "reader"} else "workspace-write"
         command = [
             "codex",
             "exec",

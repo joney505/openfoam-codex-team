@@ -46,8 +46,14 @@ CLEAN_SCRIPT="clean_case.sh"
 # runnner 另外允许修改的辅助脚本。RUN_SCRIPT 已自动授权，不要重复填写。
 RUNNER_SCRIPTS=()
 
+# 本任务是否明确启用 reader。任务后建议恢复 false。
+READER_ENABLED=false
+# reader 获准读取的算例内论文、数据集或辅助材料目录。
+# 元素必须是 CASE_DIR 内的相对目录。
+READER_DIRECTORIES=()
+
 # 本次任务允许的最大：
-# 分析器 -> 编码器 -> 运行器 自动恢复循环次数。
+# 分析器 -> 编码器 -> 运行器 自动恢复循环次数，同时限制 reader 调用次数。
 # 调试阶段建议设置为 2-3。
 # 只有在确实需要自动重试时才增加该数值。
 MAX_CYCLES=3
@@ -120,6 +126,8 @@ OpenFOAM 发行版本和具体版本：
 
 需要输出的结果以及后处理要求：
 
+参考材料分析目标（仅当 READER_ENABLED=true 时填写）：
+
 禁止执行的操作：
 TASK_REQUEST
 )
@@ -156,6 +164,15 @@ fi
 
 if [[ "$ALLOW_SOLVER_COMPILE" != "true" && "$ALLOW_SOLVER_COMPILE" != "false" ]]; then
     printf 'ALLOW_SOLVER_COMPILE 参数必须设置为 true 或 false。\n' >&2
+    exit 2
+fi
+
+if [[ "$READER_ENABLED" != "true" && "$READER_ENABLED" != "false" ]]; then
+    printf 'READER_ENABLED 参数必须设置为 true 或 false。\n' >&2
+    exit 2
+fi
+if [[ "$READER_ENABLED" == "true" && ${#READER_DIRECTORIES[@]} -eq 0 ]]; then
+    printf 'READER_ENABLED=true 时必须至少填写一个 READER_DIRECTORIES。\n' >&2
     exit 2
 fi
 
@@ -218,6 +235,24 @@ for runner_script in "${RUNNER_SCRIPTS[@]}"; do
     if [[ "$runner_script" == "$MESH_SCRIPT" ||
           "$runner_script" == "$CLEAN_SCRIPT" ]]; then
         printf 'MESH_SCRIPT 和 CLEAN_SCRIPT 对 runnner 始终只读，不能加入 RUNNER_SCRIPTS。\n' >&2
+        exit 2
+    fi
+done
+
+for reader_directory in "${READER_DIRECTORIES[@]}"; do
+    if [[ -z "$reader_directory" || "$reader_directory" == /* ||
+          "$reader_directory" == ".." || "$reader_directory" == ../* ||
+          "$reader_directory" == */../* || "$reader_directory" == */.. ]]; then
+        printf 'reader 资料目录必须是 CASE_DIR 内的安全非空相对路径: %s\n' \
+            "$reader_directory" >&2
+        exit 2
+    fi
+    if [[ "$reader_directory" == task || "$reader_directory" == task/* ||
+          "$reader_directory" == log || "$reader_directory" == log/* ||
+          "$reader_directory" == .git || "$reader_directory" == .git/* ||
+          "$reader_directory" == "$SOLVER_WORKSPACE" ||
+          "$reader_directory" == "$SOLVER_WORKSPACE"/* ]]; then
+        printf 'reader 资料目录不能与 task、log、.git 或 SOLVER_WORKSPACE 重叠。\n' >&2
         exit 2
     fi
 done
@@ -340,6 +375,12 @@ fi
 
 if [[ "$ALLOW_SOLVER_COMPILE" == "true" ]]; then
     submit_args+=(--allow-solver-compile)
+fi
+
+if [[ "$READER_ENABLED" == "true" ]]; then
+    for reader_directory in "${READER_DIRECTORIES[@]}"; do
+        submit_args+=(--reader-dir "$reader_directory")
+    done
 fi
 
 

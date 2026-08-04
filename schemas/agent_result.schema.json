@@ -8,12 +8,15 @@
       "enum": [
         "ready_for_run",
         "need_analysis",
+        "need_evidence",
         "completed",
         "issue",
         "launch_requested",
         "proposal_ready",
         "validated",
-        "blocked"
+        "blocked",
+        "evidence_ready",
+        "insufficient"
       ]
     },
     "summary": {"type": "string"},
@@ -23,7 +26,10 @@
     "log_files": {"type": "array", "items": {"type": "string"}},
     "next_request": {"type": "string"},
     "run_command": {"type": "string"},
-    "timeout_seconds": {"type": "integer", "minimum": 0}
+    "timeout_seconds": {"type": "integer", "minimum": 0},
+    "request_or_discovery": {"type": "array", "items": {"type": "string"}},
+    "data_or_evidence": {"type": "array", "items": {"type": "string"}},
+    "source_analysis": {"type": "array", "items": {"type": "string"}}
   },
   "required": [
     "status",
@@ -34,7 +40,10 @@
     "log_files",
     "next_request",
     "run_command",
-    "timeout_seconds"
+    "timeout_seconds",
+    "request_or_discovery",
+    "data_or_evidence",
+    "source_analysis"
   ],
   "additionalProperties": false
 }

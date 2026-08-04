@@ -34,6 +34,8 @@ def case_paths(case_dir: Path) -> Dict[str, Path]:
         "log": case_dir / "log",
         "events": task_dir / "events.jsonl",
         "history": task_dir / "history.md",
+        "reader_report": task_dir / "reader_report.md",
+        "evidence": task_dir / "evidence",
         "runs": task_dir / "runs.jsonl",
         "database": task_dir / "workflow.sqlite3",
         "runs_database": task_dir / "runs.sqlite3",
@@ -60,6 +62,8 @@ def initialize_case(
     paths["runtime"].mkdir(exist_ok=True)
     paths["events"].touch(exist_ok=True)
     paths["history"].touch(exist_ok=True)
+    paths["reader_report"].touch(exist_ok=True)
+    paths["evidence"].mkdir(exist_ok=True)
     paths["runs"].touch(exist_ok=True)
     run_script_relative = validate_case_script(primary_run_script, "primary run script")
     mesh_script_relative = validate_case_script(
@@ -109,7 +113,7 @@ def initialize_case(
         if candidate and candidate.is_file():
             openfoam_bashrc = str(candidate)
     config = {
-        "schema": "openfoam-codex-team/v5",
+        "schema": "openfoam-codex-team/v6",
         "case_dir": str(case_dir.resolve()),
         "primary_run_script": run_script_relative.as_posix(),
         "mesh_validation_script": mesh_script_relative.as_posix(),
@@ -117,6 +121,8 @@ def initialize_case(
         "runner_editable_scripts": sorted(editable_scripts),
         "machine_communication": "task/events.jsonl",
         "human_history": "task/history.md",
+        "reader_human_report": "task/reader_report.md",
+        "reader_evidence": "task/evidence/",
         "simulation_logs": "log/",
         "run_events": "task/runs.jsonl",
         "state_database": "task/workflow.sqlite3",
@@ -157,6 +163,8 @@ def load_config(case_dir: Path) -> Dict[str, Any]:
     config["primary_run_script"] = primary
     config["mesh_validation_script"] = mesh_script
     config["clean_script"] = clean_script
+    config.setdefault("reader_human_report", "task/reader_report.md")
+    config.setdefault("reader_evidence", "task/evidence/")
     config["runner_editable_scripts"] = sorted(
         set(editable + [primary]) - {mesh_script, clean_script}
     )
@@ -217,6 +225,52 @@ def append_history(case_dir: Path, agent: str, result: Dict[str, Any]) -> None:
         fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
 
 
+def append_reader_evidence(
+    case_dir: Path,
+    task_id: str,
+    requester: str,
+    result: Dict[str, Any],
+) -> str:
+    evidence_id = str(uuid.uuid4())
+    timestamp = now_iso()
+    relative = f"task/evidence/{evidence_id}.json"
+    record = {
+        "schema": "openfoam-reader-evidence/v1",
+        "evidence_id": evidence_id,
+        "timestamp": timestamp,
+        "task_id": task_id,
+        "requester": requester,
+        "status": result["status"],
+        "summary": result["summary"],
+        "request_or_discovery": result["request_or_discovery"],
+        "data_or_evidence": result["data_or_evidence"],
+        "source_analysis": result["source_analysis"],
+    }
+    case_paths(case_dir)["evidence"].mkdir(parents=True, exist_ok=True)
+    _atomic_json(case_dir / relative, record)
+    report = case_paths(case_dir)["reader_report"]
+    with report.open("a", encoding="utf-8") as stream:
+        fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
+        stamp = datetime.now(TZ).strftime("%Y-%m-%d %H:%M:%S")
+        lines = [
+            f"## {stamp} reader",
+            f"### {' '.join(str(result['summary']).splitlines()).strip() or '无摘要'}",
+            f"### 状态：({result['status']})",
+            "需求/发现：",
+            *(f"- {item}" for item in result["request_or_discovery"]),
+            "数据/证据：",
+            *(f"- {item}" for item in result["data_or_evidence"]),
+            "文档位置/分析：",
+            *(f"- {item}" for item in result["source_analysis"]),
+            f"机器证据包：{relative}",
+        ]
+        stream.write("\n".join(lines) + "\n\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+        fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+    return relative
+
+
 def read_events(case_dir: Path, task_id: str) -> List[Dict[str, Any]]:
     records: List[Dict[str, Any]] = []
     for line in case_paths(case_dir)["events"].read_text(encoding="utf-8").splitlines():
@@ -240,6 +294,34 @@ def validate_case_script(value: str, label: str) -> Path:
     if candidate.parts[0] in PROTECTED_CASE_DIRECTORIES:
         raise ValueError(f"{label} must be outside protected case directories")
     return candidate
+
+
+def validate_reader_directories(
+    case_dir: Path, values: Iterable[str], solver_workspace: str
+) -> List[str]:
+    case_root = case_dir.resolve()
+    forbidden = {"task", "log", ".git", solver_workspace.split("/", 1)[0]}
+    validated: List[str] = []
+    for value in values:
+        relative = validate_case_relative(value, "reader directory")
+        if relative == Path(".") or not relative.parts:
+            raise ValueError("reader directory must not be the case root")
+        if relative.parts[0] in forbidden:
+            raise ValueError(f"reader directory overlaps protected data: {value}")
+        candidate = case_dir / relative
+        if not candidate.is_dir() or candidate.is_symlink():
+            raise ValueError(f"reader directory must be a real directory: {value}")
+        resolved = candidate.resolve()
+        if case_root not in resolved.parents:
+            raise ValueError(f"reader directory resolves outside the case: {value}")
+        for root, directories, files in os.walk(candidate, followlinks=False):
+            for name in [*directories, *files]:
+                if (Path(root) / name).is_symlink():
+                    raise ValueError(
+                        f"reader directory must not contain symlinks: {value}"
+                    )
+        validated.append(relative.as_posix())
+    return sorted(set(validated))
 
 
 def _atomic_json(path: Path, value: Dict[str, Any]) -> None:

@@ -1,10 +1,11 @@
-# OpenFOAM Codex 三 Agent 工作流
+# OpenFOAM Codex 四 Agent 工作流
 
-面向 WSL2/Linux 的 LangGraph 1.x 工作流，通过已登录的 Codex CLI 调用三个权限隔离角色：
+面向 WSL2/Linux 的 LangGraph 1.x 工作流，通过已登录的 Codex CLI 调用四个权限隔离角色：
 
 - `coder`：编写和修改算例、运行脚本，执行有界字典/网格验证，不承担完整计算。
 - `runnner`：只确定运行命令并交给 watcher，不分析日志，不修改算例输入。
 - `analyzer`：只读分析日志和结果，提出修复、时间步调整或回滚意见。
+- `reader`：仅在每个任务由人类显式启用时读取获准的论文、数据集和辅助材料，提供可定位证据。
 
 非 AI watcher 在独立进程组中运行 OpenFOAM，记录 PID、心跳、超时和退出码。正常完成、失败、
 超时、人工停止和进程中断都会自动唤醒 analyzer。角色名 `runnner` 按既有接口保留三个 `n`。
@@ -62,6 +63,8 @@ RUN_SCRIPT="run_case.sh"    # coder 必须创建、runnner 必须启动的唯一
 MESH_SCRIPT="validate_mesh.sh" # coder 必须创建的唯一网格生成与验证入口
 CLEAN_SCRIPT="clean_case.sh"   # coder 必须创建的唯一清理入口
 RUNNER_SCRIPTS=()           # runnner 额外可修改的辅助脚本
+READER_ENABLED=false        # 本任务明确需要资料分析时才改为 true
+READER_DIRECTORIES=("references/papers" "references/datasets")
 ```
 
 `RUN_SCRIPT` 会自动加入 runnner 白名单，不需要在 `RUNNER_SCRIPTS` 重复填写。
@@ -71,6 +74,11 @@ RUNNER_SCRIPTS=()           # runnner 额外可修改的辅助脚本
 编排器会检查三个脚本存在、不是符号链接、具有执行权限且 `bash -n` 通过，并检查前两个脚本包含实际
 求解和网格生成命令。runnner 只能修改和启动 `RUN_SCRIPT`，后两个脚本始终只读且禁止启动。
 修改任一名称后必须执行 `./initialize.sh`，否则提交会因配置不一致而停止。
+
+reader 使用双重门控：只有 `READER_ENABLED=true` 且 `READER_DIRECTORIES` 至少包含一个算例内
+真实目录时才会唤醒。目录树不能包含符号链接，也不能与 `task/`、`log/`、`.git/` 或
+`SOLVER_WORKSPACE` 重叠。任务后建议把开关恢复为 `false`；开关关闭时即使保留目录也不会调用
+reader。资料分析目标写在 `request.md` 或 `adjustment.md` 对应栏目。
 
 二选一配置 Python 模式：
 
@@ -146,7 +154,9 @@ EXPECTED_VIRTUAL_ENV=""
 ## 工作流路线
 
 ```text
-human -> coder -> runnner -> watcher -> analyzer -> human
+human --显式授权--> reader --> coder -> runnner -> watcher -> analyzer -> human
+                         ^       |                         |
+                         +-------+----------按需证据-------+
                    ^                       |
                    +-------- coder <-------+ 需要修复/重跑
 
@@ -154,7 +164,7 @@ running log -> analyzer -> coder 审核 -> 受限 controlDict 修改
                                    -> 后台复查 -> 必要时回滚
 ```
 
-`submit_*` 脚本把 coder/analyzer/runnner 准备阶段交给独立 submission worker；runnner
+`submit_*` 脚本把 reader/coder/analyzer/runnner 准备阶段交给独立 submission worker；runnner
 请求计算后再由 watcher 接管 OpenFOAM 进程。两层后台进程均使用独立会话和算例内日志。
 退出码为 0 只代表命令正常结束，最终是否满足收敛、守恒和用户成功标准由 analyzer 判断。
 
@@ -169,6 +179,8 @@ CASE/
 └── task/
     ├── events.jsonl                  # Agent 机器通信
     ├── history.md                    # 仅供人类阅读，Agent 禁止读取
+    ├── reader_report.md              # reader 固定人类报告，所有 Agent 禁止读取
+    ├── evidence/                     # reader 结构化机器证据包
     ├── runs.jsonl                    # watcher 生命周期事件
     ├── timestep-tuning.jsonl         # 时间步建议、应用和复查记录
     ├── timestep-snapshots/           # controlDict 调整前快照
@@ -190,6 +202,14 @@ CASE/
 
 每条记录的二级标题固定为上海时区的时间戳加署名；摘要和状态使用三级标题。后续
 `详情/文件/命令/日志/下一步` 正文格式保持不变。
+
+`reader_report.md` 每次追加同一时间段落，固定顺序为 `需求/发现`、`数据/证据`、
+`文档位置/分析`。每项证据必须引用获准材料的相对路径及页、节、图、表、公式、行、列或键；
+综合结论必须列出所有参与材料的位置和推导过程。其他 agent 读取 `task/evidence/*.json`，不读取
+人类报告。
+
+直接 CLI 可重复传入 `--reader-dir references/papers` 来显式启用；脚本方式必须使用上述
+`READER_ENABLED` 双重门控。reader 单任务调用次数受 `MAX_CYCLES` 限制。
 
 ## 发布调整
 

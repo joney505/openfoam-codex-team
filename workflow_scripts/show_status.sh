@@ -14,3 +14,9 @@ printf '\n=== Agent 提交任务 ===\n'
 openfoam-team submissions --case "$CASE_DIR"
 printf '\n=== 最近 history.md ===\n'
 tail -n "$TAIL_LINES" "$CASE_DIR/task/history.md"
+printf '\n=== 最近 reader_report.md ===\n'
+if [[ -f "$CASE_DIR/task/reader_report.md" ]]; then
+    tail -n "$TAIL_LINES" "$CASE_DIR/task/reader_report.md"
+else
+    printf '尚无 reader 报告。\n'
+fi

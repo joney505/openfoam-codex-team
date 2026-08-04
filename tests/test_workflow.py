@@ -22,6 +22,7 @@ from openfoam_team.storage import (
     append_history,
     initialize_case,
     load_config,
+    validate_reader_directories,
 )
 from openfoam_team.submission import list_submissions, queue_submission, run_job
 from openfoam_team.timestep import (
@@ -51,6 +52,9 @@ def result(status, summary):
         "next_request": "",
         "run_command": "",
         "timeout_seconds": 0,
+        "request_or_discovery": [],
+        "data_or_evidence": [],
+        "source_analysis": [],
     }
 
 
@@ -85,6 +89,60 @@ class FakeAnalyzerBackend:
     def invoke(self, role, case_dir, prompt):
         if role == "analyzer":
             return result("validated", "validated result")
+        raise AssertionError(f"unexpected role: {role}")
+
+
+class FakeReaderBackend(FakeBackend):
+    def __init__(self):
+        self.roles = []
+
+    def invoke(self, role, case_dir, prompt):
+        self.roles.append(role)
+        if role == "reader":
+            value = result("evidence_ready", "reference evidence extracted")
+            value["request_or_discovery"] = [
+                "人类要求提取入口速度和实验验证数据。"
+            ]
+            value["data_or_evidence"] = [
+                "入口速度为 5 m/s，实验不确定度为 2%。"
+            ]
+            value["source_analysis"] = [
+                "references/paper.md 第 2 节表 1：速度列；第 4 节：不确定度说明。"
+            ]
+            self.reader_prompt = prompt
+            return value
+        return super().invoke(role, case_dir, prompt)
+
+
+class FakeOnDemandReaderBackend:
+    def __init__(self):
+        self.roles = []
+        self.coder_calls = 0
+
+    def invoke(self, role, case_dir, prompt):
+        self.roles.append(role)
+        if role == "coder":
+            self.coder_calls += 1
+            if self.coder_calls == 1:
+                value = result("need_evidence", "need benchmark data")
+                value["next_request"] = (
+                    "查找 Re=100 时的 Strouhal 数、数据不确定性和原始表格位置。"
+                )
+                return value
+            write_contract_scripts(case_dir)
+            return result("ready_for_run", "case ready with evidence")
+        if role == "reader":
+            value = result("evidence_ready", "benchmark located")
+            value["request_or_discovery"] = [
+                "coder 请求 Re=100 的 Strouhal 数和不确定性。"
+            ]
+            value["data_or_evidence"] = ["St=0.164，报告不确定性 +/-0.003。"]
+            value["source_analysis"] = [
+                "references/benchmark.csv 第 12 行，Re=100、St 和 uncertainty 列。"
+            ]
+            return value
+        if role == "runnner":
+            return result("completed", "run complete")
         raise AssertionError(f"unexpected role: {role}")
 
 
@@ -201,6 +259,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('RUN_SCRIPT="run_case.sh"', workflow_config)
         self.assertIn('MESH_SCRIPT="validate_mesh.sh"', workflow_config)
         self.assertIn('CLEAN_SCRIPT="clean_case.sh"', workflow_config)
+        self.assertIn("READER_ENABLED=false", workflow_config)
+        self.assertIn("READER_DIRECTORIES=()", workflow_config)
         self.assertIn("--detach", (scripts / "_common.sh").read_text())
         build_requirements = (root / "requirements-build.txt").read_text()
         self.assertIn("setuptools>=68", build_requirements)
@@ -221,6 +281,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(_destination("analyzer", "proposal_ready"), "coder")
         self.assertEqual(_destination("analyzer", "validated"), "human")
         self.assertEqual(_destination("analyzer", "blocked"), "human")
+        self.assertEqual(_destination("coder", "need_evidence"), "reader")
+        self.assertEqual(_destination("analyzer", "need_evidence"), "reader")
 
     def test_storage_and_history_signature(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -230,11 +292,15 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(config["primary_run_script"], "run_case.sh")
             self.assertEqual(config["mesh_validation_script"], "validate_mesh.sh")
             self.assertEqual(config["clean_script"], "clean_case.sh")
+            self.assertEqual(config["schema"], "openfoam-codex-team/v6")
+            self.assertEqual(config["reader_human_report"], "task/reader_report.md")
             self.assertEqual(
                 config["runner_editable_scripts"], ["run.sh", "run_case.sh"]
             )
             self.assertTrue(paths["submit_script"].is_file())
             self.assertTrue(paths["submit_script"].stat().st_mode & 0o100)
+            self.assertTrue(paths["reader_report"].is_file())
+            self.assertTrue(paths["evidence"].is_dir())
             submit_script = paths["submit_script"].read_text()
             self.assertIn("AUTO_INITIALIZE=true", submit_script)
             self.assertIn('PYTHON_ENV_MODE="venv"', submit_script)
@@ -242,6 +308,8 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn('RUN_SCRIPT="run_case.sh"', submit_script)
             self.assertIn('MESH_SCRIPT="validate_mesh.sh"', submit_script)
             self.assertIn('CLEAN_SCRIPT="clean_case.sh"', submit_script)
+            self.assertIn("READER_ENABLED=false", submit_script)
+            self.assertIn("READER_DIRECTORIES=()", submit_script)
             self.assertIn("--detach", submit_script)
             self.assertIn("--initialize-only", submit_script)
             self.assertIn('workflow_config="$CASE_DIR/task/workflow.json"', submit_script)
@@ -270,10 +338,194 @@ class WorkflowTests(unittest.TestCase):
             append_history(case, "analyzer", multiline)
             self.assertIn("### line one line two\n", paths["history"].read_text())
 
+    def test_reader_initial_route_writes_evidence_and_human_report(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            references = case / "references"
+            references.mkdir()
+            (references / "paper.md").write_text(
+                "## Section 2\nTable 1: velocity 5 m/s\n"
+                "## Section 4\nUncertainty 2%\n"
+            )
+            backend = FakeReaderBackend()
+            state = {
+                "case_dir": str(case),
+                "task_id": "reader-initial",
+                "request": "use references for case setup",
+                "cycle": 0,
+                "max_cycles": 3,
+                "last_agent": "human",
+                "last_status": "submitted",
+                "finished": False,
+                "result_summary": "",
+                "run_id": "",
+                "model": None,
+                "run_timeout": -1,
+                "compile_allowed": False,
+                "solver_workspace": "localSolver",
+                "reader_directories": ["references"],
+                "reader_request": "extract relevant evidence",
+                "reader_return_to": "coder",
+                "reader_requester": "human",
+                "reader_calls": 0,
+            }
+            final = build_workflow(backend, entry_point="reader").invoke(state)
+            self.assertEqual(backend.roles, ["reader", "coder", "runnner"])
+            self.assertEqual(final["last_status"], "completed")
+            report = (case / "task" / "reader_report.md").read_text()
+            self.assertIn("## ", report)
+            self.assertIn("reader\n### reference evidence extracted", report)
+            self.assertIn("需求/发现：", report)
+            self.assertIn("数据/证据：", report)
+            self.assertIn("文档位置/分析：", report)
+            self.assertIn("references/paper.md 第 2 节表 1", report)
+            evidence_files = list((case / "task" / "evidence").glob("*.json"))
+            self.assertEqual(len(evidence_files), 1)
+            evidence = json.loads(evidence_files[0].read_text())
+            self.assertEqual(evidence["requester"], "human")
+            self.assertNotIn("task/reader_report.md", backend.reader_prompt.split("获准读取的目录：", 1)[1].splitlines()[0])
+
+    def test_reader_directories_reject_protected_and_symlink_content(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            references = case / "references"
+            references.mkdir()
+            (references / "outside").symlink_to(Path(temp).parent)
+            with self.assertRaisesRegex(ValueError, "must not contain symlinks"):
+                validate_reader_directories(case, ["references"], "localSolver")
+            with self.assertRaisesRegex(ValueError, "protected data"):
+                validate_reader_directories(case, ["task"], "localSolver")
+
+    def test_reader_is_not_invoked_without_explicit_directories(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            backend = FakeReaderBackend()
+            state = {
+                "case_dir": str(case),
+                "task_id": "reader-disabled",
+                "request": "prepare",
+                "cycle": 0,
+                "max_cycles": 3,
+                "last_agent": "human",
+                "last_status": "submitted",
+                "finished": False,
+                "result_summary": "",
+                "run_id": "",
+                "model": None,
+                "run_timeout": -1,
+                "compile_allowed": False,
+                "solver_workspace": "localSolver",
+            }
+            build_workflow(backend).invoke(state)
+            self.assertEqual(backend.roles, ["coder", "runnner"])
+
+            class UnauthorizedRequestBackend:
+                def __init__(self):
+                    self.roles = []
+
+                def invoke(self, role, case_dir, prompt):
+                    self.roles.append(role)
+                    value = result("need_evidence", "request reader without consent")
+                    value["next_request"] = "read references"
+                    return value
+
+            unauthorized = UnauthorizedRequestBackend()
+            final = build_workflow(unauthorized).invoke(
+                {**state, "task_id": "reader-unauthorized"}
+            )
+            self.assertEqual(unauthorized.roles, ["coder"])
+            self.assertEqual(final["last_status"], "blocked")
+            self.assertIn("未由人类显式启用", final["result_summary"])
+
+    def test_coder_can_request_reader_only_after_human_enablement(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            references = case / "references"
+            references.mkdir()
+            (references / "benchmark.csv").write_text(
+                "Re,St,uncertainty\n100,0.164,0.003\n"
+            )
+            backend = FakeOnDemandReaderBackend()
+            state = {
+                "case_dir": str(case),
+                "task_id": "reader-on-demand",
+                "request": "prepare using benchmark evidence",
+                "cycle": 0,
+                "max_cycles": 3,
+                "last_agent": "human",
+                "last_status": "submitted",
+                "finished": False,
+                "result_summary": "",
+                "run_id": "",
+                "model": None,
+                "run_timeout": -1,
+                "compile_allowed": False,
+                "solver_workspace": "localSolver",
+                "reader_directories": ["references"],
+                "reader_request": "",
+                "reader_return_to": "coder",
+                "reader_requester": "human",
+                "reader_calls": 0,
+            }
+            final = build_workflow(backend).invoke(state)
+            self.assertEqual(
+                backend.roles, ["coder", "reader", "coder", "runnner"]
+            )
+            self.assertEqual(final["last_status"], "completed")
+            evidence_path = next((case / "task" / "evidence").glob("*.json"))
+            evidence = json.loads(evidence_path.read_text())
+            self.assertEqual(evidence["requester"], "coder")
+            self.assertIn("第 12 行", (case / "task" / "reader_report.md").read_text())
+
+    def test_incomplete_reader_evidence_is_blocked_and_recorded(self):
+        class IncompleteReaderBackend:
+            def invoke(self, role, case_dir, prompt):
+                return result("evidence_ready", "unsupported claim")
+
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            references = case / "references"
+            references.mkdir()
+            (references / "note.md").write_text("value without provenance")
+            state = {
+                "case_dir": str(case),
+                "task_id": "reader-incomplete",
+                "request": "extract evidence",
+                "cycle": 0,
+                "max_cycles": 2,
+                "last_agent": "human",
+                "last_status": "submitted",
+                "finished": False,
+                "result_summary": "",
+                "run_id": "",
+                "model": None,
+                "run_timeout": -1,
+                "compile_allowed": False,
+                "solver_workspace": "localSolver",
+                "reader_directories": ["references"],
+                "reader_request": "find the value and its source",
+                "reader_return_to": "coder",
+                "reader_requester": "human",
+                "reader_calls": 0,
+            }
+            final = build_workflow(
+                IncompleteReaderBackend(), entry_point="reader"
+            ).invoke(state)
+            self.assertEqual(final["last_status"], "blocked")
+            report = (case / "task" / "reader_report.md").read_text()
+            self.assertIn("未形成可交付的数据或证据", report)
+            self.assertIn("未采信任何材料位置", report)
+
     def test_detached_submission_is_persisted_and_returns_immediately(self):
         with tempfile.TemporaryDirectory() as temp:
             case = Path(temp)
             initialize_case(case, [])
+            (case / "references").mkdir()
             process = Mock(pid=4321)
             schema = (
                 Path(__file__).resolve().parents[1]
@@ -284,7 +536,14 @@ class WorkflowTests(unittest.TestCase):
                 "openfoam_team.submission.subprocess.Popen", return_value=process
             ) as popen:
                 queued = queue_submission(
-                    case, "prepare", schema, 3, None, 60, False
+                    case,
+                    "prepare",
+                    schema,
+                    3,
+                    None,
+                    60,
+                    False,
+                    ["references"],
                 )
             self.assertEqual(queued["status"], "queued")
             self.assertEqual(queued["worker_pid"], 4321)
@@ -295,6 +554,8 @@ class WorkflowTests(unittest.TestCase):
             )
             self.assertEqual(event["task_id"], queued["task_id"])
             self.assertEqual(event["status"], "submitted")
+            self.assertEqual(event["to"], "reader")
+            self.assertEqual(event["reader_directories"], ["references"])
             self.assertTrue(popen.call_args.kwargs["start_new_session"])
             self.assertEqual(popen.call_args.kwargs["stdin"], subprocess.DEVNULL)
 

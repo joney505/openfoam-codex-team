@@ -23,11 +23,13 @@ source "$WORKFLOW_CONFIG"
 : "${PYTHON_COMMAND:=python3}"
 : "${EXPECTED_VIRTUAL_ENV:=}"
 declare -p RUNNER_SCRIPTS >/dev/null 2>&1 || RUNNER_SCRIPTS=()
+declare -p READER_DIRECTORIES >/dev/null 2>&1 || READER_DIRECTORIES=()
 if [[ -z "${RUN_SCRIPT+x}" ]]; then
     RUN_SCRIPT="${RUNNER_SCRIPTS[0]:-run_case.sh}"
 fi
 : "${MESH_SCRIPT:=validate_mesh.sh}"
 : "${CLEAN_SCRIPT:=clean_case.sh}"
+: "${READER_ENABLED:=false}"
 : "${TIMESTEP_APPLY:=false}"
 : "${TIMESTEP_FIXED_MAX_CO:=}"
 : "${TIMESTEP_FIXED_DELTA_T:=}"
@@ -88,6 +90,7 @@ validate_config() {
     [[ "$TAIL_LINES" =~ ^[0-9]+$ ]] || die "TAIL_LINES 必须是非负整数。"
     validate_boolean AUTO_INITIALIZE "$AUTO_INITIALIZE"
     validate_boolean ALLOW_SOLVER_COMPILE "$ALLOW_SOLVER_COMPILE"
+    validate_boolean READER_ENABLED "$READER_ENABLED"
     validate_boolean ALLOW_ADJUSTMENT_DURING_ACTIVE_RUN \
         "$ALLOW_ADJUSTMENT_DURING_ACTIVE_RUN"
     validate_boolean TIMESTEP_APPLY "$TIMESTEP_APPLY"
@@ -142,6 +145,19 @@ validate_config() {
            "$runner_script" != "$CLEAN_SCRIPT" ]] || \
             die "MESH_SCRIPT 和 CLEAN_SCRIPT 对 runnner 始终只读，不能加入 RUNNER_SCRIPTS。"
     done
+    local reader_directory
+    for reader_directory in "${READER_DIRECTORIES[@]}"; do
+        validate_relative_path "reader 资料目录" "$reader_directory"
+        [[ "$reader_directory" != task && "$reader_directory" != task/* && \
+           "$reader_directory" != log && "$reader_directory" != log/* && \
+           "$reader_directory" != .git && "$reader_directory" != .git/* && \
+           "$reader_directory" != "$SOLVER_WORKSPACE" && \
+           "$reader_directory" != "$SOLVER_WORKSPACE"/* ]] || \
+            die "reader 资料目录不能与 task、log、.git 或 SOLVER_WORKSPACE 重叠。"
+    done
+    if [[ "$READER_ENABLED" == "true" && ${#READER_DIRECTORIES[@]} -eq 0 ]]; then
+        die "READER_ENABLED=true 时必须至少填写一个 READER_DIRECTORIES。"
+    fi
 }
 
 require_active_environment() {
@@ -251,6 +267,12 @@ submit_request_file() {
     [[ -z "$MODEL" ]] || submit_args+=(--model "$MODEL")
     [[ "$ALLOW_SOLVER_COMPILE" != "true" ]] || \
         submit_args+=(--allow-solver-compile)
+    if [[ "$READER_ENABLED" == "true" ]]; then
+        local reader_directory
+        for reader_directory in "${READER_DIRECTORIES[@]}"; do
+            submit_args+=(--reader-dir "$reader_directory")
+        done
+    fi
     openfoam-team "${submit_args[@]}"
 }
 

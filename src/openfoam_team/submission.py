@@ -11,7 +11,14 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence
 
-from .storage import append_event, append_history, case_paths, load_config, now_iso
+from .storage import (
+    append_event,
+    append_history,
+    case_paths,
+    load_config,
+    now_iso,
+    validate_reader_directories,
+)
 from .workflow import append_request_event, empty_result, submit
 
 
@@ -23,15 +30,19 @@ def queue_submission(
     model: Optional[str],
     run_timeout: Optional[int],
     compile_allowed: bool,
+    reader_directories: Optional[list[str]] = None,
 ) -> Dict[str, Any]:
     case_dir = case_dir.resolve()
     if not case_dir.is_dir():
         raise ValueError(f"Case directory does not exist: {case_dir}")
-    load_config(case_dir)
+    config = load_config(case_dir)
     if not schema_path.is_file():
         raise ValueError(f"Agent output schema does not exist: {schema_path}")
     if not request.strip():
         raise ValueError("Submission request must not be empty")
+    reader_directories = validate_reader_directories(
+        case_dir, reader_directories or [], config["solver_workspace"]
+    )
     paths = case_paths(case_dir)
     paths["runtime"].mkdir(parents=True, exist_ok=True)
     paths["log"].mkdir(parents=True, exist_ok=True)
@@ -59,6 +70,7 @@ def queue_submission(
             "model": model,
             "run_timeout": run_timeout,
             "compile_allowed": compile_allowed,
+            "reader_directories": reader_directories,
             "status": "queued",
             "worker_pid": None,
             "created_at": now_iso(),
@@ -68,7 +80,7 @@ def queue_submission(
             "log_path": str(log_path.relative_to(case_dir)),
         }
         _write_job(job_path, job)
-        append_request_event(case_dir, task_id, request)
+        append_request_event(case_dir, task_id, request, reader_directories)
         try:
             with log_path.open("a", encoding="utf-8") as stream:
                 process = subprocess.Popen(
@@ -134,6 +146,7 @@ def run_job(job_path: Path, lock_fd: int) -> int:
             compile_allowed=job["compile_allowed"],
             task_id=job["task_id"],
             record_request=False,
+            reader_directories=job.get("reader_directories", []),
         )
         job.update(
             status="completed",

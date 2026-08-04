@@ -8,6 +8,7 @@ require_initialized
 
 files=(
     "$CASE_DIR/task/history.md"
+    "$CASE_DIR/task/reader_report.md"
     "$CASE_DIR/task/events.jsonl"
     "$CASE_DIR/task/runs.jsonl"
 )

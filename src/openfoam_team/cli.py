@@ -58,6 +58,12 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--max-cycles", type=int, default=3)
     run.add_argument("--model", default=None)
     run.add_argument(
+        "--reader-dir",
+        action="append",
+        default=[],
+        help="explicitly enable reader for this case-relative directory; repeatable",
+    )
+    run.add_argument(
         "--detach",
         action="store_true",
         help="persist the request, start a detached workflow worker, and return",
@@ -257,6 +263,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         "model": args.model,
         "run_timeout": args.run_timeout,
         "compile_allowed": args.allow_solver_compile,
+        "reader_directories": args.reader_dir,
     }
     try:
         result = (

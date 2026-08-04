@@ -28,6 +28,17 @@ nano workflow.local.conf
 启动；不要把它们填入 `RUNNER_SCRIPTS`。修改任一名称后运行 `./initialize.sh`。
 项目自测 `./test_project.sh` 不依赖这些算例路径。
 
+reader 默认关闭。只有本次任务确实需要资料分析时设置：
+
+```bash
+READER_ENABLED=true
+READER_DIRECTORIES=("references/papers" "references/datasets")
+```
+
+目录必须位于算例内、真实存在且不含符号链接，不能是 `task/`、`log/`、`.git/` 或
+`SOLVER_WORKSPACE`。同时在 `request.md`/`adjustment.md` 写明分析目标。任务结束后建议恢复
+`READER_ENABLED=false`；关闭时目录配置保持休眠，不会唤醒 reader。
+
 然后在本目录执行对应脚本：
 
 | 操作 | 脚本 | 是否有外部副作用 |
@@ -37,7 +48,7 @@ nano workflow.local.conf
 | 提交首次任务 | `./submit_task.sh` | 持久化请求并启动后台 Agent worker，随后返回 |
 | 提交调整任务 | `./submit_adjustment.sh` | 持久化调整并启动后台 Agent worker，随后返回 |
 | 评估或应用运行中时间步设置 | `./review_timestep.sh` | 默认只建议；启用应用后修改 controlDict |
-| 查看配置、runs 和最近历史 | `./show_status.sh` | 否 |
+| 查看配置、runs、历史和 reader 报告 | `./show_status.sh` | 否 |
 | 查看全部或指定 run | `./list_runs.sh` | 否 |
 | 持续显示历史、事件和最新日志 | `./monitor.sh` | 否；`Ctrl-C` 只退出显示 |
 | 停止指定或最新活动计算 | `./stop_run.sh` | 向计算进程组发停止请求 |
