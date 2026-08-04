@@ -1,9 +1,12 @@
+import fcntl
 import json
+import os
 import sqlite3
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from openfoam_team.codex_backend import _read_trace_commands
 from openfoam_team.compile_policy import SolverSourceGuard, enforce_coder_policy
@@ -20,6 +23,7 @@ from openfoam_team.storage import (
     initialize_case,
     load_config,
 )
+from openfoam_team.submission import list_submissions, queue_submission, run_job
 from openfoam_team.timestep import (
     latest_pending_adjustment,
     parse_solver_log,
@@ -197,6 +201,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('RUN_SCRIPT="run_case.sh"', workflow_config)
         self.assertIn('MESH_SCRIPT="validate_mesh.sh"', workflow_config)
         self.assertIn('CLEAN_SCRIPT="clean_case.sh"', workflow_config)
+        self.assertIn("--detach", (scripts / "_common.sh").read_text())
         build_requirements = (root / "requirements-build.txt").read_text()
         self.assertIn("setuptools>=68", build_requirements)
         self.assertIn(
@@ -237,6 +242,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn('RUN_SCRIPT="run_case.sh"', submit_script)
             self.assertIn('MESH_SCRIPT="validate_mesh.sh"', submit_script)
             self.assertIn('CLEAN_SCRIPT="clean_case.sh"', submit_script)
+            self.assertIn("--detach", submit_script)
             self.assertIn("--initialize-only", submit_script)
             self.assertIn('workflow_config="$CASE_DIR/task/workflow.json"', submit_script)
             event = append_event(case, {"task_id": "t", "from": "coder"})
@@ -263,6 +269,66 @@ class WorkflowTests(unittest.TestCase):
             multiline = dict(result, summary="line one\nline two")
             append_history(case, "analyzer", multiline)
             self.assertIn("### line one line two\n", paths["history"].read_text())
+
+    def test_detached_submission_is_persisted_and_returns_immediately(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            process = Mock(pid=4321)
+            schema = (
+                Path(__file__).resolve().parents[1]
+                / "schemas"
+                / "agent_result.schema.json"
+            )
+            with patch(
+                "openfoam_team.submission.subprocess.Popen", return_value=process
+            ) as popen:
+                queued = queue_submission(
+                    case, "prepare", schema, 3, None, 60, False
+                )
+            self.assertEqual(queued["status"], "queued")
+            self.assertEqual(queued["worker_pid"], 4321)
+            self.assertEqual(len(list_submissions(case)), 1)
+            self.assertNotIn("request", list_submissions(case)[0])
+            event = json.loads(
+                (case / "task" / "events.jsonl").read_text().splitlines()[0]
+            )
+            self.assertEqual(event["task_id"], queued["task_id"])
+            self.assertEqual(event["status"], "submitted")
+            self.assertTrue(popen.call_args.kwargs["start_new_session"])
+            self.assertEqual(popen.call_args.kwargs["stdin"], subprocess.DEVNULL)
+
+    def test_submission_worker_completes_job_and_serializes_case_workflows(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            schema = (
+                Path(__file__).resolve().parents[1]
+                / "schemas"
+                / "agent_result.schema.json"
+            )
+            process = Mock(pid=4321)
+            with patch("openfoam_team.submission.subprocess.Popen", return_value=process):
+                queued = queue_submission(case, "prepare", schema, 3, None, 60, False)
+            job_path = case / "task" / ".runtime" / f"submission-{queued['task_id']}.json"
+            lock_path = case / "task" / ".runtime" / "submission.lock"
+            lock_fd = os.open(lock_path, os.O_RDWR)
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            workflow_result = {
+                "last_agent": "runnner",
+                "last_status": "launch_requested",
+                "result_summary": "watcher accepted",
+            }
+            try:
+                with patch("openfoam_team.submission.submit", return_value=workflow_result):
+                    self.assertEqual(run_job(job_path, lock_fd), 0)
+                with self.assertRaisesRegex(RuntimeError, "已有 agent 提交工作流"):
+                    queue_submission(case, "duplicate", schema, 3, None, 60, False)
+            finally:
+                os.close(lock_fd)
+            completed = list_submissions(case)[0]
+            self.assertEqual(completed["status"], "completed")
+            self.assertEqual(completed["last_status"], "launch_requested")
 
     def test_runner_guard_restores_case_input_but_allows_log(self):
         with tempfile.TemporaryDirectory() as temp:

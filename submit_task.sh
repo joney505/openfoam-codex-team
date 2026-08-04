@@ -329,6 +329,7 @@ submit_args=(
     --request "$TASK_REQUEST"
     --max-cycles "$MAX_CYCLES"
     --run-timeout "$RUN_TIMEOUT"
+    --detach
 )
 
 

@@ -34,8 +34,8 @@ nano workflow.local.conf
 |---|---|---|
 | 检查环境和配置 | `./check_environment.sh` | 否 |
 | 初始化或显式更新 workflow.json | `./initialize.sh` | 写算例 `task/log/localSolver` |
-| 提交首次任务 | `./submit_task.sh` | 调用 Agent，可能启动计算 |
-| 提交调整任务 | `./submit_adjustment.sh` | 调用 Agent，可能启动计算 |
+| 提交首次任务 | `./submit_task.sh` | 持久化请求并启动后台 Agent worker，随后返回 |
+| 提交调整任务 | `./submit_adjustment.sh` | 持久化调整并启动后台 Agent worker，随后返回 |
 | 评估或应用运行中时间步设置 | `./review_timestep.sh` | 默认只建议；启用应用后修改 controlDict |
 | 查看配置、runs 和最近历史 | `./show_status.sh` | 否 |
 | 查看全部或指定 run | `./list_runs.sh` | 否 |
@@ -49,8 +49,10 @@ nano workflow.local.conf
 `stop_run.sh` 默认自动选择最新的 `queued/running/stop_requested` run。需要操作指定 run
 时，在 `workflow.local.conf` 设置 `TARGET_RUN_ID`，完成后再清空。
 
-`monitor.sh` 中按 `Ctrl-C` 不会停止计算。任务仍处于 coder/runnner 前台调用、尚未创建
-watcher run 时，只能在提交脚本所在终端按 `Ctrl-C`；`stop_run.sh` 只负责已经登记的计算。
+提交脚本返回的 `task_id` 可在 `./show_status.sh` 的 Agent 提交任务区查看。worker 输出位于
+`log/submission-<task_id>.log`，`monitor.sh` 会跟踪最新一份提交日志；按 `Ctrl-C` 只退出
+显示，不会停止 submission worker 或计算。`stop_run.sh` 只负责已经登记的 OpenFOAM run，
+不会终止正在准备算例的 agent worker。同一算例已有 submission worker 时，新提交会被拒绝。
 
 ## 运行中时间步调优
 

@@ -1,0 +1,192 @@
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import traceback
+import uuid
+from pathlib import Path
+from typing import Any, Dict, Optional, Sequence
+
+from .storage import append_event, append_history, case_paths, load_config, now_iso
+from .workflow import append_request_event, empty_result, submit
+
+
+def queue_submission(
+    case_dir: Path,
+    request: str,
+    schema_path: Path,
+    max_cycles: int,
+    model: Optional[str],
+    run_timeout: Optional[int],
+    compile_allowed: bool,
+) -> Dict[str, Any]:
+    case_dir = case_dir.resolve()
+    if not case_dir.is_dir():
+        raise ValueError(f"Case directory does not exist: {case_dir}")
+    load_config(case_dir)
+    if not schema_path.is_file():
+        raise ValueError(f"Agent output schema does not exist: {schema_path}")
+    if not request.strip():
+        raise ValueError("Submission request must not be empty")
+    paths = case_paths(case_dir)
+    paths["runtime"].mkdir(parents=True, exist_ok=True)
+    paths["log"].mkdir(parents=True, exist_ok=True)
+    lock_path = paths["runtime"] / "submission.lock"
+    lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError(
+                "该算例已有 agent 提交工作流正在运行；请用 openfoam-team submissions "
+                "或 ./show_status.sh 查看进度。"
+            ) from exc
+
+        task_id = str(uuid.uuid4())
+        job_path = paths["runtime"] / f"submission-{task_id}.json"
+        log_path = paths["log"] / f"submission-{task_id}.log"
+        job = {
+            "schema": "openfoam-team-submission/v1",
+            "task_id": task_id,
+            "case_dir": str(case_dir.resolve()),
+            "request": request,
+            "schema_path": str(schema_path.resolve()),
+            "max_cycles": max_cycles,
+            "model": model,
+            "run_timeout": run_timeout,
+            "compile_allowed": compile_allowed,
+            "status": "queued",
+            "worker_pid": None,
+            "created_at": now_iso(),
+            "started_at": None,
+            "ended_at": None,
+            "error": "",
+            "log_path": str(log_path.relative_to(case_dir)),
+        }
+        _write_job(job_path, job)
+        append_request_event(case_dir, task_id, request)
+        try:
+            with log_path.open("a", encoding="utf-8") as stream:
+                process = subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-m",
+                        "openfoam_team.submission",
+                        "--job",
+                        str(job_path),
+                        "--lock-fd",
+                        str(lock_fd),
+                    ],
+                    cwd=case_dir,
+                    stdin=subprocess.DEVNULL,
+                    stdout=stream,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                    close_fds=True,
+                    pass_fds=(lock_fd,),
+                )
+        except OSError as exc:
+            _record_failure(case_dir, job_path, job, f"无法启动提交 worker：{exc}")
+            raise
+        return {
+            "task_id": task_id,
+            "status": "queued",
+            "worker_pid": process.pid,
+            "log_path": job["log_path"],
+            "message": "任务已持久化并交给后台 worker，当前终端可以继续使用。",
+        }
+    finally:
+        os.close(lock_fd)
+
+
+def list_submissions(case_dir: Path) -> list[Dict[str, Any]]:
+    runtime = case_paths(case_dir)["runtime"]
+    values = []
+    for path in runtime.glob("submission-*.json") if runtime.is_dir() else []:
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        value.pop("request", None)
+        value.pop("schema_path", None)
+        values.append(value)
+    return sorted(values, key=lambda item: item.get("created_at", ""), reverse=True)
+
+
+def run_job(job_path: Path, lock_fd: int) -> int:
+    os.fstat(lock_fd)
+    job = json.loads(job_path.read_text(encoding="utf-8"))
+    case_dir = Path(job["case_dir"]).resolve()
+    job.update(status="running", worker_pid=os.getpid(), started_at=now_iso())
+    _write_job(job_path, job)
+    try:
+        result = submit(
+            case_dir,
+            job["request"],
+            Path(job["schema_path"]),
+            max_cycles=job["max_cycles"],
+            model=job["model"],
+            run_timeout=job["run_timeout"],
+            compile_allowed=job["compile_allowed"],
+            task_id=job["task_id"],
+            record_request=False,
+        )
+        job.update(
+            status="completed",
+            ended_at=now_iso(),
+            last_agent=result.get("last_agent", ""),
+            last_status=result.get("last_status", ""),
+            result_summary=result.get("result_summary", ""),
+        )
+        _write_job(job_path, job)
+        return 0
+    except Exception as exc:
+        traceback.print_exc()
+        _record_failure(case_dir, job_path, job, str(exc))
+        return 1
+
+
+def _record_failure(
+    case_dir: Path, job_path: Path, job: Dict[str, Any], error: str
+) -> None:
+    job.update(status="failed", ended_at=now_iso(), error=error)
+    _write_job(job_path, job)
+    result = empty_result("blocked", f"后台提交 worker 失败：{error}")
+    result["log_files"] = [job["log_path"]]
+    result["next_request"] = "检查提交日志、Codex CLI 认证和本机环境后重新提交。"
+    append_event(
+        case_dir,
+        {
+            "task_id": job["task_id"],
+            "run_id": "",
+            "from": "orchestrator",
+            "to": "human",
+            "kind": "submission_error",
+            **result,
+        },
+    )
+    append_history(case_dir, "orchestrator", result)
+
+
+def _write_job(path: Path, value: Dict[str, Any]) -> None:
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(
+        json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    temporary.replace(path)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--job", required=True, type=Path)
+    parser.add_argument("--lock-fd", required=True, type=int)
+    args = parser.parse_args(argv)
+    return run_job(args.job.resolve(), args.lock_fd)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -105,6 +105,9 @@ EXPECTED_VIRTUAL_ENV=""
 ```
 
 任务必须明确工况、单位、边界条件、网格、求解器能力、成功标准、计算授权、资源和停止条件。
+脚本完成环境与配置检查后，会先持久化请求，再启动独立的 agent 提交 worker 并立即返回
+`task_id`、worker PID 和 `log/submission-<task_id>.log`。coder/runnner 的准备过程不再占用
+当前终端；同一算例同一时间只允许一个提交 worker，防止并发修改算例。
 
 ### 5. 查看状态
 
@@ -128,7 +131,7 @@ EXPECTED_VIRTUAL_ENV=""
 | 首次任务 | `./submit_task.sh` | 提交 `request.md` |
 | 调整任务 | `./submit_adjustment.sh` | 提交 `adjustment.md` |
 | 时间步审查 | `./review_timestep.sh` | 默认只建议，可显式授权应用和回滚 |
-| 状态摘要 | `./show_status.sh` | 显示配置、runs 和最近历史 |
+| 状态摘要 | `./show_status.sh` | 显示配置、agent submissions、runs 和最近历史 |
 | run 列表 | `./list_runs.sh` | 可通过 `TARGET_RUN_ID` 指定 run |
 | 持续监控 | `./monitor.sh` | 只读跟踪历史、事件和日志 |
 | 停止计算 | `./stop_run.sh` | 停止指定或最新活动 run |
@@ -151,8 +154,9 @@ running log -> analyzer -> coder 审核 -> 受限 controlDict 修改
                                    -> 后台复查 -> 必要时回滚
 ```
 
-准备阶段在前台运行；watcher 接管后，提交命令返回终端，计算继续在后台。退出码为 0 只代表
-命令正常结束，最终是否满足收敛、守恒和用户成功标准由 analyzer 判断。
+`submit_*` 脚本把 coder/analyzer/runnner 准备阶段交给独立 submission worker；runnner
+请求计算后再由 watcher 接管 OpenFOAM 进程。两层后台进程均使用独立会话和算例内日志。
+退出码为 0 只代表命令正常结束，最终是否满足收敛、守恒和用户成功标准由 analyzer 判断。
 
 ## 算例内数据
 

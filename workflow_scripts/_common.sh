@@ -246,6 +246,7 @@ submit_request_file() {
         --request-file "$request_file"
         --max-cycles "$MAX_CYCLES"
         --run-timeout "$RUN_TIMEOUT"
+        --detach
     )
     [[ -z "$MODEL" ]] || submit_args+=(--model "$MODEL")
     [[ "$ALLOW_SOLVER_COMPILE" != "true" ]] || \
@@ -272,4 +273,12 @@ latest_log_path() {
     "$PYTHON_COMMAND" -c 'import json,sys
 runs=json.load(sys.stdin)
 print(runs[0].get("log_path", "") if runs else "")' <<<"$value"
+}
+
+latest_submission_log_path() {
+    local value
+    value=$(openfoam-team submissions --case "$CASE_DIR")
+    "$PYTHON_COMMAND" -c 'import json,sys
+items=json.load(sys.stdin)
+print(items[0].get("log_path", "") if items else "")' <<<"$value"
 }

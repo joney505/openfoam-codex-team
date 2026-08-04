@@ -382,20 +382,12 @@ def submit(
     model: Optional[str] = None,
     run_timeout: Optional[int] = None,
     compile_allowed: bool = False,
+    task_id: Optional[str] = None,
+    record_request: bool = True,
 ) -> WorkflowState:
-    task_id = str(uuid.uuid4())
-    append_event(
-        case_dir,
-        {
-            "task_id": task_id,
-            "run_id": "",
-            "from": "human",
-            "to": "coder",
-            "kind": "request",
-            **empty_result("submitted", request),
-            "next_request": "coder 接收工况与需求。",
-        },
-    )
+    task_id = task_id or str(uuid.uuid4())
+    if record_request:
+        append_request_event(case_dir, task_id, request)
     initial: WorkflowState = {
         "case_dir": str(case_dir.resolve()),
         "task_id": task_id,
@@ -421,6 +413,21 @@ def submit(
         backend,
         entry_point="coder",
         recursion_limit=max_cycles * 4 + 4,
+    )
+
+
+def append_request_event(case_dir: Path, task_id: str, request: str) -> None:
+    append_event(
+        case_dir,
+        {
+            "task_id": task_id,
+            "run_id": "",
+            "from": "human",
+            "to": "coder",
+            "kind": "request",
+            **empty_result("submitted", request),
+            "next_request": "coder 接收工况与需求。",
+        },
     )
 
 

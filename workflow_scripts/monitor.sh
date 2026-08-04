@@ -15,6 +15,10 @@ log_path=$(latest_log_path)
 if [[ -n "$log_path" && -f "$CASE_DIR/$log_path" ]]; then
     files+=("$CASE_DIR/$log_path")
 fi
+submission_log_path=$(latest_submission_log_path)
+if [[ -n "$submission_log_path" && -f "$CASE_DIR/$submission_log_path" ]]; then
+    files+=("$CASE_DIR/$submission_log_path")
+fi
 
 printf '持续监控 %s；按 Ctrl-C 退出监控，不会停止计算。\n' "$CASE_DIR"
 tail -n "$TAIL_LINES" -F "${files[@]}"

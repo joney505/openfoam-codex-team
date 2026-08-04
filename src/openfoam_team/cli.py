@@ -8,6 +8,7 @@ from typing import Optional, Sequence
 from .run_store import RunStore
 from .service import make_service_files
 from .storage import initialize_case, load_config, validate_case_relative
+from .submission import list_submissions, queue_submission
 from .timestep import review_timestep
 from .watcher import recover_active, request_stop
 from .workflow import submit
@@ -57,6 +58,11 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--max-cycles", type=int, default=3)
     run.add_argument("--model", default=None)
     run.add_argument(
+        "--detach",
+        action="store_true",
+        help="persist the request, start a detached workflow worker, and return",
+    )
+    run.add_argument(
         "--allow-solver-compile",
         action="store_true",
         help="explicitly authorize coder to compile only inside solver_workspace",
@@ -72,6 +78,10 @@ def parser() -> argparse.ArgumentParser:
     runs = commands.add_parser("runs", help="list persistent calculation runs")
     runs.add_argument("--case", required=True, type=Path)
     runs.add_argument("--run-id")
+    submissions = commands.add_parser(
+        "submissions", help="list detached agent workflow submissions"
+    )
+    submissions.add_argument("--case", required=True, type=Path)
     stop = commands.add_parser("stop", help="request a monitored run to stop")
     stop.add_argument("--case", required=True, type=Path)
     stop.add_argument("--run-id", required=True)
@@ -158,6 +168,11 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         value = store.get(args.run_id) if args.run_id else store.list()
         print(json.dumps(value, ensure_ascii=False, indent=2))
         return
+    if args.command == "submissions":
+        print(
+            json.dumps(list_submissions(case_dir), ensure_ascii=False, indent=2)
+        )
+        return
     if args.command == "stop":
         print(
             json.dumps(
@@ -234,15 +249,23 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             "runnner 必须在 timeout_seconds 中使用该数值。"
         )
     root = Path(__file__).resolve().parents[2]
-    result = submit(
-        case_dir,
-        request.strip(),
-        schema_path=root / "schemas" / "agent_result.schema.json",
-        max_cycles=args.max_cycles,
-        model=args.model,
-        run_timeout=args.run_timeout,
-        compile_allowed=args.allow_solver_compile,
-    )
+    submit_options = {
+        "case_dir": case_dir,
+        "request": request.strip(),
+        "schema_path": root / "schemas" / "agent_result.schema.json",
+        "max_cycles": args.max_cycles,
+        "model": args.model,
+        "run_timeout": args.run_timeout,
+        "compile_allowed": args.allow_solver_compile,
+    }
+    try:
+        result = (
+            queue_submission(**submit_options)
+            if args.detach
+            else submit(**submit_options)
+        )
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise SystemExit(str(exc)) from exc
     print(json.dumps(dict(result), ensure_ascii=False, indent=2))
 
 
