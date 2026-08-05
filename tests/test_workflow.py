@@ -289,7 +289,6 @@ class WorkflowTests(unittest.TestCase):
             "monitor.sh",
             "recover.sh",
             "service_status.sh",
-            "show_status.sh",
             "stop_run.sh",
             "submit_adjustment.sh",
             "submit_task.sh",

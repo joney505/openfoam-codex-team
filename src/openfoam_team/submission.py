@@ -65,7 +65,7 @@ def queue_submission(
         except BlockingIOError as exc:
             raise RuntimeError(
                 "该算例已有 agent 提交工作流正在运行；请用 openfoam-team submissions "
-                "或 ./show_status.sh 查看进度。"
+                "或 ./agent_status.sh 查看进度。"
             ) from exc
 
         task_id = str(uuid.uuid4())

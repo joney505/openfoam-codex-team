@@ -74,7 +74,6 @@ ALLOW_SOLVER_COMPILE=true
 | 评估或应用运行中时间步设置 | `./review_timestep.sh` | 默认只建议；启用应用后修改 controlDict |
 | 发现或授权配置 forceCoeffs 参数 | `./discover_force_coeffs.sh` | 默认只报告；双重授权后可修改 controlDict |
 | 查看当前 Agent、等待对象、下一目标和计算摘要 | `./agent_status.sh` | 否 |
-| 兼容的状态摘要入口 | `./show_status.sh` | 否；输出同 `agent_status.sh` |
 | 查看全部或指定 run | `./list_runs.sh` | 否 |
 | 每 2 秒持续刷新高可读状态 | `./monitor.sh` | 否；`Ctrl-C` 只退出显示 |
 | 停止指定或最新活动计算 | `./stop_run.sh` | 向计算进程组发停止请求 |

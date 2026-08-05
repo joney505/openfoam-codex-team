@@ -114,13 +114,12 @@ Agent 准备和后续计算不会持续占用当前终端。
 
 ```bash
 ./agent_status.sh
-./show_status.sh
 ./list_runs.sh
 ./monitor.sh
 ```
 
 `agent_status.sh` 用中文摘要显示当前 Agent、正在等待的对象、下一目标、后台 worker 和
-OpenFOAM run。`show_status.sh` 是兼容入口，输出与它相同；`monitor.sh` 每 2 秒刷新该摘要。
+OpenFOAM run；`monitor.sh` 每 2 秒刷新该摘要。
 其中按 `Ctrl-C` 只退出显示，不停止 worker 或计算。停止已登记的计算使用：
 
 ```bash
@@ -135,7 +134,7 @@ OpenFOAM run。`show_status.sh` 是兼容入口，输出与它相同；`monitor.
 | 后续调整 | 编辑 `adjustment.md`，执行 `./submit_adjustment.sh` |
 | 运行中时间步审查 | `./review_timestep.sh` |
 | 发现/配置 forceCoeffs 参数 | `./discover_force_coeffs.sh` |
-| 状态摘要 | `./agent_status.sh`（`show_status.sh` 为兼容别名） |
+| 状态摘要 | `./agent_status.sh` |
 | run 列表 | `./list_runs.sh` |
 | 持续监控 | `./monitor.sh` |
 | 停止计算 | `./stop_run.sh` |
