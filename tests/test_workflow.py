@@ -1263,13 +1263,19 @@ class WorkflowTests(unittest.TestCase):
             denied["commands"] = ["cd localSolver/src/demo && wmake"]
             enforce_coder_policy(case, denied, "localSolver", False)
             self.assertEqual(denied["status"], "blocked")
+            self.assertIn("明确设置编译授权", denied["next_request"])
+
+            denied_clean = result("ready_for_run", "clean build")
+            denied_clean["commands"] = ["cd localSolver/src/demo && wclean"]
+            enforce_coder_policy(case, denied_clean, "localSolver", False)
+            self.assertEqual(denied_clean["status"], "blocked")
 
             upload = result("ready_for_run", "upload")
             upload["commands"] = ["git push origin main"]
             enforce_coder_policy(case, upload, "localSolver", True)
             self.assertEqual(upload["status"], "blocked")
 
-    def test_compile_policy_requires_local_absolute_exe(self):
+    def test_compile_policy_accepts_one_local_exe_or_lib_target(self):
         with tempfile.TemporaryDirectory() as temp:
             case = Path(temp)
             initialize_case(case, [])
@@ -1278,20 +1284,79 @@ class WorkflowTests(unittest.TestCase):
             make_files = make_dir / "files"
             make_files.write_text("demo.C\nEXE = $(FOAM_USER_APPBIN)/demo\n")
             denied = result("ready_for_run", "bad target")
+            denied["files_changed"] = [
+                "localSolver/src/demo/Make/files"
+            ]
             enforce_coder_policy(case, denied, "localSolver", True)
             self.assertEqual(denied["status"], "blocked")
+            self.assertIn("无需重复授权", denied["next_request"])
 
             target = case / "localSolver" / "bin" / "demo"
             make_files.write_text(f"demo.C\nEXE = {target}\n")
+            target.write_bytes(b"\x7fELF")
+            target.chmod(0o755)
             allowed = result("ready_for_run", "local target")
             allowed["commands"] = ["cd localSolver/src/demo && wmake"]
             enforce_coder_policy(case, allowed, "localSolver", True)
             self.assertEqual(allowed["status"], "ready_for_run")
 
+            library_target = case / "localSolver" / "bin" / "libDemo"
+            make_files.write_text(f"demo.C\nLIB = {library_target}\n")
+            Path(str(library_target) + ".so").write_bytes(b"\x7fELF")
+            library = result("ready_for_run", "local library")
+            library["commands"] = [
+                "(cd localSolver/src/demo && wclean)",
+                "(cd localSolver/src/demo && wmake)",
+            ]
+            enforce_coder_policy(case, library, "localSolver", True)
+            self.assertEqual(library["status"], "ready_for_run")
+
+            Path(str(library_target) + ".so").unlink()
+            missing_library = result("ready_for_run", "missing library output")
+            missing_library["commands"] = [
+                "(cd localSolver/src/demo && wmake)"
+            ]
+            enforce_coder_policy(case, missing_library, "localSolver", True)
+            self.assertEqual(missing_library["status"], "blocked")
+            self.assertTrue(
+                any("未生成 ELF 共享库" in item for item in missing_library["details"])
+            )
+
+            make_files.write_text("demo.C\nLIB = $(FOAM_USER_LIBBIN)/libDemo\n")
+            external_library = result("ready_for_run", "external library")
+            external_library["files_changed"] = [
+                "localSolver/src/demo/Make/files"
+            ]
+            enforce_coder_policy(case, external_library, "localSolver", True)
+            self.assertEqual(external_library["status"], "blocked")
+
+            make_files.write_text(
+                f"demo.C\nEXE = {target}\nLIB = {library_target}\n"
+            )
+            ambiguous = result("ready_for_run", "two targets")
+            ambiguous["files_changed"] = ["localSolver/src/demo/Make/files"]
+            enforce_coder_policy(case, ambiguous, "localSolver", True)
+            self.assertEqual(ambiguous["status"], "blocked")
+            self.assertIn("必须且只能声明一个", ambiguous["details"][-1])
+
             compiler = result("ready_for_run", "direct compiler")
             compiler["commands"] = ["cd localSolver/src/demo && gcc demo.C -o demo"]
             enforce_coder_policy(case, compiler, "localSolver", True)
             self.assertEqual(compiler["status"], "blocked")
+
+    def test_compile_policy_ignores_dormant_make_projects(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            make_dir = case / "localSolver" / "src" / "dormant" / "Make"
+            make_dir.mkdir(parents=True)
+            (make_dir / "files").write_text(
+                "dormant.C\nLIB = $(FOAM_USER_LIBBIN)/libDormant\n"
+            )
+            unrelated = result("ready_for_run", "case-only change")
+            unrelated["files_changed"] = ["system/controlDict"]
+            enforce_coder_policy(case, unrelated, "localSolver", True)
+            self.assertEqual(unrelated["status"], "ready_for_run")
 
     def test_compile_policy_blocks_symlink_and_restores_external_artifact(self):
         with (

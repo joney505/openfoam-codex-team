@@ -33,7 +33,7 @@ CASE_DIR="/absolute/path/to/CASE"
 # 推荐保持 true；设为 false 时，未初始化算例会停止并提示手动初始化。
 AUTO_INITIALIZE=true
 
-# 自定义求解器的算例内工作区。必须是 CASE_DIR 内的安全相对路径。
+# 自定义求解器或运行时库的算例内工作区。必须是 CASE_DIR 内的安全相对路径。
 # 通常保持 localSolver；初始化后修改此参数不会改写已有 workflow.json。
 SOLVER_WORKSPACE="localSolver"
 
@@ -70,16 +70,17 @@ RUN_TIMEOUT=86400
 # 只有登录账户中实际可用的模型 ID 才能填写。
 MODEL=""
 
-# 是否允许自动修改/编译自定义求解器。
+# 是否允许自动修改/编译自定义求解器或运行时库。
 #
 # false：
-#   编码器禁止执行 wmake/make/编译命令。
+#   编码器禁止执行 wmake/wclean/make/编译命令。
 #
 # true：
 #   编码器允许编译，但只能：
 #   1. 在 workflow.json 指定的 solver_workspace 目录内操作；
-#   2. 最终可执行文件必须输出到 solver_workspace/bin；
-#   3. 永远禁止上传代码到 git 或远程仓库。
+#   2. Make/files 必须且只能声明一个绝对 EXE 或 LIB 目标；
+#   3. 最终可执行文件或共享库必须输出到 solver_workspace/bin；
+#   4. 永远禁止上传代码到 git 或远程仓库。
 ALLOW_SOLVER_COMPILE=false
 
 

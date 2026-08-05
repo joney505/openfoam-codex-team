@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import uuid
@@ -7,7 +8,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List
 
 COMPILE_COMMAND = re.compile(
-    r"(?<![\w.-])(wmake|make|cmake|ninja|gcc|g\+\+|clang|clang\+\+)(?![\w.-])"
+    r"(?<![\w.-])(wmake|wclean|make|cmake|ninja|gcc|g\+\+|clang|clang\+\+)(?![\w.-])"
 )
 REMOTE_COMMAND = re.compile(
     r"\b(git\b.{0,200}\b(push|pull|fetch)\b|gh\b|scp\b|sftp\b|ssh\b|"
@@ -76,6 +77,8 @@ def enforce_coder_policy(
     traces = result.pop("_trace_commands", [])
     commands = list(result.get("commands") or []) + list(traces)
     violations: List[str] = []
+    active_projects: set[Path] = set()
+    built_projects: set[Path] = set()
     for relative in restored_outside_sources:
         violations.append(f"已回滚本地求解器工作区之外的源码/编译产物改动：{relative}")
     configured_workspace = case_dir / solver_workspace
@@ -94,17 +97,31 @@ def enforce_coder_policy(
             violations.append(f"禁止远程 Git/网络传输命令：{_short(command)}")
         compile_matches = list(COMPILE_COMMAND.finditer(command))
         for match in compile_matches:
+            tool = match.group(1).lower()
             if not compile_allowed:
                 violations.append(f"本轮未授权编译：{_short(command)}")
                 break
-            if match.group(1).lower() != "wmake":
-                violations.append(f"授权后仍只允许本地 wmake：{_short(command)}")
-            elif not _is_local_wmake(command, solver_workspace, workspace):
+            if tool not in {"wmake", "wclean"}:
                 violations.append(
-                    f"wmake 必须在 {solver_workspace}/src/<solver> 中执行：{_short(command)}"
+                    f"授权后仍只允许本地 wmake/wclean：{_short(command)}"
                 )
+            elif not (
+                project := _local_wmake_project(
+                    command, solver_workspace, workspace, tool
+                )
+            ):
+                violations.append(
+                    f"{tool} 必须在 {solver_workspace}/src/<project> 中执行："
+                    f"{_short(command)}"
+                )
+            else:
+                active_projects.add(project)
+                if tool == "wmake":
+                    built_projects.add(project)
         if compile_matches and compile_allowed:
-            if re.search(r"\bsudo\b|FOAM_USER_APPBIN|WM_PROJECT", command):
+            if re.search(
+                r"\bsudo\b|FOAM_(?:USER_)?(?:APP|LIB)BIN|WM_PROJECT", command
+            ):
                 violations.append(f"编译命令包含禁止的外部/提权目标：{_short(command)}")
             if RELOCATION_COMMAND.search(command):
                 violations.append(
@@ -119,43 +136,124 @@ def enforce_coder_policy(
         path = (case_dir / relative).resolve()
         if _is_solver_source(path) and not _inside(path, workspace):
             violations.append(f"求解器源码位于本地工作区之外：{relative_text}")
+        elif project := _build_project_for_path(path, workspace):
+            active_projects.add(project)
 
-    for make_files in workspace.rglob("Make/files"):
-        violations.extend(_validate_make_files(make_files, solver_bin))
+    for project in sorted(active_projects, key=lambda item: item.as_posix()):
+        make_files = project / "Make" / "files"
+        if not make_files.is_file():
+            violations.append(f"本轮构建工程缺少 Make/files：{project}")
+            continue
+        target_violations = list(_validate_make_files(make_files, solver_bin))
+        violations.extend(target_violations)
+        if project in built_projects and not target_violations:
+            violations.extend(_validate_built_target(make_files))
 
     if violations:
         result["status"] = "blocked"
-        result["summary"] = "coder 求解器编译/上传策略审计未通过。"
+        result["summary"] = "coder 本地编译/上传策略审计未通过。"
         result["details"] = list(result.get("details") or []) + sorted(set(violations))
-        result["next_request"] = "修正本地编译目录或由人类重新明确授权后再提交。"
+        needs_authorization = any(
+            item.startswith("本轮未授权编译：") for item in violations
+        )
+        result["next_request"] = (
+            "人类需明确设置编译授权后重新提交。"
+            if needs_authorization
+            else "按详情修正本轮构建目标、目录或命令后重新提交；无需重复授权。"
+        )
     return result
 
 
 def _validate_make_files(make_files: Path, solver_bin: Path) -> Iterable[str]:
     violations: List[str] = []
     text = make_files.read_text(encoding="utf-8", errors="replace")
-    targets = re.findall(r"^\s*EXE\s*=\s*(\S+)", text, flags=re.MULTILINE)
+    targets = re.findall(
+        r"^\s*(EXE|LIB)\s*=\s*(\S+)", text, flags=re.MULTILINE
+    )
     if not targets:
-        return [f"{make_files} 缺少显式 EXE 目标。"]
-    for target in targets:
-        if "FOAM_USER_APPBIN" in target or "WM_PROJECT" in target:
-            violations.append(f"禁止的 OpenFOAM 外部 EXE 目标：{target}")
-            continue
+        return [f"{make_files} 缺少显式 EXE 或 LIB 目标。"]
+    if len(targets) != 1:
+        return [f"{make_files} 必须且只能声明一个 EXE 或 LIB 目标。"]
+    kind, target = targets[0]
+    if any(
+        marker in target
+        for marker in (
+            "FOAM_USER_APPBIN",
+            "FOAM_USER_LIBBIN",
+            "FOAM_APPBIN",
+            "FOAM_LIBBIN",
+            "WM_PROJECT",
+        )
+    ):
+        violations.append(f"禁止的 OpenFOAM 外部 {kind} 目标：{target}")
+    else:
         candidate = Path(target)
-        if not candidate.is_absolute() or not _inside(candidate.resolve(), solver_bin):
-            violations.append(f"EXE 必须是 {solver_bin}/ 下的绝对路径：{target}")
+        if not candidate.is_absolute() or not _inside(
+            candidate.resolve(), solver_bin
+        ):
+            violations.append(
+                f"{kind} 必须是 {solver_bin}/ 下的绝对路径：{target}"
+            )
     return violations
 
 
-def _is_local_wmake(command: str, relative: str, absolute: Path) -> bool:
-    normalized = command.replace("\\", "/")
-    roots = [re.escape(relative.rstrip("/") + "/src"), re.escape(str(absolute / "src"))]
-    pattern = (
-        r"\bcd\s+['\"]?(?:"
-        + "|".join(roots)
-        + r")(?:/[^\s;&|()'\"]+)+['\"]?\s*&&\s*wmake\b"
+def _validate_built_target(make_files: Path) -> Iterable[str]:
+    text = make_files.read_text(encoding="utf-8", errors="replace")
+    targets = re.findall(
+        r"^\s*(EXE|LIB)\s*=\s*(\S+)", text, flags=re.MULTILINE
     )
-    return re.search(pattern, normalized) is not None
+    if len(targets) != 1:
+        return []
+    kind, target = targets[0]
+    path = Path(target)
+    if kind == "EXE":
+        if not path.is_file() or not os.access(path, os.X_OK):
+            return [f"wmake 后未生成可执行 EXE 目标：{path}"]
+        return []
+    candidates = (
+        [path] if path.suffix == ".so" else [path, Path(str(path) + ".so")]
+    )
+    if not any(candidate.is_file() and _is_elf(candidate) for candidate in candidates):
+        return [f"wmake 后未生成 ELF 共享库 LIB 目标：{target}[.so]"]
+    return []
+
+
+def _local_wmake_project(
+    command: str, relative: str, absolute: Path, tool: str
+) -> Path | None:
+    normalized = command.replace("\\", "/")
+    roots = [
+        re.escape(relative.rstrip("/") + "/src"),
+        re.escape(str(absolute / "src")),
+    ]
+    pattern = (
+        r"\bcd\s+['\"]?(?P<project>(?:"
+        + "|".join(roots)
+        + r")(?:/[^\s;&|()'\"]+)+)['\"]?\s*&&\s*"
+        + re.escape(tool)
+        + r"\b"
+    )
+    match = re.search(pattern, normalized)
+    if not match:
+        return None
+    project = Path(match.group("project"))
+    if not project.is_absolute():
+        project = absolute.parent / project
+    project = project.resolve()
+    source_root = (absolute / "src").resolve()
+    return project if project != source_root and _inside(project, source_root) else None
+
+
+def _build_project_for_path(path: Path, workspace: Path) -> Path | None:
+    source_root = (workspace / "src").resolve()
+    if not _inside(path, source_root):
+        return None
+    current = path if path.is_dir() else path.parent
+    while current != source_root and _inside(current, source_root):
+        if (current / "Make" / "files").is_file():
+            return current
+        current = current.parent
+    return None
 
 
 def _is_solver_source(path: Path) -> bool:
@@ -167,6 +265,10 @@ def _is_solver_source(path: Path) -> bool:
 def _is_compiled_artifact(path: Path) -> bool:
     if path.suffix in BUILD_SUFFIXES or ".so." in path.name:
         return True
+    return _is_elf(path)
+
+
+def _is_elf(path: Path) -> bool:
     try:
         with path.open("rb") as stream:
             return stream.read(4) == b"\x7fELF"

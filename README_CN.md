@@ -184,7 +184,7 @@ TIMESTEP_APPLY=false
 ```text
 CASE/
 ├── log/                    # 运行、验证、编译和 submission 日志
-├── localSolver/            # 仅允许本地自定义求解器源码和二进制
+├── localSolver/            # 仅允许本地自定义求解器/运行时库源码和二进制
 └── task/
     ├── events.jsonl        # Agent 机器通信
     ├── evidence/           # reader 机器证据包
@@ -197,11 +197,12 @@ CASE/
 ```
 
 所有 Agent 禁止读取 `history.md` 和 `reader_report.md`。Agent 之间只使用 JSON/JSONL 通信。
-所有运行、分析、调试和自定义求解器内容必须留在算例目录内。
+所有运行、分析、调试和自定义求解器/运行时库内容必须留在算例目录内。
 
-自定义求解器默认禁止编译；授权后也只能由 coder 在 `CASE/<solver_workspace>/` 内使用受审计的
-`wmake`，不得写 OpenFOAM 安装树或通过 Git/网络上传。高成本完整计算、停止活动计算、编译和
-破坏性清理都需要人类明确授权。
+自定义求解器和运行时库默认禁止编译；授权后也只能由 coder 在
+`CASE/<solver_workspace>/src/<project>/` 内使用受审计的 `wmake/wclean`。`Make/files` 必须且
+只能声明一个指向 `<solver_workspace>/bin/` 的绝对 `EXE` 或 `LIB` 目标，不得写 OpenFOAM 安装树
+或通过 Git/网络上传。高成本完整计算、停止活动计算、编译和破坏性清理都需要人类明确授权。
 
 ## 更新与验证
 

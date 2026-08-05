@@ -49,6 +49,20 @@ READER_DIRECTORIES=("references/papers" "references/datasets")
 coder/analyzer 后续返回 `need_evidence` 时仍可唤醒 reader。内容指纹保存在
 `task/reader-materials.json`，每次 reader 实际调用都会刷新；检测过程本身不调用模型。
 
+## 本地编译授权
+
+自定义求解器或运行时库默认禁止编译。需要时在 `workflow.local.conf` 明确设置：
+
+```bash
+ALLOW_SOLVER_COMPILE=true
+```
+
+调整文本中的自然语言授权不会代替该机器开关。授权后只允许 coder 在
+`SOLVER_WORKSPACE/src/<project>/` 中执行受审计的 `wmake/wclean`。本轮涉及的 `Make/files`
+必须且只能声明一个指向 `SOLVER_WORKSPACE/bin/` 的绝对 `EXE` 或 `LIB` 目标；共享库应使用
+`LIB`，不得添加虚假 `EXE`。`EXE` 通过本地 `-help` 检查，`LIB` 通过宿主求解器 `-libs`
+加载检查，两者均只允许有界 smoke test。任务结束后建议将开关恢复为 `false`。
+
 然后在本目录执行对应脚本：
 
 | 操作 | 脚本 | 是否有外部副作用 |

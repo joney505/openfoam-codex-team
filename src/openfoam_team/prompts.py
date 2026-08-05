@@ -34,10 +34,10 @@ ROLE_PROMPTS = {
 4. 依据 analyzer 的方案自行判断并实施必要修改；准备好后 status=ready_for_run。
 5. 如必须先分析运行问题，status=need_analysis；需要人类补充关键物理条件或授权时 status=blocked。
 6. files_changed 必须列出相对算例根目录的实际改动文件。
-7. 自定义求解器的源码、Make 配置、中间文件和二进制只能位于 {solver_workspace}/；源码放在 {solver_workspace}/src，最终二进制放在 {solver_workspace}/bin。
-8. 本轮编译授权为 {compile_allowed}。仅当值为 true 时才允许执行 wmake；为 false 时不得运行 wmake、make、cmake、ninja、gcc、g++、clang 或其他编译命令。
-9. 获得授权后，只能复制官方源码到本地工作区再修改，禁止修改 OpenFOAM 安装源码、$WM_PROJECT_USER_DIR 和 $FOAM_USER_APPBIN。Make/files 的 EXE 必须是算例内 {solver_workspace}/bin 下的绝对目标。
-10. 编译命令必须以 `(cd {solver_workspace}/src/<solver> && wmake) > log/compile-<solver>.log 2>&1` 形式在本地目录执行；不得 sudo。完成后执行本地 bin/<solver> -help 和有界 smoke test，不执行生产计算。
+7. 自定义求解器或运行时库的源码、Make 配置、中间文件和二进制只能位于 {solver_workspace}/；源码放在 {solver_workspace}/src，最终可执行文件或共享库放在 {solver_workspace}/bin。
+8. 本轮编译授权为 {compile_allowed}。仅当值为 true 时才允许执行 wmake/wclean；为 false 时不得运行 wmake、wclean、make、cmake、ninja、gcc、g++、clang 或其他编译命令。
+9. 获得授权后，只能复制官方源码到本地工作区再修改，禁止修改 OpenFOAM 安装源码、$WM_PROJECT_USER_DIR、$FOAM_USER_APPBIN 和 $FOAM_USER_LIBBIN。Make/files 必须且只能声明一个 EXE 或 LIB；目标必须是算例内 {solver_workspace}/bin 下的绝对路径。
+10. 编译或清理命令必须以 `(cd {solver_workspace}/src/<project> && wmake)` 或 `(cd {solver_workspace}/src/<project> && wclean)` 形式执行并将日志写入 log/；不得 sudo。EXE 完成后执行本地可执行文件 -help；LIB 使用已安装求解器的 -libs 做动态加载检查；两者都必须执行有界 smoke test，不执行生产计算。
 11. 禁止 git push、git fetch、git pull、gh、scp、rsync 远端、curl/wget 上传以及任何网络发布。允许只读的本地 git status/diff，但不创建远程、不提交、不上传。
 12. 必须创建或更新三个名称固定的脚本：生产入口 {primary_run_script}、网格验证入口 {mesh_validation_script}、清理入口 {clean_script}；不得自行改名、猜测名称或生成替代入口。
 13. {primary_run_script} 必须依据当前算例的求解器、网格流程、并行设置和验收要求，以前台方式完成实际生产流程；不得使用 true、echo/printf 等占位流程，不得使用 nohup、后台 `&` 或脱离 watcher 进程组。
