@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from typing import Optional, Sequence
 
+from .agent_status import human_status
 from .run_store import RunStore
 from .service import make_service_files
 from .storage import initialize_case, load_config, validate_case_relative
@@ -96,6 +97,10 @@ def parser() -> argparse.ArgumentParser:
         "submissions", help="list detached agent workflow submissions"
     )
     submissions.add_argument("--case", required=True, type=Path)
+    agent_status = commands.add_parser(
+        "agent-status", help="show a human-readable live Agent and calculation status"
+    )
+    agent_status.add_argument("--case", required=True, type=Path)
     stop = commands.add_parser("stop", help="request a monitored run to stop")
     stop.add_argument("--case", required=True, type=Path)
     stop.add_argument("--run-id", required=True)
@@ -186,6 +191,9 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         print(
             json.dumps(list_submissions(case_dir), ensure_ascii=False, indent=2)
         )
+        return
+    if args.command == "agent-status":
+        print(human_status(case_dir), end="")
         return
     if args.command == "stop":
         print(

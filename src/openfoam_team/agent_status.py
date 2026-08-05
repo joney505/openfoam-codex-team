@@ -1,0 +1,258 @@
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Optional
+
+from .run_store import RunStore
+from .storage import TZ, case_paths, now_iso
+
+
+PHASE_LABELS = {
+    "idle": "空闲",
+    "queued": "任务已排队",
+    "routing": "正在路由下一 Agent",
+    "waking": "正在唤醒 Agent",
+    "waiting_for_agent": "Agent 正在执行",
+    "processing_result": "正在处理 Agent 返回结果",
+    "waiting_for_run": "正在等待 OpenFOAM 计算",
+    "waiting_for_human": "正在等待人类处理",
+    "completed": "本轮工作流已完成",
+    "failed": "工作流异常",
+}
+
+
+def write_agent_status(
+    case_dir: Path,
+    *,
+    task_id: str,
+    phase: str,
+    current_agent: str = "",
+    previous_agent: str = "",
+    next_agent: str = "",
+    waiting_for: str = "",
+    summary: str = "",
+    run_id: str = "",
+    worker_pid: Optional[int] = None,
+) -> dict[str, Any]:
+    """Atomically publish orchestrator state without adding it to Agent context."""
+    path = case_paths(case_dir)["runtime"] / "agent-status.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    previous = read_agent_status(case_dir)
+    timestamp = now_iso()
+    same_agent = (
+        previous.get("task_id") == task_id
+        and previous.get("current_agent") == current_agent
+        and bool(current_agent)
+    )
+    value: dict[str, Any] = {
+        "schema": "openfoam-team-agent-status/v1",
+        "task_id": task_id,
+        "run_id": run_id,
+        "phase": phase,
+        "current_agent": current_agent,
+        "previous_agent": previous_agent,
+        "next_agent": next_agent,
+        "waiting_for": waiting_for,
+        "summary": " ".join(summary.splitlines()).strip(),
+        "worker_pid": worker_pid,
+        "phase_started_at": timestamp,
+        "agent_started_at": (
+            previous.get("agent_started_at", timestamp) if same_agent else timestamp
+        ),
+        "updated_at": timestamp,
+    }
+    temporary = path.with_suffix(".json.tmp")
+    temporary.write_text(
+        json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    temporary.replace(path)
+    return value
+
+
+def read_agent_status(case_dir: Path) -> dict[str, Any]:
+    path = case_paths(case_dir)["runtime"] / "agent-status.json"
+    if not path.is_file():
+        return {}
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if value.get("schema") != "openfoam-team-agent-status/v1":
+        return {}
+    return value
+
+
+def human_status(case_dir: Path) -> str:
+    status = read_agent_status(case_dir)
+    submissions = _submission_records(case_dir)
+    run_error = ""
+    try:
+        runs = RunStore(case_dir).list()
+    except (OSError, sqlite3.Error) as exc:
+        runs = []
+        run_error = str(exc)
+    if not status:
+        status = _fallback_status(submissions, runs)
+
+    phase = status.get("phase", "idle")
+    worker_pid = status.get("worker_pid")
+    worker_alive = _process_exists(worker_pid) if worker_pid else None
+    live_worker_phase = phase in {
+        "queued",
+        "routing",
+        "waking",
+        "waiting_for_agent",
+        "processing_result",
+    }
+    phase_label = PHASE_LABELS.get(phase, phase)
+    if live_worker_phase and worker_pid and not worker_alive:
+        phase_label += "（状态可能已过期）"
+    lines = [
+        "=== OpenFOAM Agent 工作流状态 ===",
+        f"算例：{case_dir.resolve()}",
+        f"工作流：{phase_label}",
+    ]
+    task_id = status.get("task_id", "")
+    if task_id:
+        lines.append(f"任务 ID：{task_id}")
+    current_agent = status.get("current_agent", "")
+    lines.append(f"当前 Agent：{current_agent or '无'}")
+    if status.get("previous_agent"):
+        lines.append(f"上一 Agent：{status['previous_agent']}")
+    if status.get("waiting_for"):
+        lines.append(f"当前等待：{status['waiting_for']}")
+    if status.get("next_agent"):
+        lines.append(f"下一目标：{status['next_agent']}")
+    if current_agent and status.get("agent_started_at"):
+        lines.append(
+            "Agent 已运行："
+            + _elapsed_text(status["agent_started_at"])
+            + f"（自 {status['agent_started_at']}）"
+        )
+    if status.get("summary"):
+        lines.append(f"说明：{status['summary']}")
+    if status.get("updated_at"):
+        lines.append(f"状态更新：{status['updated_at']}")
+    if worker_pid:
+        lines.append(
+            f"后台 worker：PID {worker_pid}（"
+            f"{'运行中' if worker_alive else '已退出'}）"
+        )
+        if live_worker_phase and not worker_alive:
+            lines.append("警告：worker 已退出但状态未进入终态，请检查提交日志并执行 recover.sh。")
+
+    active_runs = [
+        run for run in runs if run.get("status") in {"queued", "running", "stop_requested"}
+    ]
+    lines.extend(["", "=== OpenFOAM 计算 ==="])
+    if run_error:
+        lines.append(f"无法读取计算状态数据库：{run_error}")
+        lines.append("请检查 task/runs.sqlite3 所在文件系统和写入权限。")
+    elif active_runs:
+        for run in active_runs:
+            lines.extend(
+                [
+                    f"状态：{run.get('status', 'unknown')}",
+                    f"Run ID：{run.get('run_id', '')}",
+                    f"命令：{run.get('command', '')}",
+                    f"日志：{run.get('log_path', '')}",
+                    f"最近心跳：{run.get('heartbeat_at') or '尚无'}",
+                ]
+            )
+    elif runs:
+        latest = runs[0]
+        lines.extend(
+            [
+                "当前无活动计算。",
+                f"最近 Run：{latest.get('run_id', '')}",
+                f"最近结果：{latest.get('status', 'unknown')}",
+                f"结束原因：{latest.get('termination_reason') or '无'}",
+            ]
+        )
+    else:
+        lines.append("尚未登记计算。")
+
+    lines.extend(["", "=== 最近 Agent 提交 ==="])
+    if submissions:
+        latest = submissions[0]
+        lines.extend(
+            [
+                f"提交状态：{latest.get('status', 'unknown')}",
+                f"任务 ID：{latest.get('task_id', '')}",
+                f"提交时间：{latest.get('created_at') or '未知'}",
+                f"提交日志：{latest.get('log_path') or '无'}",
+            ]
+        )
+        if latest.get("error"):
+            lines.append(f"错误：{latest['error']}")
+    else:
+        lines.append("尚无 Agent 提交记录。")
+    return "\n".join(lines) + "\n"
+
+
+def _submission_records(case_dir: Path) -> list[dict[str, Any]]:
+    runtime = case_paths(case_dir)["runtime"]
+    values: list[dict[str, Any]] = []
+    for path in runtime.glob("submission-*.json") if runtime.is_dir() else []:
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        values.append(value)
+    return sorted(values, key=lambda item: item.get("created_at", ""), reverse=True)
+
+
+def _fallback_status(
+    submissions: list[dict[str, Any]], runs: list[dict[str, Any]]
+) -> dict[str, Any]:
+    active_runs = [
+        run for run in runs if run.get("status") in {"queued", "running", "stop_requested"}
+    ]
+    if active_runs:
+        run = active_runs[0]
+        return {
+            "phase": "waiting_for_run",
+            "task_id": run.get("task_id", ""),
+            "run_id": run.get("run_id", ""),
+            "next_agent": "analyzer",
+            "waiting_for": "OpenFOAM 计算结束或中断",
+            "summary": "旧算例尚无实时 Agent 状态文件，已根据活动 run 推断。",
+        }
+    if submissions:
+        item = submissions[0]
+        if item.get("status") in {"queued", "running"}:
+            return {
+                "phase": item["status"],
+                "task_id": item.get("task_id", ""),
+                "worker_pid": item.get("worker_pid"),
+                "waiting_for": "后台 Agent worker",
+                "summary": "旧提交缺少节点级状态，只能确认 worker 生命周期。",
+            }
+    return {"phase": "idle", "summary": "当前没有活动的 Agent 工作流或计算。"}
+
+
+def _elapsed_text(timestamp: str) -> str:
+    try:
+        started = datetime.fromisoformat(timestamp)
+        seconds = max(0, int((datetime.now(TZ) - started).total_seconds()))
+    except (TypeError, ValueError):
+        return "未知"
+    hours, remainder = divmod(seconds, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    if hours:
+        return f"{hours}小时{minutes}分{seconds}秒"
+    if minutes:
+        return f"{minutes}分{seconds}秒"
+    return f"{seconds}秒"
+
+
+def _process_exists(pid: Any) -> bool:
+    try:
+        os.kill(int(pid), 0)
+    except (OSError, TypeError, ValueError):
+        return False
+    return True

@@ -72,9 +72,10 @@ ALLOW_SOLVER_COMPILE=true
 | 提交首次任务 | `./submit_task.sh` | 持久化请求并启动后台 Agent worker，随后返回 |
 | 提交调整任务 | `./submit_adjustment.sh` | 持久化调整并启动后台 Agent worker，随后返回 |
 | 评估或应用运行中时间步设置 | `./review_timestep.sh` | 默认只建议；启用应用后修改 controlDict |
-| 查看配置、runs、历史和 reader 报告 | `./show_status.sh` | 否 |
+| 查看当前 Agent、等待对象、下一目标和计算摘要 | `./agent_status.sh` | 否 |
+| 兼容的状态摘要入口 | `./show_status.sh` | 否；输出同 `agent_status.sh` |
 | 查看全部或指定 run | `./list_runs.sh` | 否 |
-| 持续显示历史、事件和最新日志 | `./monitor.sh` | 否；`Ctrl-C` 只退出显示 |
+| 每 2 秒持续刷新高可读状态 | `./monitor.sh` | 否；`Ctrl-C` 只退出显示 |
 | 停止指定或最新活动计算 | `./stop_run.sh` | 向计算进程组发停止请求 |
 | 恢复 watcher/终态处理器 | `./recover.sh` | 可能唤醒 analyzer |
 | 生成并安装用户恢复 timer | `./install_recovery_service.sh` | 修改 systemd user 状态 |
@@ -84,9 +85,11 @@ ALLOW_SOLVER_COMPILE=true
 `stop_run.sh` 默认自动选择最新的 `queued/running/stop_requested` run。需要操作指定 run
 时，在 `workflow.local.conf` 设置 `TARGET_RUN_ID`，完成后再清空。
 
-提交脚本返回的 `task_id` 可在 `./show_status.sh` 的 Agent 提交任务区查看。worker 输出位于
-`log/submission-<task_id>.log`，`monitor.sh` 会跟踪最新一份提交日志；按 `Ctrl-C` 只退出
-显示，不会停止 submission worker 或计算。`stop_run.sh` 只负责已经登记的 OpenFOAM run，
+提交脚本返回的 `task_id` 可在 `./agent_status.sh` 查看。实时节点状态保存在
+`task/.runtime/agent-status.json`，由编排器原子更新，不写入 Agent 通信上下文，因此不会增加
+模型调用或输入 token。worker 的详细输出仍位于 `log/submission-<task_id>.log`；
+`monitor.sh` 只持续刷新状态摘要，按 `Ctrl-C` 不会停止 submission worker 或计算。
+`stop_run.sh` 只负责已经登记的 OpenFOAM run，
 不会终止正在准备算例的 agent worker。同一算例已有 submission worker 时，新提交会被拒绝。
 
 ## 运行中时间步调优

@@ -114,12 +114,15 @@ Agent 准备和后续计算不会持续占用当前终端。
 ### 5. 查看进度
 
 ```bash
+./agent_status.sh
 ./show_status.sh
 ./list_runs.sh
 ./monitor.sh
 ```
 
-`monitor.sh` 中按 `Ctrl-C` 只退出显示，不停止 worker 或计算。停止已登记的计算使用：
+`agent_status.sh` 用中文摘要显示当前 Agent、正在等待的对象、下一目标、后台 worker 和
+OpenFOAM run。`show_status.sh` 是兼容入口，输出与它相同；`monitor.sh` 每 2 秒刷新该摘要。
+其中按 `Ctrl-C` 只退出显示，不停止 worker 或计算。停止已登记的计算使用：
 
 ```bash
 ./stop_run.sh
@@ -132,7 +135,7 @@ Agent 准备和后续计算不会持续占用当前终端。
 | 首次任务 | 编辑 `request.md`，执行 `./submit_task.sh` |
 | 后续调整 | 编辑 `adjustment.md`，执行 `./submit_adjustment.sh` |
 | 运行中时间步审查 | `./review_timestep.sh` |
-| 状态摘要 | `./show_status.sh` |
+| 状态摘要 | `./agent_status.sh`（`show_status.sh` 为兼容别名） |
 | run 列表 | `./list_runs.sh` |
 | 持续监控 | `./monitor.sh` |
 | 停止计算 | `./stop_run.sh` |
@@ -191,6 +194,7 @@ CASE/
     ├── history.md          # 仅供人类阅读
     ├── reader_report.md    # 仅供人类阅读
     ├── reader-materials.json # reader 资料目录内容指纹
+    ├── .runtime/agent-status.json # 编排器实时状态，不进入 Agent 上下文
     ├── runs.jsonl          # watcher 生命周期事件
     ├── workflow.json       # 算例工作流配置
     └── *.sqlite3           # checkpoint 和 run 状态

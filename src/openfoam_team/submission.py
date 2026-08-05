@@ -11,6 +11,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence
 
+from .agent_status import write_agent_status
 from .storage import (
     append_event,
     append_history,
@@ -95,6 +96,15 @@ def queue_submission(
             reader_initial_call,
             reader_trigger,
         )
+        write_agent_status(
+            case_dir,
+            task_id=task_id,
+            phase="queued",
+            previous_agent="human",
+            next_agent="reader" if reader_initial_call else "coder",
+            waiting_for="后台 submission worker 启动",
+            summary="任务已持久化，当前终端可以继续使用。",
+        )
         try:
             with log_path.open("a", encoding="utf-8") as stream:
                 process = subprocess.Popen(
@@ -149,6 +159,16 @@ def run_job(job_path: Path, lock_fd: int) -> int:
     case_dir = Path(job["case_dir"]).resolve()
     job.update(status="running", worker_pid=os.getpid(), started_at=now_iso())
     _write_job(job_path, job)
+    write_agent_status(
+        case_dir,
+        task_id=job["task_id"],
+        phase="routing",
+        previous_agent="human",
+        next_agent="reader" if job.get("reader_initial_call") else "coder",
+        waiting_for="进入首个 Agent 节点",
+        summary="后台 submission worker 已启动。",
+        worker_pid=os.getpid(),
+    )
     try:
         result = submit(
             case_dir,
@@ -185,6 +205,15 @@ def _record_failure(
 ) -> None:
     job.update(status="failed", ended_at=now_iso(), error=error)
     _write_job(job_path, job)
+    write_agent_status(
+        case_dir,
+        task_id=job["task_id"],
+        phase="failed",
+        previous_agent="orchestrator",
+        next_agent="human",
+        waiting_for="人类检查提交日志",
+        summary=f"后台 submission worker 失败：{error}",
+    )
     result = empty_result("blocked", f"后台提交 worker 失败：{error}")
     result["log_files"] = [job["log_path"]]
     result["next_request"] = "检查提交日志、Codex CLI 认证和本机环境后重新提交。"

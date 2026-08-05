@@ -12,6 +12,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 from typing_extensions import TypedDict
 
+from .agent_status import write_agent_status
 from .codex_backend import CodexCliBackend, CodexInvocationError
 from .compile_policy import SolverSourceGuard, enforce_coder_policy
 from .guard import RunnerGuard
@@ -324,6 +325,17 @@ def build_workflow(
 ):
     def run_role(state: WorkflowState, role: str) -> Dict[str, Any]:
         case_dir = Path(state["case_dir"])
+        write_agent_status(
+            case_dir,
+            task_id=state["task_id"],
+            run_id=state.get("run_id", ""),
+            phase="waking",
+            current_agent=role,
+            previous_agent=state.get("last_agent", ""),
+            waiting_for=f"{role} 启动",
+            summary=f"编排器正在准备 {role} 的调用上下文。",
+            worker_pid=os.getpid(),
+        )
         config = load_config(case_dir)
         events = read_events(case_dir, state["task_id"])
         prompt = build_prompt(
@@ -378,10 +390,32 @@ def build_workflow(
                     )
             try:
                 if result is None:
+                    write_agent_status(
+                        case_dir,
+                        task_id=state["task_id"],
+                        run_id=state.get("run_id", ""),
+                        phase="waiting_for_agent",
+                        current_agent=role,
+                        previous_agent=state.get("last_agent", ""),
+                        waiting_for=f"{role} 返回结构化结果",
+                        summary=f"{role} 已启动，编排器正在等待 Codex CLI 返回。",
+                        worker_pid=os.getpid(),
+                    )
                     result = backend.invoke(role, case_dir, prompt)
             except (CodexInvocationError, OSError) as exc:
                 result = empty_result("blocked", str(exc))
                 result["next_request"] = "检查 Codex CLI 认证、权限和 trace 文件后重试。"
+        write_agent_status(
+            case_dir,
+            task_id=state["task_id"],
+            run_id=state.get("run_id", ""),
+            phase="processing_result",
+            current_agent=role,
+            previous_agent=state.get("last_agent", ""),
+            waiting_for="编排器完成权限审计和路由",
+            summary=f"已收到 {role} 返回结果，正在进行本地审计。",
+            worker_pid=os.getpid(),
+        )
         for key in ("request_or_discovery", "data_or_evidence", "source_analysis"):
             result.setdefault(key, [])
         if role == "coder":
@@ -514,6 +548,41 @@ def build_workflow(
         )
         append_history(case_dir, role, result)
         finished = destination in {"human", "watcher"} or cycle >= state["max_cycles"]
+        if destination == "watcher":
+            write_agent_status(
+                case_dir,
+                task_id=state["task_id"],
+                run_id=run_id,
+                phase="waiting_for_run",
+                previous_agent=role,
+                next_agent="analyzer",
+                waiting_for="OpenFOAM 计算结束、中断或超时",
+                summary=result["summary"],
+            )
+        elif destination == "human":
+            needs_human = result["status"] in {"blocked", "issue"}
+            write_agent_status(
+                case_dir,
+                task_id=state["task_id"],
+                run_id=run_id,
+                phase="waiting_for_human" if needs_human else "completed",
+                previous_agent=role,
+                next_agent="human" if needs_human else "",
+                waiting_for="人类检查并提交调整" if needs_human else "",
+                summary=result["summary"],
+            )
+        else:
+            write_agent_status(
+                case_dir,
+                task_id=state["task_id"],
+                run_id=run_id,
+                phase="routing",
+                previous_agent=role,
+                next_agent=destination,
+                waiting_for=f"唤醒 {destination}",
+                summary=result["summary"],
+                worker_pid=os.getpid(),
+            )
         return {
             "cycle": cycle,
             "last_agent": role,
@@ -663,6 +732,16 @@ def submit(
     solver_workspace = config["solver_workspace"]
     initial["compile_allowed"] = compile_allowed
     initial["solver_workspace"] = solver_workspace
+    write_agent_status(
+        case_dir,
+        task_id=task_id,
+        phase="routing",
+        previous_agent="human",
+        next_agent="reader" if reader_initial_call else "coder",
+        waiting_for="工作流进入首个 Agent 节点",
+        summary="请求已持久化，正在启动 Agent 工作流。",
+        worker_pid=os.getpid(),
+    )
     return _invoke_persistent(
         case_dir,
         task_id,
@@ -714,6 +793,17 @@ def continue_after_run(
         return None
     run = store.get(run_id)
     try:
+        write_agent_status(
+            case_dir,
+            task_id=run["task_id"],
+            run_id=run_id,
+            phase="routing",
+            previous_agent="watcher",
+            next_agent="analyzer",
+            waiting_for="唤醒 analyzer",
+            summary=run["termination_reason"] or f"计算状态：{run['status']}",
+            worker_pid=os.getpid(),
+        )
         append_event(
             case_dir,
             {

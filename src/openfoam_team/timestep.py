@@ -15,6 +15,7 @@ from pathlib import Path
 from statistics import median
 from typing import Any, Dict, Iterable, List, Optional
 
+from .agent_status import write_agent_status
 from .codex_backend import CodexCliBackend, CodexInvocationError
 from .force_coeffs import (
     collect_force_coeff_metrics,
@@ -131,7 +132,28 @@ def _review_timestep(
             "summary": json.dumps(request, ensure_ascii=False, separators=(",", ":")),
         },
     )
+    write_agent_status(
+        case_dir,
+        task_id=review_id,
+        run_id=run["run_id"],
+        phase="waiting_for_agent",
+        current_agent="analyzer",
+        previous_agent="human" if human else "orchestrator",
+        waiting_for="analyzer 返回时间步审查意见",
+        summary=f"正在审查运行中算例的时间步设置（{mode}）。",
+        worker_pid=os.getpid(),
+    )
     analyzer = _invoke_analyzer(backend, case_dir, request)
+    write_agent_status(
+        case_dir,
+        task_id=review_id,
+        run_id=run["run_id"],
+        phase="processing_result",
+        current_agent="analyzer",
+        waiting_for="编排器校验时间步建议",
+        summary="已收到 analyzer 的时间步审查结果。",
+        worker_pid=os.getpid(),
+    )
     analyzer.pop("_trace_commands", None)
     analyzer = validate_recommendation(
         analyzer,
@@ -163,15 +185,39 @@ def _review_timestep(
         result["previous_verification"] = "superseded"
     if not apply or analyzer["action"] == "keep" or analyzer["status"] == "blocked":
         append_timestep_record(case_dir, {**result, "timestamp": now_iso()})
+        _publish_timestep_wait(case_dir, review_id, run["run_id"], "analyzer", analyzer)
         return result
 
+    write_agent_status(
+        case_dir,
+        task_id=review_id,
+        run_id=run["run_id"],
+        phase="waiting_for_agent",
+        current_agent="coder",
+        previous_agent="analyzer",
+        waiting_for="coder 审核时间步修改建议",
+        summary=analyzer["summary"],
+        worker_pid=os.getpid(),
+    )
     coder = _invoke_coder_approval(backend, case_dir, request, analyzer)
+    write_agent_status(
+        case_dir,
+        task_id=review_id,
+        run_id=run["run_id"],
+        phase="processing_result",
+        current_agent="coder",
+        previous_agent="analyzer",
+        waiting_for="编排器校验 coder 审核结果",
+        summary="已收到 coder 的时间步修改审核结果。",
+        worker_pid=os.getpid(),
+    )
     coder.pop("_trace_commands", None)
     coder = validate_coder_approval(coder, analyzer)
     _record_agent_result(case_dir, review_id, run["run_id"], "coder", coder)
     if coder["status"] not in {"apply_approved", "rollback_approved"}:
         result["coder"] = coder
         append_timestep_record(case_dir, {**result, "timestamp": now_iso()})
+        _publish_timestep_wait(case_dir, review_id, run["run_id"], "coder", coder)
         return result
 
     snapshot = apply_recommendation(case_dir, review_id, analyzer, pending)
@@ -209,7 +255,32 @@ def _review_timestep(
             force_coeffs_options,
         )
         append_timestep_record(case_dir, {**result, "timestamp": now_iso()})
+    _publish_timestep_wait(case_dir, review_id, run["run_id"], "coder", coder)
     return result
+
+
+def _publish_timestep_wait(
+    case_dir: Path,
+    review_id: str,
+    run_id: str,
+    previous_agent: str,
+    result: Dict[str, Any],
+) -> None:
+    needs_human = result.get("status") == "blocked"
+    write_agent_status(
+        case_dir,
+        task_id=review_id,
+        run_id=run_id,
+        phase="waiting_for_human" if needs_human else "waiting_for_run",
+        previous_agent=previous_agent,
+        next_agent="human" if needs_human else "analyzer",
+        waiting_for=(
+            "人类检查时间步审查错误；OpenFOAM 计算仍可能继续"
+            if needs_human
+            else "OpenFOAM 继续计算或产生时间步验证窗口"
+        ),
+        summary=result.get("summary", "时间步审查已结束，计算继续运行。"),
+    )
 
 
 def verify_timestep(

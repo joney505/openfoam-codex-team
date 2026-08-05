@@ -42,6 +42,7 @@ def case_paths(case_dir: Path) -> Dict[str, Path]:
         "database": task_dir / "workflow.sqlite3",
         "runs_database": task_dir / "runs.sqlite3",
         "runtime": task_dir / ".runtime",
+        "agent_status": task_dir / ".runtime" / "agent-status.json",
         "config": task_dir / "workflow.json",
         "submit_script": task_dir / "submit_task.sh",
     }

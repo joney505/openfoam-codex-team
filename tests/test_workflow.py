@@ -9,6 +9,11 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from openfoam_team.codex_backend import _read_trace_commands
+from openfoam_team.agent_status import (
+    human_status,
+    read_agent_status,
+    write_agent_status,
+)
 from openfoam_team.compile_policy import SolverSourceGuard, enforce_coder_policy
 from openfoam_team.force_coeffs import (
     detect_force_coeffs_capability,
@@ -237,6 +242,7 @@ class WorkflowTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         scripts = root / "workflow_scripts"
         expected = {
+            "agent_status.sh",
             "check_environment.sh",
             "initialize.sh",
             "install_recovery_service.sh",
@@ -609,6 +615,9 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(event["reader_directories"], ["references"])
             self.assertTrue(popen.call_args.kwargs["start_new_session"])
             self.assertEqual(popen.call_args.kwargs["stdin"], subprocess.DEVNULL)
+            live = read_agent_status(case)
+            self.assertEqual(live["phase"], "queued")
+            self.assertEqual(live["next_agent"], "reader")
 
             save_reader_materials_manifest(
                 case, reader_materials_manifest(case, ["references"])
@@ -714,9 +723,36 @@ class WorkflowTests(unittest.TestCase):
             final = build_workflow(FakeBackend()).invoke(state)
             self.assertEqual(final["last_agent"], "runnner")
             self.assertEqual(final["last_status"], "completed")
+            live = read_agent_status(case)
+            self.assertEqual(live["phase"], "completed")
+            self.assertEqual(live["previous_agent"], "runnner")
+            display = human_status(case)
+            self.assertIn("当前 Agent：无", display)
+            self.assertIn("本轮工作流已完成", display)
             history = (case / "task" / "history.md").read_text()
             self.assertRegex(history, r"## .* coder\n### case ready")
             self.assertRegex(history, r"## .* runnner\n### run complete")
+
+    def test_human_status_names_running_agent_and_wait_target(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            write_agent_status(
+                case,
+                task_id="live-task",
+                phase="waiting_for_agent",
+                current_agent="coder",
+                previous_agent="human",
+                waiting_for="coder 返回结构化结果",
+                summary="coder is preparing the case",
+                worker_pid=os.getpid(),
+            )
+            display = human_status(case)
+            self.assertIn("工作流：Agent 正在执行", display)
+            self.assertIn("当前 Agent：coder", display)
+            self.assertIn("当前等待：coder 返回结构化结果", display)
+            self.assertIn("后台 worker：PID", display)
+            self.assertIn("（运行中）", display)
 
     def test_primary_run_script_contract_and_legacy_config(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -1086,6 +1122,10 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(applied["verifier_pid"], 99)
             self.assertEqual(read_timestep_controls(control)["maxCo"], 0.6)
             self.assertIsNotNone(latest_pending_adjustment(case, run["run_id"]))
+            live = read_agent_status(case)
+            self.assertEqual(live["phase"], "waiting_for_run")
+            self.assertEqual(live["previous_agent"], "coder")
+            self.assertEqual(live["next_agent"], "analyzer")
 
             with solver_log.open("a") as stream:
                 stream.write("\nFOAM FATAL ERROR\n")
