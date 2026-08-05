@@ -92,6 +92,18 @@ ALLOW_SOLVER_COMPILE=true
 `stop_run.sh` 只负责已经登记的 OpenFOAM run，
 不会终止正在准备算例的 agent worker。同一算例已有 submission worker 时，新提交会被拒绝。
 
+`submit_adjustment.sh` 的首个 Agent 由 `workflow.local.conf` 控制：
+
+```bash
+# 全部可选值：auto、coder、analyzer、reader
+ADJUSTMENT_TARGET_AGENT="auto"
+```
+
+`auto` 保持原有 reader 指纹/显式请求检测，再进入 coder。显式 `coder` 或 `analyzer` 跳过入口
+reader 检查；后续仍可通过 `need_evidence` 唤醒已授权 reader。显式 `reader` 要求
+`READER_ENABLED=true` 且资料目录非空。`runnner`、`runner`、`watcher` 均为非法值并在模型
+调用前被拒绝；该配置只决定首个 Agent，不能绕过 coder 直接启动计算。提交后建议恢复 `auto`。
+
 ## 运行中时间步调优
 
 `review_timestep.sh` 只针对已有的单个 `running` run；也可在 `TARGET_RUN_ID` 指定该 run。

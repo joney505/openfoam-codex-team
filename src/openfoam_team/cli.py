@@ -78,6 +78,15 @@ def parser() -> argparse.ArgumentParser:
         ),
     )
     run.add_argument(
+        "--entry-agent",
+        choices=("auto", "coder", "analyzer", "reader"),
+        default="auto",
+        help=(
+            "first Agent for an adjustment; auto preserves reader change detection "
+            "and the existing route"
+        ),
+    )
+    run.add_argument(
         "--allow-solver-compile",
         action="store_true",
         help="explicitly authorize coder to compile only inside solver_workspace",
@@ -281,6 +290,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         "compile_allowed": args.allow_solver_compile,
         "reader_directories": args.reader_dir,
         "is_adjustment": args.adjustment,
+        "entry_agent": args.entry_agent,
     }
     try:
         result = (

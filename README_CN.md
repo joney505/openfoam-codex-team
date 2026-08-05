@@ -145,6 +145,19 @@ OpenFOAM run。`show_status.sh` 是兼容入口，输出与它相同；`monitor.
 
 所有入口脚本都应直接执行，不使用 `. script.sh` 或 `source script.sh`。
 
+调整任务默认保持原有自动入口。在 `workflow.local.conf` 中可为下一次 adjustment 显式指定
+首个 Agent：
+
+```bash
+# 可选：auto、coder、analyzer、reader
+ADJUSTMENT_TARGET_AGENT="auto"
+```
+
+`auto` 根据 reader 材料变化和 `READER_REQUEST` 决定先进入 reader 还是直接进入 coder；
+`coder`、`analyzer`、`reader` 只改变首个节点。显式 `reader` 还要求启用并配置
+`READER_DIRECTORIES`。`runnner`、`runner` 和 `watcher` 均会在调用模型前被拒绝，生产运行仍
+必须经过 coder 审计。提交后建议恢复 `auto`。
+
 ## 按需启用 Reader
 
 只有任务确实需要论文、数据集或辅助材料时，才在 `workflow.local.conf` 中设置：

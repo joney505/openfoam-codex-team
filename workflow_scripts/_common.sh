@@ -30,6 +30,7 @@ fi
 : "${MESH_SCRIPT:=validate_mesh.sh}"
 : "${CLEAN_SCRIPT:=clean_case.sh}"
 : "${READER_ENABLED:=false}"
+: "${ADJUSTMENT_TARGET_AGENT:=auto}"
 : "${TIMESTEP_APPLY:=false}"
 : "${TIMESTEP_FIXED_MAX_CO:=}"
 : "${TIMESTEP_FIXED_DELTA_T:=}"
@@ -98,6 +99,14 @@ validate_config() {
     validate_boolean TIMESTEP_AUTO_ROLLBACK "$TIMESTEP_AUTO_ROLLBACK"
     validate_boolean FORCE_COEFFS_REVIEW "$FORCE_COEFFS_REVIEW"
     validate_boolean FORCE_COEFFS_CONFIGURE "$FORCE_COEFFS_CONFIGURE"
+    case "$ADJUSTMENT_TARGET_AGENT" in
+        auto|coder|analyzer|reader) ;;
+        *) die "ADJUSTMENT_TARGET_AGENT 只能是 auto、coder、analyzer 或 reader；禁止直接指定 runnner。" ;;
+    esac
+    if [[ "$ADJUSTMENT_TARGET_AGENT" == "reader" ]]; then
+        [[ "$READER_ENABLED" == "true" ]] || \
+            die "ADJUSTMENT_TARGET_AGENT=reader 时必须设置 READER_ENABLED=true。"
+    fi
     [[ "$TIMESTEP_WINDOW_STEPS" =~ ^[1-9][0-9]*$ ]] || \
         die "TIMESTEP_WINDOW_STEPS 必须是正整数。"
     [[ "$TIMESTEP_VERIFY_STEPS" =~ ^[1-9][0-9]*$ ]] || \
@@ -266,7 +275,7 @@ submit_request_file() {
         --detach
     )
     if [[ "$submission_kind" == "adjustment" ]]; then
-        submit_args+=(--adjustment)
+        submit_args+=(--adjustment --entry-agent "$ADJUSTMENT_TARGET_AGENT")
     elif [[ "$submission_kind" != "initial" ]]; then
         die "未知提交类型: $submission_kind"
     fi

@@ -20,7 +20,7 @@ from .storage import (
     now_iso,
     validate_reader_directories,
 )
-from .workflow import append_request_event, empty_result, plan_reader_entry, submit
+from .workflow import append_request_event, empty_result, resolve_entry_agent, submit
 
 
 def queue_submission(
@@ -33,6 +33,7 @@ def queue_submission(
     compile_allowed: bool,
     reader_directories: Optional[list[str]] = None,
     is_adjustment: bool = False,
+    entry_agent: str = "auto",
 ) -> Dict[str, Any]:
     case_dir = case_dir.resolve()
     if not case_dir.is_dir():
@@ -45,8 +46,13 @@ def queue_submission(
     reader_directories = validate_reader_directories(
         case_dir, reader_directories or [], config["solver_workspace"]
     )
-    reader_initial_call, reader_trigger = plan_reader_entry(
-        case_dir, request, reader_directories, is_adjustment
+    requested_entry_agent = entry_agent
+    entry_agent, reader_initial_call, reader_trigger = resolve_entry_agent(
+        case_dir,
+        request,
+        reader_directories,
+        is_adjustment,
+        requested_entry_agent,
     )
     paths = case_paths(case_dir)
     paths["runtime"].mkdir(parents=True, exist_ok=True)
@@ -79,6 +85,8 @@ def queue_submission(
             "is_adjustment": is_adjustment,
             "reader_initial_call": reader_initial_call,
             "reader_trigger": reader_trigger,
+            "requested_entry_agent": requested_entry_agent,
+            "entry_agent": entry_agent,
             "status": "queued",
             "worker_pid": None,
             "created_at": now_iso(),
@@ -95,13 +103,14 @@ def queue_submission(
             reader_directories,
             reader_initial_call,
             reader_trigger,
+            entry_agent,
         )
         write_agent_status(
             case_dir,
             task_id=task_id,
             phase="queued",
             previous_agent="human",
-            next_agent="reader" if reader_initial_call else "coder",
+            next_agent=entry_agent,
             waiting_for="后台 submission worker 启动",
             summary="任务已持久化，当前终端可以继续使用。",
         )
@@ -164,7 +173,7 @@ def run_job(job_path: Path, lock_fd: int) -> int:
         task_id=job["task_id"],
         phase="routing",
         previous_agent="human",
-        next_agent="reader" if job.get("reader_initial_call") else "coder",
+        next_agent=job.get("entry_agent", "coder"),
         waiting_for="进入首个 Agent 节点",
         summary="后台 submission worker 已启动。",
         worker_pid=os.getpid(),
@@ -184,6 +193,7 @@ def run_job(job_path: Path, lock_fd: int) -> int:
             is_adjustment=job.get("is_adjustment", False),
             reader_initial_call=job.get("reader_initial_call"),
             reader_trigger=job.get("reader_trigger", ""),
+            entry_agent=job.get("requested_entry_agent", "auto"),
         )
         job.update(
             status="completed",

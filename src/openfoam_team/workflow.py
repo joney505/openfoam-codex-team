@@ -84,6 +84,7 @@ MESH_COMMANDS = (
 READER_REQUEST_DIRECTIVE = re.compile(
     r"(?im)^\s*READER_REQUEST\s*:\s*(?:true|yes|1)\s*(?:#.*)?$"
 )
+ADJUSTMENT_ENTRY_AGENTS = {"auto", "coder", "analyzer", "reader"}
 
 
 def plan_reader_entry(
@@ -114,6 +115,37 @@ def plan_reader_entry(
     ):
         return True, "materials_changed"
     return False, "materials_unchanged"
+
+
+def resolve_entry_agent(
+    case_dir: Path,
+    request: str,
+    reader_directories: list[str],
+    is_adjustment: bool,
+    requested_entry_agent: str = "auto",
+) -> tuple[str, bool, str]:
+    if requested_entry_agent not in ADJUSTMENT_ENTRY_AGENTS:
+        raise ValueError(
+            "entry agent must be one of: auto, coder, analyzer, reader"
+        )
+    if requested_entry_agent != "auto" and not is_adjustment:
+        raise ValueError("explicit entry agent is only allowed for adjustments")
+    if requested_entry_agent == "reader":
+        if not reader_directories:
+            raise ValueError(
+                "entry agent reader requires at least one authorized --reader-dir"
+            )
+        return "reader", True, "explicit_entry_reader"
+    if requested_entry_agent in {"coder", "analyzer"}:
+        return requested_entry_agent, False, f"explicit_entry_{requested_entry_agent}"
+    reader_initial_call, reader_trigger = plan_reader_entry(
+        case_dir, request, reader_directories, is_adjustment
+    )
+    return (
+        "reader" if reader_initial_call else "coder",
+        reader_initial_call,
+        reader_trigger,
+    )
 
 
 def _contains_command(script: str, commands: tuple[str, ...]) -> bool:
@@ -686,6 +718,7 @@ def submit(
     is_adjustment: bool = False,
     reader_initial_call: Optional[bool] = None,
     reader_trigger: str = "",
+    entry_agent: str = "auto",
 ) -> WorkflowState:
     task_id = task_id or str(uuid.uuid4())
     config = load_config(case_dir)
@@ -693,9 +726,19 @@ def submit(
         case_dir, reader_directories or [], config["solver_workspace"]
     )
     if reader_initial_call is None:
-        reader_initial_call, reader_trigger = plan_reader_entry(
-            case_dir, request, reader_directories, is_adjustment
+        entry_agent, reader_initial_call, reader_trigger = resolve_entry_agent(
+            case_dir,
+            request,
+            reader_directories,
+            is_adjustment,
+            entry_agent,
         )
+    elif entry_agent == "auto":
+        entry_agent = "reader" if reader_initial_call else "coder"
+    elif entry_agent not in ADJUSTMENT_ENTRY_AGENTS - {"auto"}:
+        raise ValueError("persisted entry agent must be coder, analyzer, or reader")
+    elif not is_adjustment:
+        raise ValueError("explicit entry agent is only allowed for adjustments")
     if record_request:
         append_request_event(
             case_dir,
@@ -704,6 +747,7 @@ def submit(
             reader_directories,
             reader_initial_call,
             reader_trigger,
+            entry_agent,
         )
     initial: WorkflowState = {
         "case_dir": str(case_dir.resolve()),
@@ -737,7 +781,7 @@ def submit(
         task_id=task_id,
         phase="routing",
         previous_agent="human",
-        next_agent="reader" if reader_initial_call else "coder",
+        next_agent=entry_agent,
         waiting_for="工作流进入首个 Agent 节点",
         summary="请求已持久化，正在启动 Agent 工作流。",
         worker_pid=os.getpid(),
@@ -747,7 +791,7 @@ def submit(
         task_id,
         initial,
         backend,
-        entry_point="reader" if reader_initial_call else "coder",
+        entry_point=entry_agent,
         recursion_limit=max_cycles * 6 + 6,
     )
 
@@ -759,25 +803,29 @@ def append_request_event(
     reader_directories: Optional[list[str]] = None,
     reader_initial_call: Optional[bool] = None,
     reader_trigger: str = "",
+    entry_agent: str = "",
 ) -> None:
     if reader_initial_call is None:
         reader_initial_call = bool(reader_directories)
+    if not entry_agent:
+        entry_agent = "reader" if reader_initial_call else "coder"
     append_event(
         case_dir,
         {
             "task_id": task_id,
             "run_id": "",
             "from": "human",
-            "to": "reader" if reader_initial_call else "coder",
+            "to": entry_agent,
             "kind": "request",
             "reader_directories": reader_directories or [],
             "reader_initial_call": reader_initial_call,
             "reader_trigger": reader_trigger,
+            "entry_agent": entry_agent,
             **empty_result("submitted", request),
             "next_request": (
                 "reader 先检查人类明确授权的辅助材料。"
-                if reader_initial_call
-                else "coder 接收工况与需求。"
+                if entry_agent == "reader"
+                else f"{entry_agent} 接收任务需求。"
             ),
         },
     )

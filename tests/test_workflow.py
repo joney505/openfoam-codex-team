@@ -46,6 +46,7 @@ from openfoam_team.workflow import (
     build_workflow,
     continue_after_run,
     plan_reader_entry,
+    resolve_entry_agent,
 )
 
 
@@ -270,6 +271,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('CLEAN_SCRIPT="clean_case.sh"', workflow_config)
         self.assertIn("READER_ENABLED=false", workflow_config)
         self.assertIn("READER_DIRECTORIES=()", workflow_config)
+        self.assertIn('ADJUSTMENT_TARGET_AGENT="auto"', workflow_config)
+        self.assertIn("auto、coder、analyzer、reader", workflow_config)
         self.assertIn("--detach", (scripts / "_common.sh").read_text())
         build_requirements = (root / "requirements-build.txt").read_text()
         self.assertIn("setuptools>=68", build_requirements)
@@ -441,6 +444,26 @@ class WorkflowTests(unittest.TestCase):
                 plan_reader_entry(
                     case, "READER_REQUEST: true", [], True
                 )
+
+    def test_explicit_adjustment_entry_agent_is_bounded(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            (case / "references").mkdir()
+            resolved = resolve_entry_agent(
+                case, "analyze this issue", ["references"], True, "analyzer"
+            )
+            self.assertEqual(resolved, ("analyzer", False, "explicit_entry_analyzer"))
+            resolved = resolve_entry_agent(
+                case, "read these files", ["references"], True, "reader"
+            )
+            self.assertEqual(resolved, ("reader", True, "explicit_entry_reader"))
+            with self.assertRaisesRegex(ValueError, "authorized --reader-dir"):
+                resolve_entry_agent(case, "read", [], True, "reader")
+            with self.assertRaisesRegex(ValueError, "one of"):
+                resolve_entry_agent(case, "run", [], True, "runnner")
+            with self.assertRaisesRegex(ValueError, "only allowed for adjustments"):
+                resolve_entry_agent(case, "prepare", [], False, "analyzer")
 
     def test_reader_directories_reject_protected_and_symlink_content(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -648,6 +671,34 @@ class WorkflowTests(unittest.TestCase):
                 (case / "task" / "events.jsonl").read_text().splitlines()[-1]
             )
             self.assertEqual(adjusted_event["to"], "coder")
+
+            with patch(
+                "openfoam_team.submission.subprocess.Popen", return_value=process
+            ):
+                targeted = queue_submission(
+                    case,
+                    "analyze an existing issue",
+                    schema,
+                    3,
+                    None,
+                    60,
+                    False,
+                    ["references"],
+                    True,
+                    "analyzer",
+                )
+            targeted_job = next(
+                item
+                for item in list_submissions(case)
+                if item["task_id"] == targeted["task_id"]
+            )
+            self.assertEqual(targeted_job["requested_entry_agent"], "analyzer")
+            self.assertEqual(targeted_job["entry_agent"], "analyzer")
+            targeted_event = json.loads(
+                (case / "task" / "events.jsonl").read_text().splitlines()[-1]
+            )
+            self.assertEqual(targeted_event["to"], "analyzer")
+            self.assertEqual(targeted_event["entry_agent"], "analyzer")
 
     def test_submission_worker_completes_job_and_serializes_case_workflows(self):
         with tempfile.TemporaryDirectory() as temp:
