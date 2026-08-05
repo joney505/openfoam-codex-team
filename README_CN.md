@@ -4,19 +4,18 @@
 watcher 运行和监控；正常完成、失败、超时、人工停止或进程丢失后，工作流都会唤醒 analyzer。
 
 ```text
-human -> [reader] -> coder -> runnner -> watcher
+human -> [reader] -> coder -> runner -> watcher
                     ^                    |
                     +---- analyzer <-----+
 ```
 
-`reader` 只有在人类为当前任务显式启用时才进入路线。角色名 `runnner` 是既有接口名，保留三个
-`n`。
+`reader` 只有在人类为当前任务显式启用时才进入路线。运行角色统一命名为 `runner`。
 
 | 组件 | 职责 | 关键限制 |
 |---|---|---|
 | `reader` | 从获准资料目录提取可定位的数据和证据 | 默认关闭；不读运行日志，不修改文件 |
 | `coder` | 编写算例和三个固定脚本，执行有界验证 | 不执行完整生产计算 |
-| `runnner` | 确认生产命令并交给 watcher | 不分析日志，不修改算例输入 |
+| `runner` | 确认生产命令并交给 watcher | 不分析日志，不修改算例输入 |
 | `analyzer` | 只读分析结果、错误和运行期指标 | 不修改文件，不执行算例 |
 | submission worker | 后台执行 Agent 准备流程 | 同一算例同时只允许一个 |
 | watcher | 独立运行、监控和终止 OpenFOAM | 不判断 CFD 物理有效性 |
@@ -87,8 +86,8 @@ MESH_SCRIPT="validate_mesh.sh"
 CLEAN_SCRIPT="clean_case.sh"
 ```
 
-coder 必须按具体算例编写生产和网格流程，不能写占位脚本。runnner 只允许启动
-`RUN_SCRIPT`；网格和清理脚本禁止由 runnner 启动。修改名称后必须重新初始化。
+coder 必须按具体算例编写生产和网格流程，不能写占位脚本。runner 只允许启动
+`RUN_SCRIPT`；网格和清理脚本禁止由 runner 启动。修改名称后必须重新初始化。
 
 ### 3. 检查并初始化
 
@@ -156,7 +155,7 @@ ADJUSTMENT_TARGET_AGENT="auto"
 
 `auto` 根据 reader 材料变化和 `READER_REQUEST` 决定先进入 reader 还是直接进入 coder；
 `coder`、`analyzer`、`reader` 只改变首个节点。显式 `reader` 还要求启用并配置
-`READER_DIRECTORIES`。`runnner`、`runner` 和 `watcher` 均会在调用模型前被拒绝，生产运行仍
+`READER_DIRECTORIES`。`runner` 和 `watcher` 均会在调用模型前被拒绝，生产运行仍
 必须经过 coder 审计。提交后建议恢复 `auto`。
 
 ## 按需启用 Reader

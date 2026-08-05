@@ -24,7 +24,7 @@ nano workflow.local.conf
 `RUN_SCRIPT`（生产计算）、`MESH_SCRIPT`（按当前算例生成网格并执行 `checkMesh`）和
 `CLEAN_SCRIPT`（清除可再生成结果并保留基础算例）。coder 必须使用这些确切名称，不能另起
 替代脚本。三个脚本都必须具有执行权限；生产和网格脚本必须包含当前算例可执行的真实流程；只有清理脚本允许采用通用安全
-逻辑。`RUN_SCRIPT` 自动加入 runnner 可编辑白名单，后两个脚本对 runnner 始终只读且禁止
+逻辑。`RUN_SCRIPT` 自动加入 runner 可编辑白名单，后两个脚本对 runner 始终只读且禁止
 启动；不要把它们填入 `RUNNER_SCRIPTS`。修改任一名称后运行 `./initialize.sh`。
 项目自测 `./test_project.sh` 不依赖这些算例路径。
 
@@ -102,7 +102,7 @@ ADJUSTMENT_TARGET_AGENT="auto"
 
 `auto` 保持原有 reader 指纹/显式请求检测，再进入 coder。显式 `coder` 或 `analyzer` 跳过入口
 reader 检查；后续仍可通过 `need_evidence` 唤醒已授权 reader。显式 `reader` 要求
-`READER_ENABLED=true` 且资料目录非空。`runnner`、`runner`、`watcher` 均为非法值并在模型
+`READER_ENABLED=true` 且资料目录非空。`runner`、`watcher` 均为非法值并在模型
 调用前被拒绝；该配置只决定首个 Agent，不能绕过 coder 直接启动计算。提交后建议恢复 `auto`。
 
 ## 运行中时间步调优

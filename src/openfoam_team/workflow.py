@@ -387,7 +387,7 @@ def build_workflow(
         )
         guard: Optional[RunnerGuard] = None
         solver_guard: Optional[SolverSourceGuard] = None
-        if role == "runnner":
+        if role == "runner":
             guard = RunnerGuard(
                 case_dir,
                 config["runner_editable_scripts"],
@@ -494,7 +494,7 @@ def build_workflow(
             violations = guard.restore_violations()
             if violations:
                 result["status"] = "issue"
-                result["summary"] = "runnner 发生越权文件修改，编排器已回滚。"
+                result["summary"] = "runner 发生越权文件修改，编排器已回滚。"
                 result["details"].append("已回滚：" + ", ".join(violations))
                 result["files_changed"] = [
                     item for item in result["files_changed"] if item not in violations
@@ -510,7 +510,7 @@ def build_workflow(
             )
 
         run_id = state.get("run_id", "")
-        if role == "runnner" and result["status"] == "launch_requested":
+        if role == "runner" and result["status"] == "launch_requested":
             try:
                 run = queue_and_spawn(
                     case_dir=case_dir,
@@ -646,8 +646,8 @@ def build_workflow(
     def coder(state: WorkflowState) -> Dict[str, Any]:
         return run_role(state, "coder")
 
-    def runnner(state: WorkflowState) -> Dict[str, Any]:
-        return run_role(state, "runnner")
+    def runner(state: WorkflowState) -> Dict[str, Any]:
+        return run_role(state, "runner")
 
     def analyzer(state: WorkflowState) -> Dict[str, Any]:
         return run_role(state, "analyzer")
@@ -663,10 +663,10 @@ def build_workflow(
         if state["last_status"] == "need_evidence":
             return "reader"
         if state["last_status"] == "ready_for_run":
-            return "runnner"
+            return "runner"
         return END
 
-    def after_runnner(state: WorkflowState) -> str:
+    def after_runner(state: WorkflowState) -> str:
         if state["finished"] or state["last_status"] in {
             "launch_requested",
             "completed",
@@ -691,14 +691,14 @@ def build_workflow(
 
     graph = StateGraph(WorkflowState)
     graph.add_node("coder", coder)
-    graph.add_node("runnner", runnner)
+    graph.add_node("runner", runner)
     graph.add_node("analyzer", analyzer)
     graph.add_node("reader", reader)
     graph.add_edge(START, entry_point)
     graph.add_conditional_edges(
-        "coder", after_coder, ["runnner", "analyzer", "reader", END]
+        "coder", after_coder, ["runner", "analyzer", "reader", END]
     )
-    graph.add_conditional_edges("runnner", after_runnner, ["analyzer", END])
+    graph.add_conditional_edges("runner", after_runner, ["analyzer", END])
     graph.add_conditional_edges("analyzer", after_analyzer, ["coder", "reader", END])
     graph.add_conditional_edges("reader", after_reader, ["coder", "analyzer", END])
     return graph.compile(checkpointer=checkpointer)
@@ -952,12 +952,12 @@ def _invoke_persistent(
 
 def _destination(role: str, status: str) -> str:
     routes = {
-        ("coder", "ready_for_run"): "runnner",
+        ("coder", "ready_for_run"): "runner",
         ("coder", "need_analysis"): "analyzer",
         ("coder", "need_evidence"): "reader",
-        ("runnner", "launch_requested"): "watcher",
-        ("runnner", "completed"): "human",
-        ("runnner", "issue"): "analyzer",
+        ("runner", "launch_requested"): "watcher",
+        ("runner", "completed"): "human",
+        ("runner", "issue"): "analyzer",
         ("analyzer", "proposal_ready"): "coder",
         ("analyzer", "need_evidence"): "reader",
         ("analyzer", "validated"): "human",

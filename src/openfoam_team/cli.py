@@ -24,7 +24,7 @@ def parser() -> argparse.ArgumentParser:
     init.add_argument(
         "--run-script",
         default="run_case.sh",
-        help="case-relative primary run script coder must create and runnner must launch",
+        help="case-relative primary run script coder must create and runner must launch",
     )
     init.add_argument(
         "--mesh-script",
@@ -40,7 +40,7 @@ def parser() -> argparse.ArgumentParser:
         "--runner-script",
         action="append",
         default=[],
-        help="case-relative script runnner may edit; repeat as needed",
+        help="case-relative script runner may edit; repeat as needed",
     )
     init.add_argument(
         "--solver-workspace",
@@ -319,7 +319,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             raise SystemExit("--run-timeout must be >= 0")
         request += (
             f"\n\n编排器附加运行约束：watcher 超时设置为 {args.run_timeout} 秒；"
-            "runnner 必须在 timeout_seconds 中使用该数值。"
+            "runner 必须在 timeout_seconds 中使用该数值。"
         )
     root = Path(__file__).resolve().parents[2]
     submit_options = {

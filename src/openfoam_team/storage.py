@@ -90,7 +90,7 @@ def initialize_case(
     }
     if forbidden_runner_scripts:
         raise ValueError(
-            "mesh validation and clean scripts must remain read-only for runnner: "
+            "mesh validation and clean scripts must remain read-only for runner: "
             + ", ".join(sorted(forbidden_runner_scripts))
         )
     editable_scripts.add(run_script_relative.as_posix())

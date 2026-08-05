@@ -37,13 +37,13 @@ AUTO_INITIALIZE=true
 # 通常保持 localSolver；初始化后修改此参数不会改写已有 workflow.json。
 SOLVER_WORKSPACE="localSolver"
 
-# coder 必须创建的唯一生产运行入口；runnner 只能前台启动该脚本。
+# coder 必须创建的唯一生产运行入口；runner 只能前台启动该脚本。
 RUN_SCRIPT="run_case.sh"
 # coder 必须按当前算例网格方案编写的网格生成与检查脚本。
 MESH_SCRIPT="validate_mesh.sh"
 # coder 必须编写的运行结果清理脚本，保留经验证基础算例与网格。
 CLEAN_SCRIPT="clean_case.sh"
-# runnner 另外允许修改的辅助脚本。RUN_SCRIPT 已自动授权，不要重复填写。
+# runner 另外允许修改的辅助脚本。RUN_SCRIPT 已自动授权，不要重复填写。
 RUNNER_SCRIPTS=()
 
 # 本任务是否明确启用 reader。任务后建议恢复 false。
@@ -235,7 +235,7 @@ for runner_script in "${RUNNER_SCRIPTS[@]}"; do
     fi
     if [[ "$runner_script" == "$MESH_SCRIPT" ||
           "$runner_script" == "$CLEAN_SCRIPT" ]]; then
-        printf 'MESH_SCRIPT 和 CLEAN_SCRIPT 对 runnner 始终只读，不能加入 RUNNER_SCRIPTS。\n' >&2
+        printf 'MESH_SCRIPT 和 CLEAN_SCRIPT 对 runner 始终只读，不能加入 RUNNER_SCRIPTS。\n' >&2
         exit 2
     fi
 done

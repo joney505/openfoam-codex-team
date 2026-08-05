@@ -90,7 +90,7 @@ class FakeBackend:
         if role == "coder":
             write_contract_scripts(case_dir)
             return result("ready_for_run", "case ready")
-        if role == "runnner":
+        if role == "runner":
             return result("completed", "run complete")
         raise AssertionError(f"unexpected role: {role}")
 
@@ -151,7 +151,7 @@ class FakeOnDemandReaderBackend:
                 "references/benchmark.csv 第 12 行，Re=100、St 和 uncertainty 列。"
             ]
             return value
-        if role == "runnner":
+        if role == "runner":
             return result("completed", "run complete")
         raise AssertionError(f"unexpected role: {role}")
 
@@ -161,7 +161,7 @@ class FakeLaunchBackend:
         if role == "coder":
             write_contract_scripts(case_dir)
             return result("ready_for_run", "case ready")
-        if role == "runnner":
+        if role == "runner":
             value = result("launch_requested", "launch")
             value["run_command"] = "bash run_case.sh"
             value["timeout_seconds"] = 5
@@ -328,11 +328,27 @@ class WorkflowTests(unittest.TestCase):
             (root / "schemas" / "force_coeffs_discovery.schema.json").read_text()
         )
         self.assertIn("ambiguous_parameters", force_schema["required"])
+        misspelled_runner = "run" + "nner"
+        checked_files = [
+            *list((root / "src").rglob("*.py")),
+            *list((root / "tests").rglob("*.py")),
+            *list((root / "schemas").rglob("*.json")),
+            *[
+                path
+                for path in scripts.iterdir()
+                if path.is_file() and path.suffix in {".sh", ".md", ".conf"}
+            ],
+            root / "README_CN.md",
+            root / "完整操作手册.md",
+            root / "submit_task.sh",
+        ]
+        for path in checked_files:
+            self.assertNotIn(misspelled_runner, path.read_text(), str(path))
 
     def test_routes(self):
-        self.assertEqual(_destination("coder", "ready_for_run"), "runnner")
-        self.assertEqual(_destination("runnner", "issue"), "analyzer")
-        self.assertEqual(_destination("runnner", "launch_requested"), "watcher")
+        self.assertEqual(_destination("coder", "ready_for_run"), "runner")
+        self.assertEqual(_destination("runner", "issue"), "analyzer")
+        self.assertEqual(_destination("runner", "launch_requested"), "watcher")
         self.assertEqual(_destination("analyzer", "proposal_ready"), "coder")
         self.assertEqual(_destination("analyzer", "validated"), "human")
         self.assertEqual(_destination("analyzer", "blocked"), "human")
@@ -426,7 +442,7 @@ class WorkflowTests(unittest.TestCase):
                 "reader_calls": 0,
             }
             final = build_workflow(backend, entry_point="reader").invoke(state)
-            self.assertEqual(backend.roles, ["reader", "coder", "runnner"])
+            self.assertEqual(backend.roles, ["reader", "coder", "runner"])
             self.assertEqual(final["last_status"], "completed")
             report = (case / "task" / "reader_report.md").read_text()
             self.assertIn("## ", report)
@@ -504,7 +520,7 @@ class WorkflowTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "authorized --reader-dir"):
                 resolve_entry_agent(case, "read", [], True, "reader")
             with self.assertRaisesRegex(ValueError, "one of"):
-                resolve_entry_agent(case, "run", [], True, "runnner")
+                resolve_entry_agent(case, "run", [], True, "runner")
             with self.assertRaisesRegex(ValueError, "only allowed for adjustments"):
                 resolve_entry_agent(case, "prepare", [], False, "analyzer")
 
@@ -542,7 +558,7 @@ class WorkflowTests(unittest.TestCase):
                 "solver_workspace": "localSolver",
             }
             build_workflow(backend).invoke(state)
-            self.assertEqual(backend.roles, ["coder", "runnner"])
+            self.assertEqual(backend.roles, ["coder", "runner"])
 
             class UnauthorizedRequestBackend:
                 def __init__(self):
@@ -595,7 +611,7 @@ class WorkflowTests(unittest.TestCase):
             }
             final = build_workflow(backend).invoke(state)
             self.assertEqual(
-                backend.roles, ["coder", "reader", "coder", "runnner"]
+                backend.roles, ["coder", "reader", "coder", "runner"]
             )
             self.assertEqual(final["last_status"], "completed")
             evidence_path = next((case / "task" / "evidence").glob("*.json"))
@@ -760,7 +776,7 @@ class WorkflowTests(unittest.TestCase):
             lock_fd = os.open(lock_path, os.O_RDWR)
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
             workflow_result = {
-                "last_agent": "runnner",
+                "last_agent": "runner",
                 "last_status": "launch_requested",
                 "result_summary": "watcher accepted",
             }
@@ -794,7 +810,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(control.read_text(), "original")
             self.assertEqual(script.read_text(), "allowed")
 
-    def test_graph_runs_coder_then_runnner(self):
+    def test_graph_runs_coder_then_runner(self):
         with tempfile.TemporaryDirectory() as temp:
             case = Path(temp)
             initialize_case(case, [])
@@ -815,17 +831,17 @@ class WorkflowTests(unittest.TestCase):
                 "solver_workspace": "localSolver",
             }
             final = build_workflow(FakeBackend()).invoke(state)
-            self.assertEqual(final["last_agent"], "runnner")
+            self.assertEqual(final["last_agent"], "runner")
             self.assertEqual(final["last_status"], "completed")
             live = read_agent_status(case)
             self.assertEqual(live["phase"], "completed")
-            self.assertEqual(live["previous_agent"], "runnner")
+            self.assertEqual(live["previous_agent"], "runner")
             display = human_status(case)
             self.assertIn("当前 Agent：无", display)
             self.assertIn("本轮工作流已完成", display)
             history = (case / "task" / "history.md").read_text()
             self.assertRegex(history, r"## .* coder\n### case ready")
-            self.assertRegex(history, r"## .* runnner\n### run complete")
+            self.assertRegex(history, r"## .* runner\n### run complete")
 
     def test_human_status_names_running_agent_and_wait_target(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -887,7 +903,7 @@ class WorkflowTests(unittest.TestCase):
             case = Path(temp)
             with self.assertRaisesRegex(ValueError, "must be different"):
                 initialize_case(case, [], mesh_validation_script="run_case.sh")
-            with self.assertRaisesRegex(ValueError, "read-only for runnner"):
+            with self.assertRaisesRegex(ValueError, "read-only for runner"):
                 initialize_case(case, ["validate_mesh.sh"])
 
     def test_placeholder_scripts_block_coder_handoff(self):
@@ -973,7 +989,7 @@ class WorkflowTests(unittest.TestCase):
     def test_runner_cannot_launch_after_breaking_primary_script(self):
         class BrokenRunnerBackend(FakeBackend):
             def invoke(self, role, case_dir, prompt):
-                if role == "runnner":
+                if role == "runner":
                     (case_dir / "run_case.sh").write_text("if then\n")
                     value = result("launch_requested", "launch")
                     value["run_command"] = "bash run_case.sh"
@@ -1007,7 +1023,7 @@ class WorkflowTests(unittest.TestCase):
                 json.loads(line)
                 for line in (case / "task" / "events.jsonl").read_text().splitlines()
             ]
-            runner_event = next(item for item in events if item["from"] == "runnner")
+            runner_event = next(item for item in events if item["from"] == "runner")
             self.assertEqual(runner_event["status"], "issue")
             self.assertIn("语法检查失败", runner_event["summary"])
             self.assertEqual(RunStore(case).list(), [])

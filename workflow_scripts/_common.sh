@@ -107,7 +107,7 @@ validate_config() {
     fi
     case "$ADJUSTMENT_TARGET_AGENT" in
         auto|coder|analyzer|reader) ;;
-        *) die "ADJUSTMENT_TARGET_AGENT 只能是 auto、coder、analyzer 或 reader；禁止直接指定 runnner。" ;;
+        *) die "ADJUSTMENT_TARGET_AGENT 只能是 auto、coder、analyzer 或 reader；禁止直接指定 runner。" ;;
     esac
     if [[ "$ADJUSTMENT_TARGET_AGENT" == "reader" ]]; then
         [[ "$READER_ENABLED" == "true" ]] || \
@@ -164,7 +164,7 @@ validate_config() {
             validate_relative_path "运行脚本" "$runner_script"
         [[ "$runner_script" != "$MESH_SCRIPT" && \
            "$runner_script" != "$CLEAN_SCRIPT" ]] || \
-            die "MESH_SCRIPT 和 CLEAN_SCRIPT 对 runnner 始终只读，不能加入 RUNNER_SCRIPTS。"
+            die "MESH_SCRIPT 和 CLEAN_SCRIPT 对 runner 始终只读，不能加入 RUNNER_SCRIPTS。"
     done
     local reader_directory
     for reader_directory in "${READER_DIRECTORIES[@]}"; do

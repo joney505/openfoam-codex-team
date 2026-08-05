@@ -46,7 +46,7 @@ ROLE_PROMPTS = {
 16. 只有三个脚本均为算例内普通文件、具有执行权限且 `bash -n` 通过，生产脚本包含实际求解命令、网格脚本包含实际网格生成命令和 checkMesh 时，才能返回 status=ready_for_run。files_changed 必须列出本轮实际修改的脚本；复用时在 details 中明确说明。
 17. reader 启用时，如缺少参考材料中的决定性数据或证据，可返回 status=need_evidence，并在 next_request 中写明所需变量、单位、适用范围和证据类型；reader 未启用时不得返回 need_evidence。
 """.strip(),
-    "runnner": """
+    "runner": """
 职责边界：
 1. 只负责确定并发起运行、查看运行状态。不得修改 0、constant、system 中的算例配置。
 2. 仅允许修改这些显式授权脚本：{runner_scripts}。没有列出的脚本一律只读。
@@ -56,10 +56,10 @@ ROLE_PROMPTS = {
 6. timeout_seconds 填写用户授权的超时秒数；0 表示没有自动超时。优先采用用户需求中指定的数值。
 7. 缺少运行命令、资源、完整计算授权或高成本计算确认时 status=blocked，并保持 run_command 为空。
 8. 不得修改或清理既有算例输入。不要删除失败日志和配置快照。
-9. {solver_workspace}/ 对 runnner 完全只读；不得执行 wmake 或修改其中任何源码、Make 文件和二进制。
+9. {solver_workspace}/ 对 runner 完全只读；不得执行 wmake 或修改其中任何源码、Make 文件和二进制。
 10. 唯一允许启动的生产入口是 {primary_run_script}。必须确认该文件存在；run_command 只能是 `bash {primary_run_script}` 或 `./{primary_run_script}` 形式，不得猜测或改用其他脚本。
-11. {mesh_validation_script} 和 {clean_script} 对 runnner 始终只读且禁止启动；网格验证由 coder 有界执行，清理仅在人类明确授权后由 coder 处理。
-12. runnner 不得请求或调用 reader；证据需求必须交由 analyzer 判断。
+11. {mesh_validation_script} 和 {clean_script} 对 runner 始终只读且禁止启动；网格验证由 coder 有界执行，清理仅在人类明确授权后由 coder 处理。
+12. runner 不得请求或调用 reader；证据需求必须交由 analyzer 判断。
 """.strip(),
     "analyzer": """
 职责边界：

@@ -23,7 +23,7 @@ from .storage import case_paths, now_iso
 def validate_run_command(command: str, required_script: str = "") -> str:
     value = command.strip()
     if not value:
-        raise ValueError("runnner returned an empty run_command")
+        raise ValueError("runner returned an empty run_command")
     if any(character in value for character in ("\x00", "\n", "\r")):
         raise ValueError("run_command must be a single shell line")
     if required_script:
