@@ -23,7 +23,10 @@ from .storage import (
     append_reader_evidence,
     case_paths,
     load_config,
+    load_reader_materials_manifest,
+    reader_materials_manifest,
     read_events,
+    save_reader_materials_manifest,
     validate_reader_directories,
 )
 from .watcher import queue_and_spawn
@@ -76,6 +79,40 @@ MESH_COMMANDS = (
     "stitchMesh",
     "topoSet",
 )
+
+READER_REQUEST_DIRECTIVE = re.compile(
+    r"(?im)^\s*READER_REQUEST\s*:\s*(?:true|yes|1)\s*(?:#.*)?$"
+)
+
+
+def plan_reader_entry(
+    case_dir: Path,
+    request: str,
+    reader_directories: list[str],
+    is_adjustment: bool,
+) -> tuple[bool, str]:
+    explicit_request = bool(READER_REQUEST_DIRECTIVE.search(request))
+    if not reader_directories:
+        if is_adjustment and explicit_request:
+            raise ValueError(
+                "READER_REQUEST: true requires at least one authorized --reader-dir"
+            )
+        return False, "reader_disabled"
+
+    if not is_adjustment:
+        return True, "initial_submission"
+    if explicit_request:
+        return True, "human_requested"
+    previous = load_reader_materials_manifest(case_dir)
+    if previous is None:
+        return True, "materials_baseline_missing"
+    current = reader_materials_manifest(case_dir, reader_directories, previous)
+    if (
+        previous.get("directories") != current["directories"]
+        or previous.get("digest") != current["digest"]
+    ):
+        return True, "materials_changed"
+    return False, "materials_unchanged"
 
 
 def _contains_command(script: str, commands: tuple[str, ...]) -> bool:
@@ -320,8 +357,28 @@ def build_workflow(
             result = empty_result("blocked", "reader 已达到本任务最大调用次数。")
             result["next_request"] = "需要人类检查证据需求后重新提交任务。"
         else:
+            result = None
+            if role == "reader":
+                try:
+                    previous = load_reader_materials_manifest(case_dir)
+                    save_reader_materials_manifest(
+                        case_dir,
+                        reader_materials_manifest(
+                            case_dir,
+                            state.get("reader_directories", []),
+                            previous,
+                        ),
+                    )
+                except OSError as exc:
+                    result = empty_result(
+                        "blocked", f"reader 资料目录指纹更新失败：{exc}"
+                    )
+                    result["next_request"] = (
+                        "检查获准资料和 task/reader-materials.json 的读取与写入权限。"
+                    )
             try:
-                result = backend.invoke(role, case_dir, prompt)
+                if result is None:
+                    result = backend.invoke(role, case_dir, prompt)
             except (CodexInvocationError, OSError) as exc:
                 result = empty_result("blocked", str(exc))
                 result["next_request"] = "检查 Codex CLI 认证、权限和 trace 文件后重试。"
@@ -557,14 +614,28 @@ def submit(
     task_id: Optional[str] = None,
     record_request: bool = True,
     reader_directories: Optional[list[str]] = None,
+    is_adjustment: bool = False,
+    reader_initial_call: Optional[bool] = None,
+    reader_trigger: str = "",
 ) -> WorkflowState:
     task_id = task_id or str(uuid.uuid4())
     config = load_config(case_dir)
     reader_directories = validate_reader_directories(
         case_dir, reader_directories or [], config["solver_workspace"]
     )
+    if reader_initial_call is None:
+        reader_initial_call, reader_trigger = plan_reader_entry(
+            case_dir, request, reader_directories, is_adjustment
+        )
     if record_request:
-        append_request_event(case_dir, task_id, request, reader_directories)
+        append_request_event(
+            case_dir,
+            task_id,
+            request,
+            reader_directories,
+            reader_initial_call,
+            reader_trigger,
+        )
     initial: WorkflowState = {
         "case_dir": str(case_dir.resolve()),
         "task_id": task_id,
@@ -581,7 +652,7 @@ def submit(
         "reader_directories": reader_directories,
         "reader_request": (
             "根据人类任务要求主动检查获准辅助材料，提取与算例设置和验证有关的数据或证据。"
-            if reader_directories
+            if reader_initial_call
             else ""
         ),
         "reader_return_to": "coder",
@@ -597,7 +668,7 @@ def submit(
         task_id,
         initial,
         backend,
-        entry_point="reader" if reader_directories else "coder",
+        entry_point="reader" if reader_initial_call else "coder",
         recursion_limit=max_cycles * 6 + 6,
     )
 
@@ -607,20 +678,26 @@ def append_request_event(
     task_id: str,
     request: str,
     reader_directories: Optional[list[str]] = None,
+    reader_initial_call: Optional[bool] = None,
+    reader_trigger: str = "",
 ) -> None:
+    if reader_initial_call is None:
+        reader_initial_call = bool(reader_directories)
     append_event(
         case_dir,
         {
             "task_id": task_id,
             "run_id": "",
             "from": "human",
-            "to": "reader" if reader_directories else "coder",
+            "to": "reader" if reader_initial_call else "coder",
             "kind": "request",
             "reader_directories": reader_directories or [],
+            "reader_initial_call": reader_initial_call,
+            "reader_trigger": reader_trigger,
             **empty_result("submitted", request),
             "next_request": (
                 "reader 先检查人类明确授权的辅助材料。"
-                if reader_directories
+                if reader_initial_call
                 else "coder 接收工况与需求。"
             ),
         },

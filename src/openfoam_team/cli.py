@@ -69,6 +69,14 @@ def parser() -> argparse.ArgumentParser:
         help="persist the request, start a detached workflow worker, and return",
     )
     run.add_argument(
+        "--adjustment",
+        action="store_true",
+        help=(
+            "treat this as an adjustment: proactively invoke reader only when "
+            "materials changed or READER_REQUEST: true is present"
+        ),
+    )
+    run.add_argument(
         "--allow-solver-compile",
         action="store_true",
         help="explicitly authorize coder to compile only inside solver_workspace",
@@ -264,6 +272,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         "run_timeout": args.run_timeout,
         "compile_allowed": args.allow_solver_compile,
         "reader_directories": args.reader_dir,
+        "is_adjustment": args.adjustment,
     }
     try:
         result = (

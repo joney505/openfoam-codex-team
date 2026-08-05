@@ -13,4 +13,4 @@ if [[ -n "$active_run_id" && "$ALLOW_ADJUSTMENT_DURING_ACTIVE_RUN" != "true" ]];
 fi
 
 printf '正在提交调整文件: %s\n' "$(resolve_script_file "$ADJUSTMENT_REQUEST_FILE")"
-submit_request_file "$ADJUSTMENT_REQUEST_FILE"
+submit_request_file "$ADJUSTMENT_REQUEST_FILE" adjustment

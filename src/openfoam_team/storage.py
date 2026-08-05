@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 import shutil
@@ -35,6 +36,7 @@ def case_paths(case_dir: Path) -> Dict[str, Path]:
         "events": task_dir / "events.jsonl",
         "history": task_dir / "history.md",
         "reader_report": task_dir / "reader_report.md",
+        "reader_materials": task_dir / "reader-materials.json",
         "evidence": task_dir / "evidence",
         "runs": task_dir / "runs.jsonl",
         "database": task_dir / "workflow.sqlite3",
@@ -169,6 +171,80 @@ def load_config(case_dir: Path) -> Dict[str, Any]:
         set(editable + [primary]) - {mesh_script, clean_script}
     )
     return config
+
+
+def reader_materials_manifest(
+    case_dir: Path,
+    reader_directories: Iterable[str],
+    previous: Dict[str, Any] | None = None,
+) -> Dict[str, Any]:
+    """Build a content-addressed manifest for the authorized reader directories."""
+    case_dir = case_dir.resolve()
+    directories = sorted(set(reader_directories))
+    files: List[Dict[str, Any]] = []
+    digest = hashlib.sha256()
+    previous_files = {
+        item.get("path"): item
+        for item in (previous or {}).get("files", [])
+        if isinstance(item, dict) and item.get("path")
+    }
+    for directory in directories:
+        root = case_dir / directory
+        for path in sorted(root.rglob("*"), key=lambda item: item.as_posix()):
+            if not path.is_file():
+                continue
+            relative = path.relative_to(case_dir).as_posix()
+            stat = path.stat()
+            size = stat.st_size
+            mtime_ns = stat.st_mtime_ns
+            old = previous_files.get(relative, {})
+            if (
+                old.get("size") == size
+                and old.get("mtime_ns") == mtime_ns
+                and isinstance(old.get("sha256"), str)
+            ):
+                checksum = old["sha256"]
+            else:
+                file_digest = hashlib.sha256()
+                with path.open("rb") as stream:
+                    while chunk := stream.read(1024 * 1024):
+                        file_digest.update(chunk)
+                checksum = file_digest.hexdigest()
+            files.append(
+                {
+                    "path": relative,
+                    "size": size,
+                    "mtime_ns": mtime_ns,
+                    "sha256": checksum,
+                }
+            )
+            digest.update(relative.encode("utf-8"))
+            digest.update(b"\0")
+            digest.update(str(size).encode("ascii"))
+            digest.update(b"\0")
+            digest.update(checksum.encode("ascii"))
+            digest.update(b"\n")
+    return {
+        "schema": "openfoam-reader-materials/v1",
+        "directories": directories,
+        "digest": digest.hexdigest(),
+        "files": files,
+    }
+
+
+def load_reader_materials_manifest(case_dir: Path) -> Dict[str, Any] | None:
+    path = case_paths(case_dir)["reader_materials"]
+    if not path.is_file():
+        return None
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return value if value.get("schema") == "openfoam-reader-materials/v1" else None
+
+
+def save_reader_materials_manifest(case_dir: Path, value: Dict[str, Any]) -> None:
+    _atomic_json(case_paths(case_dir)["reader_materials"], value)
 
 
 def append_event(case_dir: Path, event: Dict[str, Any]) -> Dict[str, Any]:

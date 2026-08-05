@@ -39,6 +39,16 @@ READER_DIRECTORIES=("references/papers" "references/datasets")
 `SOLVER_WORKSPACE`。同时在 `request.md`/`adjustment.md` 写明分析目标。任务结束后建议恢复
 `READER_ENABLED=false`；关闭时目录配置保持休眠，不会唤醒 reader。
 
+首次任务启用 reader 时会先主动分析一次。后续 `submit_adjustment.sh` 即使仍保持
+`READER_ENABLED=true`，也只有以下情况会在 coder 前主动调用 reader：
+
+- 获准目录的文件集合或文件内容 SHA-256 指纹与 reader 上次实际调用时不同。
+- `adjustment.md` 中明确设置 `READER_REQUEST: true`。
+
+材料未变且指令为 `false` 时，adjustment 直接从 coder 开始，不产生首次 reader 模型调用。
+coder/analyzer 后续返回 `need_evidence` 时仍可唤醒 reader。内容指纹保存在
+`task/reader-materials.json`，每次 reader 实际调用都会刷新；检测过程本身不调用模型。
+
 然后在本目录执行对应脚本：
 
 | 操作 | 脚本 | 是否有外部副作用 |

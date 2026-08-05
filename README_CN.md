@@ -158,6 +158,10 @@ READER_DIRECTORIES=("references/papers" "references/datasets")
 reader 通过 `task/evidence/*.json` 向其他 Agent 提供证据，并将高可读记录追加到
 `task/reader_report.md`。每项结论必须指出材料相对路径及页、节、图、表、公式、行、列或键。
 
+首次任务启用 reader 时会主动分析。后续 adjustment 默认不重复读取未变化的材料；只有资料目录
+内容指纹发生变化，或在 `adjustment.md` 设置 `READER_REQUEST: true`，才在 coder 前主动调用。
+这不会影响 coder/analyzer 通过 `need_evidence` 按需唤醒 reader。指纹检测不调用模型。
+
 ## 运行期能力
 
 时间步审查默认只提出建议：
@@ -186,6 +190,7 @@ CASE/
     ├── evidence/           # reader 机器证据包
     ├── history.md          # 仅供人类阅读
     ├── reader_report.md    # 仅供人类阅读
+    ├── reader-materials.json # reader 资料目录内容指纹
     ├── runs.jsonl          # watcher 生命周期事件
     ├── workflow.json       # 算例工作流配置
     └── *.sqlite3           # checkpoint 和 run 状态

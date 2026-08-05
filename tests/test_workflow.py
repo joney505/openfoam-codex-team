@@ -22,6 +22,8 @@ from openfoam_team.storage import (
     append_history,
     initialize_case,
     load_config,
+    reader_materials_manifest,
+    save_reader_materials_manifest,
     validate_reader_directories,
 )
 from openfoam_team.submission import list_submissions, queue_submission, run_job
@@ -38,6 +40,7 @@ from openfoam_team.workflow import (
     _invoke_persistent,
     build_workflow,
     continue_after_run,
+    plan_reader_entry,
 )
 
 
@@ -386,6 +389,53 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(evidence["requester"], "human")
             self.assertNotIn("task/reader_report.md", backend.reader_prompt.split("获准读取的目录：", 1)[1].splitlines()[0])
 
+    def test_adjustment_reader_entry_requires_change_or_human_directive(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            references = case / "references"
+            references.mkdir()
+            paper = references / "paper.md"
+            paper.write_text("baseline evidence\n")
+
+            invoke, reason = plan_reader_entry(
+                case, "initial task", ["references"], False
+            )
+            self.assertTrue(invoke)
+            self.assertEqual(reason, "initial_submission")
+            self.assertFalse((case / "task" / "reader-materials.json").exists())
+
+            save_reader_materials_manifest(
+                case, reader_materials_manifest(case, ["references"])
+            )
+
+            invoke, reason = plan_reader_entry(
+                case, "ordinary adjustment", ["references"], True
+            )
+            self.assertFalse(invoke)
+            self.assertEqual(reason, "materials_unchanged")
+
+            paper.write_text("changed evidence\n")
+            invoke, reason = plan_reader_entry(
+                case, "ordinary adjustment", ["references"], True
+            )
+            self.assertTrue(invoke)
+            self.assertEqual(reason, "materials_changed")
+
+            invoke, reason = plan_reader_entry(
+                case,
+                "READER_REQUEST: true\n请重新提取对比数据。",
+                ["references"],
+                True,
+            )
+            self.assertTrue(invoke)
+            self.assertEqual(reason, "human_requested")
+
+            with self.assertRaisesRegex(ValueError, "requires at least one"):
+                plan_reader_entry(
+                    case, "READER_REQUEST: true", [], True
+                )
+
     def test_reader_directories_reject_protected_and_symlink_content(self):
         with tempfile.TemporaryDirectory() as temp:
             case = Path(temp)
@@ -480,6 +530,7 @@ class WorkflowTests(unittest.TestCase):
             evidence = json.loads(evidence_path.read_text())
             self.assertEqual(evidence["requester"], "coder")
             self.assertIn("第 12 行", (case / "task" / "reader_report.md").read_text())
+            self.assertTrue((case / "task" / "reader-materials.json").is_file())
 
     def test_incomplete_reader_evidence_is_blocked_and_recorded(self):
         class IncompleteReaderBackend:
@@ -558,6 +609,36 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(event["reader_directories"], ["references"])
             self.assertTrue(popen.call_args.kwargs["start_new_session"])
             self.assertEqual(popen.call_args.kwargs["stdin"], subprocess.DEVNULL)
+
+            save_reader_materials_manifest(
+                case, reader_materials_manifest(case, ["references"])
+            )
+            with patch(
+                "openfoam_team.submission.subprocess.Popen", return_value=process
+            ):
+                adjusted = queue_submission(
+                    case,
+                    "ordinary adjustment",
+                    schema,
+                    3,
+                    None,
+                    60,
+                    False,
+                    ["references"],
+                    True,
+                )
+            adjusted_job = next(
+                item
+                for item in list_submissions(case)
+                if item["task_id"] == adjusted["task_id"]
+            )
+            self.assertTrue(adjusted_job["is_adjustment"])
+            self.assertFalse(adjusted_job["reader_initial_call"])
+            self.assertEqual(adjusted_job["reader_trigger"], "materials_unchanged")
+            adjusted_event = json.loads(
+                (case / "task" / "events.jsonl").read_text().splitlines()[-1]
+            )
+            self.assertEqual(adjusted_event["to"], "coder")
 
     def test_submission_worker_completes_job_and_serializes_case_workflows(self):
         with tempfile.TemporaryDirectory() as temp:

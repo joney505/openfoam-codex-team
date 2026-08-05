@@ -2,6 +2,9 @@
 
 <!-- EDIT_REQUIRED：填写本轮调整内容后删除本行，提交脚本才会继续。 -->
 
+<!-- 默认 false。只有本次调整需要 reader 主动重读材料时改为 true。 -->
+READER_REQUEST: false
+
 关联的上一轮任务或 run ID：
 
 观察到的问题：

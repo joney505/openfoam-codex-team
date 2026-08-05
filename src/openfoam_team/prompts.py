@@ -7,8 +7,8 @@ from typing import Any, Dict, List
 COMMON = """
 你是 WSL2 内 OpenFOAM 工作流中的 {role} agent。工作根目录就是算例目录，禁止离开该目录。
 机器间通信使用 task/events.jsonl 和其中引用的 task/evidence/*.json。
-绝对不要读取、搜索、解析或引用 task/history.md 或 task/reader_report.md；它们只供人类阅读。
-不要编辑 task/events.jsonl、task/evidence/、task/history.md、task/reader_report.md 或 task/workflow.json；编排器会根据你的结构化结果代为追加。
+绝对不要读取、搜索、解析或引用 task/history.md、task/reader_report.md 或 task/reader-materials.json；前两者只供人类阅读，后者只供编排器判断资料变化。
+不要编辑 task/events.jsonl、task/evidence/、task/history.md、task/reader_report.md、task/reader-materials.json 或 task/workflow.json；编排器会根据你的结构化结果代为追加。
 所有 OpenFOAM 命令产生的 stdout/stderr 日志必须写入 log/，不得把求解日志散落到算例根目录。
 只报告实际完成的操作，不虚构文件、命令或计算结果。最终输出必须严格匹配给定 JSON Schema。
 当前任务 ID：{task_id}

@@ -19,7 +19,7 @@ from .storage import (
     now_iso,
     validate_reader_directories,
 )
-from .workflow import append_request_event, empty_result, submit
+from .workflow import append_request_event, empty_result, plan_reader_entry, submit
 
 
 def queue_submission(
@@ -31,6 +31,7 @@ def queue_submission(
     run_timeout: Optional[int],
     compile_allowed: bool,
     reader_directories: Optional[list[str]] = None,
+    is_adjustment: bool = False,
 ) -> Dict[str, Any]:
     case_dir = case_dir.resolve()
     if not case_dir.is_dir():
@@ -42,6 +43,9 @@ def queue_submission(
         raise ValueError("Submission request must not be empty")
     reader_directories = validate_reader_directories(
         case_dir, reader_directories or [], config["solver_workspace"]
+    )
+    reader_initial_call, reader_trigger = plan_reader_entry(
+        case_dir, request, reader_directories, is_adjustment
     )
     paths = case_paths(case_dir)
     paths["runtime"].mkdir(parents=True, exist_ok=True)
@@ -71,6 +75,9 @@ def queue_submission(
             "run_timeout": run_timeout,
             "compile_allowed": compile_allowed,
             "reader_directories": reader_directories,
+            "is_adjustment": is_adjustment,
+            "reader_initial_call": reader_initial_call,
+            "reader_trigger": reader_trigger,
             "status": "queued",
             "worker_pid": None,
             "created_at": now_iso(),
@@ -80,7 +87,14 @@ def queue_submission(
             "log_path": str(log_path.relative_to(case_dir)),
         }
         _write_job(job_path, job)
-        append_request_event(case_dir, task_id, request, reader_directories)
+        append_request_event(
+            case_dir,
+            task_id,
+            request,
+            reader_directories,
+            reader_initial_call,
+            reader_trigger,
+        )
         try:
             with log_path.open("a", encoding="utf-8") as stream:
                 process = subprocess.Popen(
@@ -147,6 +161,9 @@ def run_job(job_path: Path, lock_fd: int) -> int:
             task_id=job["task_id"],
             record_request=False,
             reader_directories=job.get("reader_directories", []),
+            is_adjustment=job.get("is_adjustment", False),
+            reader_initial_call=job.get("reader_initial_call"),
+            reader_trigger=job.get("reader_trigger", ""),
         )
         job.update(
             status="completed",

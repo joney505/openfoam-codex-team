@@ -251,6 +251,7 @@ require_workflow_contract() {
 
 submit_request_file() {
     local request_file=$1
+    local submission_kind=${2:-initial}
     request_file=$(resolve_script_file "$request_file")
     [[ -s "$request_file" ]] || die "需求文件不存在或为空: $request_file"
     if grep -q 'EDIT_REQUIRED' "$request_file"; then
@@ -264,6 +265,11 @@ submit_request_file() {
         --run-timeout "$RUN_TIMEOUT"
         --detach
     )
+    if [[ "$submission_kind" == "adjustment" ]]; then
+        submit_args+=(--adjustment)
+    elif [[ "$submission_kind" != "initial" ]]; then
+        die "未知提交类型: $submission_kind"
+    fi
     [[ -z "$MODEL" ]] || submit_args+=(--model "$MODEL")
     [[ "$ALLOW_SOLVER_COMPILE" != "true" ]] || \
         submit_args+=(--allow-solver-compile)
