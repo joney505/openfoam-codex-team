@@ -166,6 +166,33 @@ def ensure_force_coeffs(
     }
 
 
+def validate_force_coeffs_configuration(
+    *,
+    patches: Sequence[str],
+    rho_inf: float,
+    u_inf: float,
+    area_ref: float,
+    length_ref: float,
+    center_of_rotation: Sequence[float],
+    lift_direction: Sequence[float],
+    drag_direction: Sequence[float],
+    pitch_axis: Sequence[float],
+    write_interval: int = 1,
+) -> None:
+    _validate_configuration(
+        patches,
+        rho_inf,
+        u_inf,
+        area_ref,
+        length_ref,
+        center_of_rotation,
+        lift_direction,
+        drag_direction,
+        pitch_axis,
+        write_interval,
+    )
+
+
 def collect_force_coeff_metrics(
     case_dir: Path,
     window_samples: int,

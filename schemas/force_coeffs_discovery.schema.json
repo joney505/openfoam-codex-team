@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "status", "summary", "patches", "rho_inf", "u_inf", "area_ref",
+    "length_ref", "center", "lift_direction", "drag_direction",
+    "pitch_axis", "confidence", "evidence", "calculations", "risks",
+    "ambiguous_parameters", "candidates"
+  ],
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": ["ready", "approved", "needs_confirmation", "blocked"]
+    },
+    "summary": {"type": "string"},
+    "patches": {"type": "array", "items": {"type": "string"}},
+    "rho_inf": {"type": ["number", "null"]},
+    "u_inf": {"type": ["number", "null"]},
+    "area_ref": {"type": ["number", "null"]},
+    "length_ref": {"type": ["number", "null"]},
+    "center": {
+      "anyOf": [
+        {"type": "null"},
+        {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
+      ]
+    },
+    "lift_direction": {
+      "anyOf": [
+        {"type": "null"},
+        {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
+      ]
+    },
+    "drag_direction": {
+      "anyOf": [
+        {"type": "null"},
+        {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
+      ]
+    },
+    "pitch_axis": {
+      "anyOf": [
+        {"type": "null"},
+        {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
+      ]
+    },
+    "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
+    "evidence": {"type": "array", "items": {"type": "string"}},
+    "calculations": {"type": "array", "items": {"type": "string"}},
+    "risks": {"type": "array", "items": {"type": "string"}},
+    "ambiguous_parameters": {"type": "array", "items": {"type": "string"}},
+    "candidates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["parameter", "value", "basis", "risk"],
+        "properties": {
+          "parameter": {"type": "string"},
+          "value": {"type": "string"},
+          "basis": {"type": "string"},
+          "risk": {"type": "string"}
+        }
+      }
+    }
+  }
+}

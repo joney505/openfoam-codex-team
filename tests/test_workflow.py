@@ -19,6 +19,7 @@ from openfoam_team.force_coeffs import (
     detect_force_coeffs_capability,
     parse_force_coefficients,
 )
+from openfoam_team.force_discovery import discover_force_coeffs
 from openfoam_team.guard import RunnerGuard
 from openfoam_team.run_store import RunStore
 from openfoam_team.service import make_service_files
@@ -196,6 +197,42 @@ class FakeTimestepBackend:
         raise AssertionError(f"unexpected role: {role}")
 
 
+def force_discovery_result(status="ready"):
+    return {
+        "status": status,
+        "summary": "cylinder references derived from case geometry",
+        "patches": ["cylinder"],
+        "rho_inf": 998.2,
+        "u_inf": 5.0,
+        "area_ref": 0.02,
+        "length_ref": 0.1,
+        "center": [0.0, 0.0, 0.0],
+        "lift_direction": [0.0, 1.0, 0.0],
+        "drag_direction": [1.0, 0.0, 0.0],
+        "pitch_axis": [0.0, 0.0, 1.0],
+        "confidence": "high",
+        "evidence": ["constant/polyMesh/boundary: cylinder is a wall patch"],
+        "calculations": ["Aref = diameter 0.1 m * span 0.2 m = 0.02 m2"],
+        "risks": [],
+        "ambiguous_parameters": [],
+        "candidates": [],
+    }
+
+
+class FakeForceDiscoveryBackend:
+    def __init__(self, analyzer=None, coder=None):
+        self.analyzer = analyzer or force_discovery_result()
+        self.coder = coder or {**force_discovery_result(), "status": "approved"}
+        self.roles = []
+
+    def invoke(self, role, case_dir, prompt):
+        self.roles.append(role)
+        return dict(self.analyzer if role == "analyzer" else self.coder)
+
+    def invoke_read_only(self, role, case_dir, prompt):
+        return self.invoke(role, case_dir, prompt)
+
+
 class WorkflowTests(unittest.TestCase):
     def test_trace_audit_reads_only_executed_command(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -245,6 +282,7 @@ class WorkflowTests(unittest.TestCase):
         expected = {
             "agent_status.sh",
             "check_environment.sh",
+            "discover_force_coeffs.sh",
             "initialize.sh",
             "install_recovery_service.sh",
             "list_runs.sh",
@@ -271,6 +309,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('CLEAN_SCRIPT="clean_case.sh"', workflow_config)
         self.assertIn("READER_ENABLED=false", workflow_config)
         self.assertIn("READER_DIRECTORIES=()", workflow_config)
+        self.assertIn("FORCE_COEFFS_AUTO_DISCOVER=false", workflow_config)
         self.assertIn('ADJUSTMENT_TARGET_AGENT="auto"', workflow_config)
         self.assertIn("auto、coder、analyzer、reader", workflow_config)
         self.assertIn("--detach", (scripts / "_common.sh").read_text())
@@ -285,6 +324,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('"openfoam-team=openfoam_team.cli:main"', setup_compat)
         self.assertIn("EDIT_REQUIRED", (scripts / "request.md").read_text())
         self.assertIn("EDIT_REQUIRED", (scripts / "adjustment.md").read_text())
+        force_schema = json.loads(
+            (root / "schemas" / "force_coeffs_discovery.schema.json").read_text()
+        )
+        self.assertIn("ambiguous_parameters", force_schema["required"])
 
     def test_routes(self):
         self.assertEqual(_destination("coder", "ready_for_run"), "runnner")
@@ -1234,6 +1277,77 @@ class WorkflowTests(unittest.TestCase):
             self.assertTrue(esi["supported"])
             self.assertEqual(esi["family"], "openfoam-com")
             self.assertFalse(unknown["supported"])
+
+    def test_force_coeffs_discovery_requires_unambiguous_coder_approval(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            capability = {
+                "supported": True,
+                "family": "foundation",
+                "version": "10",
+                "library": "/opt/libforces.so",
+                "reason": "supported",
+            }
+            backend = FakeForceDiscoveryBackend()
+            configured = {
+                "status": "configured_live",
+                "changed": True,
+                "log_file": "log/force-config.log",
+            }
+            with (
+                patch(
+                    "openfoam_team.force_discovery.detect_force_coeffs_capability",
+                    return_value=capability,
+                ),
+                patch(
+                    "openfoam_team.force_discovery.ensure_force_coeffs",
+                    return_value=configured,
+                ) as ensure,
+            ):
+                result_value = discover_force_coeffs(
+                    case, configure=True, backend=backend
+                )
+            self.assertEqual(backend.roles, ["analyzer", "coder"])
+            self.assertTrue(result_value["configured"])
+            self.assertEqual(ensure.call_args.kwargs["patches"], ["cylinder"])
+            self.assertEqual(ensure.call_args.kwargs["area_ref"], 0.02)
+            history = (case / "task" / "history.md").read_text()
+            self.assertIn("选定参数", history)
+            self.assertIn("Aref = diameter", history)
+
+            ambiguous = force_discovery_result("needs_confirmation")
+            ambiguous["summary"] = "reference area is not unique"
+            ambiguous["area_ref"] = None
+            ambiguous["ambiguous_parameters"] = ["area_ref"]
+            ambiguous["candidates"] = [
+                {
+                    "parameter": "area_ref",
+                    "value": "0.02",
+                    "basis": "actual span",
+                    "risk": "may differ from unit-span literature convention",
+                }
+            ]
+            backend = FakeForceDiscoveryBackend(analyzer=ambiguous)
+            with (
+                patch(
+                    "openfoam_team.force_discovery.detect_force_coeffs_capability",
+                    return_value=capability,
+                ),
+                patch(
+                    "openfoam_team.force_discovery.ensure_force_coeffs"
+                ) as ensure,
+            ):
+                result_value = discover_force_coeffs(
+                    case, configure=True, backend=backend
+                )
+            self.assertEqual(result_value["status"], "needs_confirmation")
+            self.assertEqual(backend.roles, ["analyzer"])
+            ensure.assert_not_called()
+            self.assertIn(
+                "待人类确认：area_ref",
+                (case / "task" / "history.md").read_text(),
+            )
 
     def test_force_coeffs_parser_supports_foundation_and_esi_headers(self):
         with tempfile.TemporaryDirectory() as temp:

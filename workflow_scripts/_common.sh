@@ -43,6 +43,7 @@ fi
 : "${TIMESTEP_AUTO_VERIFY:=true}"
 : "${TIMESTEP_AUTO_ROLLBACK:=true}"
 : "${FORCE_COEFFS_REVIEW:=true}"
+: "${FORCE_COEFFS_AUTO_DISCOVER:=false}"
 : "${FORCE_COEFFS_CONFIGURE:=false}"
 : "${FORCE_COEFFS_RHO_INF:=}"
 : "${FORCE_COEFFS_U_INF:=}"
@@ -98,7 +99,12 @@ validate_config() {
     validate_boolean TIMESTEP_AUTO_VERIFY "$TIMESTEP_AUTO_VERIFY"
     validate_boolean TIMESTEP_AUTO_ROLLBACK "$TIMESTEP_AUTO_ROLLBACK"
     validate_boolean FORCE_COEFFS_REVIEW "$FORCE_COEFFS_REVIEW"
+    validate_boolean FORCE_COEFFS_AUTO_DISCOVER "$FORCE_COEFFS_AUTO_DISCOVER"
     validate_boolean FORCE_COEFFS_CONFIGURE "$FORCE_COEFFS_CONFIGURE"
+    if [[ "$FORCE_COEFFS_AUTO_DISCOVER" == "true" ]]; then
+        [[ "$FORCE_COEFFS_REVIEW" == "true" ]] || \
+            die "FORCE_COEFFS_AUTO_DISCOVER=true 时必须启用 FORCE_COEFFS_REVIEW。"
+    fi
     case "$ADJUSTMENT_TARGET_AGENT" in
         auto|coder|analyzer|reader) ;;
         *) die "ADJUSTMENT_TARGET_AGENT 只能是 auto、coder、analyzer 或 reader；禁止直接指定 runnner。" ;;
@@ -123,18 +129,24 @@ validate_config() {
     if [[ "$FORCE_COEFFS_CONFIGURE" == "true" ]]; then
         [[ "$FORCE_COEFFS_REVIEW" == "true" ]] || \
             die "FORCE_COEFFS_CONFIGURE=true 时必须启用 FORCE_COEFFS_REVIEW。"
-        [[ ${#FORCE_COEFFS_PATCHES[@]} -gt 0 ]] || \
-            die "启用 forceCoeffs 配置时必须填写 FORCE_COEFFS_PATCHES。"
+        if [[ "$FORCE_COEFFS_AUTO_DISCOVER" != "true" ]]; then
+            [[ ${#FORCE_COEFFS_PATCHES[@]} -gt 0 ]] || \
+                die "手工配置 forceCoeffs 时必须填写 FORCE_COEFFS_PATCHES。"
+        fi
         local vector_name
         for vector_name in FORCE_COEFFS_CENTER FORCE_COEFFS_LIFT_DIR \
             FORCE_COEFFS_DRAG_DIR FORCE_COEFFS_PITCH_AXIS; do
             local -n vector_ref="$vector_name"
-            [[ ${#vector_ref[@]} -eq 3 ]] || die "$vector_name 必须包含 3 个数值。"
+            if [[ "$FORCE_COEFFS_AUTO_DISCOVER" != "true" || ${#vector_ref[@]} -gt 0 ]]; then
+                [[ ${#vector_ref[@]} -eq 3 ]] || die "$vector_name 必须包含 3 个数值。"
+            fi
         done
         local scalar_name
         for scalar_name in FORCE_COEFFS_RHO_INF FORCE_COEFFS_U_INF \
             FORCE_COEFFS_AREA_REF FORCE_COEFFS_LENGTH_REF; do
-            [[ -n "${!scalar_name}" ]] || die "$scalar_name 不能为空。"
+            if [[ "$FORCE_COEFFS_AUTO_DISCOVER" != "true" ]]; then
+                [[ -n "${!scalar_name}" ]] || die "$scalar_name 不能为空。"
+            fi
         done
     fi
     validate_relative_path SOLVER_WORKSPACE "$SOLVER_WORKSPACE"

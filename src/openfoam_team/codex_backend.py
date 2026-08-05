@@ -21,13 +21,27 @@ class CodexCliBackend:
         self.model = model
 
     def invoke(self, role: str, case_dir: Path, prompt: str) -> Dict[str, Any]:
+        return self._invoke(role, case_dir, prompt, read_only=False)
+
+    def invoke_read_only(
+        self, role: str, case_dir: Path, prompt: str
+    ) -> Dict[str, Any]:
+        return self._invoke(role, case_dir, prompt, read_only=True)
+
+    def _invoke(
+        self, role: str, case_dir: Path, prompt: str, *, read_only: bool
+    ) -> Dict[str, Any]:
         runtime = case_paths(case_dir)["runtime"]
         run_id = uuid.uuid4().hex
         output_path = runtime / f"{run_id}-{role}-result.json"
         trace_path = runtime / f"{run_id}-{role}-codex.jsonl"
         local_tmp = runtime / "tmp"
         local_tmp.mkdir(exist_ok=True)
-        sandbox = "read-only" if role in {"analyzer", "reader"} else "workspace-write"
+        sandbox = (
+            "read-only"
+            if read_only or role in {"analyzer", "reader"}
+            else "workspace-write"
+        )
         command = [
             "codex",
             "exec",

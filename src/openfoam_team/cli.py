@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from .agent_status import human_status
+from .force_discovery import discover_force_coeffs
 from .run_store import RunStore
 from .service import make_service_files
 from .storage import initialize_case, load_config, validate_case_relative
@@ -150,6 +151,23 @@ def parser() -> argparse.ArgumentParser:
     timestep.add_argument("--force-pitch-axis", nargs=3, type=float)
     timestep.add_argument("--force-write-interval", type=int, default=1)
     timestep.add_argument("--force-window-samples", type=int, default=200)
+    force_discovery = commands.add_parser(
+        "force-coeffs-discover",
+        help="have analyzer derive and coder review case-specific forceCoeffs inputs",
+    )
+    force_discovery.add_argument("--case", required=True, type=Path)
+    force_discovery.add_argument("--configure", action="store_true")
+    force_discovery.add_argument("--model")
+    force_discovery.add_argument("--force-patch", action="append", default=[])
+    force_discovery.add_argument("--force-rho-inf", type=float)
+    force_discovery.add_argument("--force-u-inf", type=float)
+    force_discovery.add_argument("--force-area-ref", type=float)
+    force_discovery.add_argument("--force-length-ref", type=float)
+    force_discovery.add_argument("--force-center", nargs=3, type=float)
+    force_discovery.add_argument("--force-lift-dir", nargs=3, type=float)
+    force_discovery.add_argument("--force-drag-dir", nargs=3, type=float)
+    force_discovery.add_argument("--force-pitch-axis", nargs=3, type=float)
+    force_discovery.add_argument("--force-write-interval", type=int, default=1)
     return result
 
 
@@ -226,6 +244,30 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                 indent=2,
             )
         )
+        return
+    if args.command == "force-coeffs-discover":
+        overrides = {
+            "patches": args.force_patch,
+            "rho_inf": args.force_rho_inf,
+            "u_inf": args.force_u_inf,
+            "area_ref": args.force_area_ref,
+            "length_ref": args.force_length_ref,
+            "center": args.force_center,
+            "lift_direction": args.force_lift_dir,
+            "drag_direction": args.force_drag_dir,
+            "pitch_axis": args.force_pitch_axis,
+        }
+        try:
+            value = discover_force_coeffs(
+                case_dir,
+                configure=args.configure,
+                overrides=overrides,
+                write_interval=args.force_write_interval,
+                model=args.model,
+            )
+        except (KeyError, OSError, ValueError, RuntimeError) as exc:
+            raise SystemExit(str(exc)) from exc
+        print(json.dumps(value, ensure_ascii=False, indent=2))
         return
     if args.command == "timestep-review":
         try:

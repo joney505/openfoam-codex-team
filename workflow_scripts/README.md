@@ -72,6 +72,7 @@ ALLOW_SOLVER_COMPILE=true
 | 提交首次任务 | `./submit_task.sh` | 持久化请求并启动后台 Agent worker，随后返回 |
 | 提交调整任务 | `./submit_adjustment.sh` | 持久化调整并启动后台 Agent worker，随后返回 |
 | 评估或应用运行中时间步设置 | `./review_timestep.sh` | 默认只建议；启用应用后修改 controlDict |
+| 发现或授权配置 forceCoeffs 参数 | `./discover_force_coeffs.sh` | 默认只报告；双重授权后可修改 controlDict |
 | 查看当前 Agent、等待对象、下一目标和计算摘要 | `./agent_status.sh` | 否 |
 | 兼容的状态摘要入口 | `./show_status.sh` | 否；输出同 `agent_status.sh` |
 | 查看全部或指定 run | `./list_runs.sh` | 否 |
@@ -139,10 +140,36 @@ TIMESTEP_FIXED_DELTA_T="0.0001"
 `adjustTimeStep no`。人类固定值优先，但不能绕过硬边界和语法检查。若仅需意见，保持
 `TIMESTEP_APPLY=false`。
 
+## forceCoeffs 参数发现与配置
+
 `FORCE_COEFFS_REVIEW=true` 时先识别 Foundation/ESI 发行版并检查本机 `libforces.so` 中的
-`forceCoeffs` 注册符号；能力不足就跳过。`FORCE_COEFFS_CONFIGURE=true` 只有在参考密度、
-速度、面积、长度、方向和 patches 全部填写且 `runTimeModifiable=true` 时才热加入
-`forceCoeffsReview`，无需停止求解。laminar、RAS、LES 均可审查；若日志包含拉格朗日数据，
-还分析颗粒 Courant 数、parcel 数量/质量和跟踪失败。单次窗口不构成时间步独立性证明。
+`forceCoeffs` 注册符号；能力不足就跳过。首次建议只授权发现：
+
+```bash
+FORCE_COEFFS_AUTO_DISCOVER=true
+FORCE_COEFFS_CONFIGURE=false
+./discover_force_coeffs.sh
+```
+
+analyzer 只读检查算例，自动提取可唯一确定的 patch、参考密度/速度/面积/长度、中心和方向；不唯一
+参数会连同候选、证据位置、计算过程和风险写入 `task/history.md` 与 `task/events.jsonl`，且不会调用
+coder 或修改文件。确认候选后，将需要锁定的非空值填入 `workflow.local.conf`；这些值会成为 Agent
+不得改变的人工覆盖。随后显式授权配置并重跑：
+
+```bash
+FORCE_COEFFS_AUTO_DISCOVER=true
+FORCE_COEFFS_CONFIGURE=true
+./discover_force_coeffs.sh
+```
+
+只有 analyzer 返回无歧义、高置信且有证据/计算的参数集，coder 以只读权限原样审核通过，并通过
+编排器确定性校验，才会修改 `system/controlDict`。强可压缩、变密度、反应流或多相算例若不适合
+当前固定 `rho rhoInf` 定义，会阻止自动配置。发现模式产生一次模型调用；配置模式在参数合格时
+通常产生两次调用。自动发现默认关闭，因此不执行脚本时没有额外模型消耗。
+
+活动计算可保持运行，但热配置要求 `runTimeModifiable=true`；否则返回 `restart_required`。
+`review_timestep.sh` 不会自行重复参数发现，应先执行本脚本，再做时间步审查。laminar、RAS、LES
+均可审查；若日志包含拉格朗日数据，还分析颗粒 Courant 数、parcel 数量/质量和跟踪失败。单次
+窗口不构成时间步独立性证明。
 
 不要使用 `. script.sh` 或 `source script.sh`，应直接执行 `./script.sh`。

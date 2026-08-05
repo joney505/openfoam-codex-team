@@ -135,6 +135,7 @@ OpenFOAM run。`show_status.sh` 是兼容入口，输出与它相同；`monitor.
 | 首次任务 | 编辑 `request.md`，执行 `./submit_task.sh` |
 | 后续调整 | 编辑 `adjustment.md`，执行 `./submit_adjustment.sh` |
 | 运行中时间步审查 | `./review_timestep.sh` |
+| 发现/配置 forceCoeffs 参数 | `./discover_force_coeffs.sh` |
 | 状态摘要 | `./agent_status.sh`（`show_status.sh` 为兼容别名） |
 | run 列表 | `./list_runs.sh` |
 | 持续监控 | `./monitor.sh` |
@@ -191,9 +192,13 @@ TIMESTEP_APPLY=false
 `workflow.local.conf` 中固定 `TIMESTEP_FIXED_MAX_CO` 或 `TIMESTEP_FIXED_DELTA_T`，两者不能
 同时填写。审查原则覆盖 laminar、RAS、LES，并在日志存在时检查拉格朗日颗粒稳定性。
 
-`FORCE_COEFFS_REVIEW=true` 时先探测 Foundation/ESI 能力，不支持则自动跳过。自动配置默认关闭；
-只有 patches、密度、速度、参考面积/长度、中心和方向均有依据时，才启用
-`FORCE_COEFFS_CONFIGURE=true`。完整规则见手册“运行期分析与调整”。
+`FORCE_COEFFS_REVIEW=true` 时先探测 Foundation/ESI 能力，不支持则自动跳过。需要 Agent 从算例
+提取参数时，先设置 `FORCE_COEFFS_AUTO_DISCOVER=true`、保持
+`FORCE_COEFFS_CONFIGURE=false`，再运行 `./discover_force_coeffs.sh`。analyzer 会记录可确定值；
+不唯一的量必须给出候选、计算过程、证据位置和风险，不会修改 `controlDict`。人类确认后可将非空
+参数写入 `workflow.local.conf` 作为强制覆盖，并设置 `FORCE_COEFFS_CONFIGURE=true` 再运行一次；
+只有无歧义、高置信且通过 coder 只读复核和编排器数值校验时才会配置。发现模式调用一次模型，
+获准配置且参数通过时通常再调用 analyzer 和 coder 各一次。完整规则见手册“运行期分析与调整”。
 
 ## 数据与安全边界
 
