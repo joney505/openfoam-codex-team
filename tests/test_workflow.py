@@ -25,6 +25,7 @@ from openfoam_team.run_store import RunStore
 from openfoam_team.log_policy import prune_workflow_logs
 from openfoam_team.log_analysis import analyze_existing_log, resolve_log_file
 from openfoam_team.solver_evidence import collect_solver_evidence, write_run_evidence
+from openfoam_team.postprocessing_evidence import collect_postprocessing_evidence
 from openfoam_team.service import make_service_files
 from openfoam_team.storage import (
     append_event,
@@ -1286,6 +1287,55 @@ class WorkflowTests(unittest.TestCase):
             self.assertTrue(evidence["coverage"]["coverage_limited"])
             self.assertLessEqual(
                 evidence["coverage"]["bytes_examined"], 4 * 1024 * 1024
+            )
+
+    def test_solver_evidence_aggregates_janaf_warning_storm(self):
+        with tempfile.TemporaryDirectory() as temp:
+            log = Path(temp) / "solver.log"
+            text = self._solver_steps(0, 4, 0.4, 1e-7)
+            text += (
+                "--> FOAM Warning :\n"
+                "attempt to use janafThermo<EquationOfState> out of temperature "
+                "range 200 -> 5000; T = 187.5\n"
+                "End\n"
+            )
+            log.write_text(text)
+            evidence = collect_solver_evidence(log, target_steps=4)
+            warnings = evidence["warnings"]
+            self.assertEqual(warnings["foam_warning_frames"], 1)
+            self.assertEqual(warnings["janaf_out_of_range"], 1)
+            self.assertEqual(warnings["janaf_below_range"], 1)
+            self.assertEqual(warnings["janaf_temperature_min"], 187.5)
+            self.assertEqual(
+                warnings["dominant_warning"], "janaf_temperature_out_of_range"
+            )
+
+    def test_postprocessing_evidence_selects_latest_segment_and_200_rows(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            old = case / "postProcessing" / "residualHistory" / "0"
+            latest = case / "postProcessing" / "residualHistory" / "0.1"
+            old.mkdir(parents=True)
+            latest.mkdir(parents=True)
+            (old / "residuals.dat").write_text("# Time p\n0 1\n")
+            rows = "# Time p Ux\n" + "".join(
+                f"{index / 1000:.3f} {1 / (index + 1):.8g} {2 / (index + 1):.8g}\n"
+                for index in range(250)
+            )
+            (latest / "residuals.dat").write_text(rows)
+            evidence = collect_postprocessing_evidence(case)
+            self.assertEqual(evidence["selected_datasets"], 1)
+            dataset = evidence["datasets"][0]
+            self.assertEqual(
+                dataset["path"],
+                "postProcessing/residualHistory/0.1/residuals.dat",
+            )
+            self.assertEqual(dataset["rows_found"], 200)
+            self.assertAlmostEqual(dataset["time_first"], 0.05)
+            self.assertAlmostEqual(dataset["time_last"], 0.249)
+            self.assertLess(
+                dataset["column_metrics"]["p"]["last"],
+                dataset["column_metrics"]["p"]["first"],
             )
 
     def test_run_evidence_includes_config_without_bulk_field_reads(self):

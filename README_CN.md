@@ -200,6 +200,13 @@ ANALYZER_LOG_FILE="log/run-<run_id>.log"
 `task/events.jsonl` 和 `task/history.md`。该入口不要求活动 run，不调用 runner/watcher，
 也不执行 OpenFOAM。脚本以前台方式等待 analyzer 返回，便于直接查看最终 JSON。
 
+证据包会流式聚合普通警告，不保存重复警告正文；当前支持统计 `FOAM Warning` 总数、JANAF
+温度越界次数、有效温度范围、实际温度最小/最大值和窗口频率。同时从 `postProcessing/` 中为
+每个 function object 选择最新数据段，最多读取 32 个紧凑表格，每个文件尾部最多 4 MiB、最近
+200 行，生成残差、质量流量、温度/压力/速度极值、yPlus 等列统计和最多 5 行末尾样本。压缩颗粒
+轨迹和原始场不会批量读取。瞬态可压缩算例的边界净质量流量不等于质量守恒误差，缺少域内质量
+累积率时 analyzer 必须明确这一限制。
+
 时间步审查默认只提出建议：
 
 ```bash

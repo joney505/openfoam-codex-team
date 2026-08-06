@@ -10,6 +10,7 @@ from statistics import median
 from typing import Any, Iterator, Optional
 
 from .log_policy import log_usage
+from .postprocessing_evidence import collect_postprocessing_evidence
 
 DEFAULT_MAX_SCAN_BYTES = 512 * 1024 * 1024
 READ_CHUNK_BYTES = 4 * 1024 * 1024
@@ -61,9 +62,12 @@ def collect_solver_evidence(
     fatal_markers: set[str] = set()
     controls_target: Optional[dict[str, Any]] = None
     bytes_examined = 0
+    warning_metrics = _new_warning_metrics()
+    target_reached = False
 
     for raw, bytes_examined in _reverse_lines(path, scan_floor, stat.st_size):
         stripped = raw.strip()
+        _consume_warning(warning_metrics, stripped)
         if stripped == b"End" or stripped.startswith(b"Finalising parallel run"):
             terminal_marker = True
         for name, pattern in FATAL_PATTERNS.items():
@@ -72,6 +76,8 @@ def collect_solver_evidence(
 
         time_match = re.match(rb"Time =\s*([^\s]+)", stripped)
         if time_match:
+            if target_reached:
+                break
             record = _finish_block(block, time_match.group(1))
             newest_complete = terminal_marker or (
                 record is not None and record.get("execution_time") is not None
@@ -80,7 +86,7 @@ def collect_solver_evidence(
                 records.append(record)
                 controls_target = record
                 if len(records) >= target_steps:
-                    break
+                    target_reached = True
             elif newest_block:
                 skipped_newest = True
             newest_block = False
@@ -94,10 +100,14 @@ def collect_solver_evidence(
         if co_match and controls_target is not None and controls_target["max_co"] is None:
             controls_target["mean_co"] = _float(co_match.group(1))
             controls_target["max_co"] = _float(co_match.group(2))
+            if target_reached and controls_target["delta_t"] is not None:
+                break
             continue
         dt_match = re.match(rb"deltaT\s*=\s*([0-9.eE+\-]+)", stripped)
         if dt_match and controls_target is not None and controls_target["delta_t"] is None:
             controls_target["delta_t"] = _float(dt_match.group(1))
+            if target_reached and controls_target["max_co"] is not None:
+                break
             continue
         _consume_line(block, stripped)
 
@@ -124,6 +134,7 @@ def collect_solver_evidence(
         },
         "terminal_marker": terminal_marker,
         "fatal_markers": sorted(fatal_markers),
+        "warnings": _finish_warning_metrics(warning_metrics, len(records)),
         "summary": summary,
         "records": records,
     }
@@ -188,6 +199,7 @@ def write_run_evidence(
         )
     }
     evidence["configuration"] = configuration_evidence(case_dir)
+    evidence["postprocessing"] = collect_postprocessing_evidence(case_dir)
     evidence["log_usage"] = log_usage(case_dir)
     evidence["analysis_limits"] = [
         "Only the bounded byte window and complete records listed here were examined.",
@@ -263,6 +275,76 @@ def _new_block() -> dict[str, Any]:
         },
         "function_metrics": {},
     }
+
+
+def _new_warning_metrics() -> dict[str, Any]:
+    return {
+        "foam_warning_frames": 0,
+        "janaf_out_of_range": 0,
+        "janaf_below_range": 0,
+        "janaf_above_range": 0,
+        "janaf_temperature_min": None,
+        "janaf_temperature_max": None,
+        "janaf_valid_min": None,
+        "janaf_valid_max": None,
+        "temperature_limit_messages": 0,
+    }
+
+
+def _consume_warning(metrics: dict[str, Any], line: bytes) -> None:
+    lower = line.lower()
+    if b"foam warning" in lower:
+        metrics["foam_warning_frames"] += 1
+    if b"limiting" in lower and b"temperature" in lower:
+        metrics["temperature_limit_messages"] += 1
+    match = re.search(
+        rb"attempt to use janafthermo.*?range\s+([0-9.eE+\-]+)\s*->\s*"
+        rb"([0-9.eE+\-]+).*?T\s*=\s*([0-9.eE+\-]+)",
+        line,
+        re.I,
+    )
+    if not match:
+        return
+    valid_min = _float(match.group(1))
+    valid_max = _float(match.group(2))
+    observed = _float(match.group(3))
+    metrics["janaf_out_of_range"] += 1
+    if valid_min is None or valid_max is None or observed is None:
+        return
+    metrics["janaf_valid_min"] = valid_min
+    metrics["janaf_valid_max"] = valid_max
+    if observed < valid_min:
+        metrics["janaf_below_range"] += 1
+    if observed > valid_max:
+        metrics["janaf_above_range"] += 1
+    current_min = metrics["janaf_temperature_min"]
+    current_max = metrics["janaf_temperature_max"]
+    metrics["janaf_temperature_min"] = (
+        observed if current_min is None else min(current_min, observed)
+    )
+    metrics["janaf_temperature_max"] = (
+        observed if current_max is None else max(current_max, observed)
+    )
+
+
+def _finish_warning_metrics(metrics: dict[str, Any], steps: int) -> dict[str, Any]:
+    result = dict(metrics)
+    result["other_warning_frames_estimate"] = max(
+        0, metrics["foam_warning_frames"] - metrics["janaf_out_of_range"]
+    )
+    result["janaf_warnings_per_time_marker"] = (
+        metrics["janaf_out_of_range"] / steps if steps else None
+    )
+    result["warning_rate_basis"] = (
+        "bounded_window_time_markers; first and last byte-window blocks may be partial"
+    )
+    result["dominant_warning"] = (
+        "janaf_temperature_out_of_range"
+        if metrics["janaf_out_of_range"]
+        and metrics["janaf_out_of_range"] >= metrics["foam_warning_frames"] * 0.9
+        else None
+    )
+    return result
 
 
 def _consume_line(block: dict[str, Any], line: bytes) -> None:

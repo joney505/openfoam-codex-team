@@ -16,6 +16,7 @@ from .solver_evidence import (
     find_solver_log,
 )
 from .log_policy import log_usage
+from .postprocessing_evidence import collect_postprocessing_evidence
 from .storage import append_event, append_history, case_paths, load_config
 
 
@@ -209,6 +210,7 @@ def _write_evidence(
         "kind": "existing_log",
     }
     evidence["configuration"] = configuration_evidence(case_dir)
+    evidence["postprocessing"] = collect_postprocessing_evidence(case_dir)
     evidence["log_usage"] = log_usage(case_dir)
     evidence["analysis_limits"] = [
         "Only the bounded byte window and complete records listed here were examined.",
@@ -240,10 +242,14 @@ def _analysis_prompt(
 唯一首选证据：{evidence_file}
 覆盖信息：{json.dumps(coverage, ensure_ascii=False)}
 
-必须读取证据 JSON，并依据其中 records、summary、configuration、fatal_markers、terminal_marker 和
-coverage 给出证据、异常、可能原因、风险、建议修改位置及验证步骤。laminar、RAS、LES 均检查载流
+必须读取证据 JSON，并依据其中 records、summary、warnings、postprocessing、configuration、
+fatal_markers、terminal_marker 和 coverage 给出证据、异常、可能原因、风险、建议修改位置及验证步骤。
+postprocessing 是每个 function object 最新紧凑数据段最近最多 200 行的确定性统计，可用于补足大日志
+覆盖不足，但不得把 function object 的写出间隔误称为逐时间步数据。laminar、RAS、LES 均检查载流
 相 Courant 数、残差趋势、连续性和迭代成本；存在拉格朗日指标时还检查颗粒 Courant、parcel/质量、
 tracking 错误及耦合风险。物理出口、捕集和注入不能仅凭 parcel 数变化判错。
+derived_metrics.boundary_mass_flux 只表示边界有符号通量；瞬态可压缩算例缺少域内质量累积率时，
+禁止将边界净通量直接称为质量守恒误差。
 
 coverage_limited=true 或 steps_found<target_steps 时，必须明确只覆盖实际步数，不得声称分析了完整
 最近 200 步。证据包缺失的量必须写“证据不足”。禁止读取 task/history.md、task/reader_report.md；

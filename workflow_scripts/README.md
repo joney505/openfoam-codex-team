@@ -128,6 +128,14 @@ ANALYZER_LOG_FILE="log/reactingFoam-resume.log"
 I/O 硬上限。结论写入 `events.jsonl` 和 `history.md`，不会唤醒 runner、watcher 或执行 OpenFOAM。
 该脚本以前台方式等待模型返回。
 
+预处理器还会聚合 `warnings`：包括 `FOAM Warning`、JANAF 越界计数、有效范围、实际温度范围和
+窗口频率，不把成十万行的重复正文交给模型。`postprocessing` 自动选择每个 function object 的
+最新紧凑 `.dat/.csv/.xy` 数据段，每个文件有 4 MiB 上限，汇总最近最多 200 行的列趋势并保留
+最后 5 行。默认最多 32 个数据集；`.gz` 颗粒轨迹、原始场和非表格输出被排除。
+
+三路或多路质量流量具有共同时间时会生成 `derived_metrics.boundary_mass_flux`。它只表示边界
+有符号通量；瞬态可压缩域还需要域内质量累积率，不能直接将该值称为质量守恒误差。
+
 ## 运行中时间步调优
 
 `review_timestep.sh` 只针对已有的单个 `running` run；也可在 `TARGET_RUN_ID` 指定该 run。
