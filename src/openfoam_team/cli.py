@@ -16,6 +16,8 @@ from .timestep import review_timestep
 from .watcher import recover_active, request_stop
 from .workflow import submit
 
+MB_BYTES = 1024 * 1024
+
 
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(prog="openfoam-team")
@@ -54,9 +56,9 @@ def parser() -> argparse.ArgumentParser:
         help="absolute OpenFOAM bashrc path used by the recovery service",
     )
     init.add_argument("--workflow-log-max-files", type=int, default=120)
-    init.add_argument("--workflow-log-max-bytes", type=int, default=1073741824)
+    init.add_argument("--workflow-log-max-mb", type=int, default=1024)
     init.add_argument("--solver-evidence-target-steps", type=int, default=200)
-    init.add_argument("--solver-evidence-max-scan-bytes", type=int, default=536870912)
+    init.add_argument("--solver-evidence-max-scan-mb", type=int, default=512)
     run = commands.add_parser("submit", help="submit a condition and requirement")
     run.add_argument("--case", required=True, type=Path)
     request_group = run.add_mutually_exclusive_group(required=True)
@@ -168,7 +170,11 @@ def parser() -> argparse.ArgumentParser:
     )
     log_analysis.add_argument("--request", default="")
     log_analysis.add_argument("--target-steps", type=int)
-    log_analysis.add_argument("--max-scan-bytes", type=int)
+    log_analysis.add_argument(
+        "--max-scan-mb",
+        type=int,
+        help="maximum bounded raw-log read in MB (1 MB = 1024*1024 bytes)",
+    )
     log_analysis.add_argument("--model")
     force_discovery = commands.add_parser(
         "force-coeffs-discover",
@@ -220,9 +226,9 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                 args.mesh_script,
                 args.clean_script,
                 args.workflow_log_max_files,
-                args.workflow_log_max_bytes,
+                args.workflow_log_max_mb * MB_BYTES,
                 args.solver_evidence_target_steps,
-                args.solver_evidence_max_scan_bytes,
+                args.solver_evidence_max_scan_mb * MB_BYTES,
             )
         except ValueError as exc:
             raise SystemExit(str(exc)) from exc
@@ -299,7 +305,11 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                 log_file=args.log_file,
                 request=args.request or "",
                 target_steps=args.target_steps,
-                max_scan_bytes=args.max_scan_bytes,
+                max_scan_bytes=(
+                    args.max_scan_mb * MB_BYTES
+                    if args.max_scan_mb is not None
+                    else None
+                ),
                 model=args.model,
             )
         except (KeyError, OSError, ValueError, RuntimeError) as exc:

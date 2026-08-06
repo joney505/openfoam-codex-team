@@ -250,10 +250,13 @@ CASE/
 
 终态 analyzer 默认读取 `task/evidence/run-<run_id>-analysis.json`，由 Python 从求解日志尾部
 反向分块提取最近 200 个完整时间步，包括 deltaT/Courant、分场残差、连续性、迭代成本、计时、
-bounding、fatal/NaN 及可用的拉格朗日颗粒指标。默认最多扫描 512 MiB，绝不回退为完整大日志
+bounding、fatal/NaN 及可用的拉格朗日颗粒指标。默认最多扫描 512 MB，绝不回退为完整大日志
 扫描；高输出密度日志不足 200 步时会记录 `coverage_limited=true`、实际步数与读取字节数。
-analyzer 只能对实际覆盖范围下结论。辅助日志默认保留最新 120 个且总量不超过 1 GiB；自动
+analyzer 只能对实际覆盖范围下结论。辅助日志默认保留最新 120 个且总量不超过 1024 MB；自动
 轮转只作用于 `log/workflow/`，不会删除原生或失败求解日志。
+
+脚本配置使用 `WORKFLOW_LOG_MAX_MB` 和 `ANALYZER_EVIDENCE_MAX_SCAN_MB`，均填写整数 MB；
+`1 MB = 1024 * 1024 bytes`。目标 200 步不代表一定读取 200 步，达到 MB 硬上限后会停止。
 
 自定义求解器和运行时库默认禁止编译；授权后也只能由 coder 在
 `CASE/<solver_workspace>/src/<project>/` 内使用受审计的 `wmake/wclean`。`Make/files` 必须且

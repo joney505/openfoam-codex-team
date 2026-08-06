@@ -27,8 +27,13 @@ done
 
 MODE_TEST_DIR=$(mktemp -d)
 trap 'rm -rf "$MODE_TEST_DIR"' EXIT
-ln -s "$(command -v true)" "$MODE_TEST_DIR/codex"
-ln -s "$(command -v true)" "$MODE_TEST_DIR/openfoam-team"
+TRUE_COMMAND="$(type -P true)"
+[[ -n "$TRUE_COMMAND" ]] || {
+    echo "找不到外部 true 可执行文件，无法创建环境模式测试替身。" >&2
+    exit 1
+}
+ln -s "$TRUE_COMMAND" "$MODE_TEST_DIR/codex"
+ln -s "$TRUE_COMMAND" "$MODE_TEST_DIR/openfoam-team"
 mode_test_common="$PROJECT_DIR/workflow_scripts/_common.sh"
 mode_test_config="$PROJECT_DIR/workflow_scripts/workflow.conf"
 mode_test_path="$MODE_TEST_DIR:$PATH"
