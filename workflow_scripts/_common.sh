@@ -26,6 +26,8 @@ source "$WORKFLOW_CONFIG"
 : "${WORKFLOW_LOG_MAX_BYTES:=1073741824}"
 : "${ANALYZER_EVIDENCE_TARGET_STEPS:=200}"
 : "${ANALYZER_EVIDENCE_MAX_SCAN_BYTES:=536870912}"
+: "${ANALYZER_LOG_FILE:=}"
+: "${ANALYZER_LOG_REQUEST:=分析数值稳定性、收敛、连续性与守恒、计算成本、终止状态，以及可用的湍流和拉格朗日颗粒指标。}"
 declare -p RUNNER_SCRIPTS >/dev/null 2>&1 || RUNNER_SCRIPTS=()
 declare -p READER_DIRECTORIES >/dev/null 2>&1 || READER_DIRECTORIES=()
 if [[ -z "${RUN_SCRIPT+x}" ]]; then
@@ -98,6 +100,7 @@ validate_config() {
     [[ "$WORKFLOW_LOG_MAX_BYTES" =~ ^[1-9][0-9]*$ ]] || die "WORKFLOW_LOG_MAX_BYTES 必须是正整数。"
     [[ "$ANALYZER_EVIDENCE_TARGET_STEPS" =~ ^[1-9][0-9]*$ ]] || die "ANALYZER_EVIDENCE_TARGET_STEPS 必须是正整数。"
     [[ "$ANALYZER_EVIDENCE_MAX_SCAN_BYTES" =~ ^[1-9][0-9]*$ ]] || die "ANALYZER_EVIDENCE_MAX_SCAN_BYTES 必须是正整数。"
+    [[ -n "$ANALYZER_LOG_REQUEST" ]] || die "ANALYZER_LOG_REQUEST 不能为空。"
     validate_boolean AUTO_INITIALIZE "$AUTO_INITIALIZE"
     validate_boolean ALLOW_SOLVER_COMPILE "$ALLOW_SOLVER_COMPILE"
     validate_boolean READER_ENABLED "$READER_ENABLED"

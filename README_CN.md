@@ -133,6 +133,7 @@ OpenFOAM run；`monitor.sh` 每 2 秒刷新该摘要。
 | 首次任务 | 编辑 `request.md`，执行 `./submit_task.sh` |
 | 后续调整 | 编辑 `adjustment.md`，执行 `./submit_adjustment.sh` |
 | 运行中时间步审查 | `./review_timestep.sh` |
+| 已有求解日志分析 | `./analyze_log.sh` |
 | 发现/配置 forceCoeffs 参数 | `./discover_force_coeffs.sh` |
 | 状态摘要 | `./agent_status.sh` |
 | run 列表 | `./list_runs.sh` |
@@ -178,6 +179,26 @@ reader 通过 `task/evidence/*.json` 向其他 Agent 提供证据，并将高可
 这不会影响 coder/analyzer 通过 `need_evidence` 按需唤醒 reader。指纹检测不调用模型。
 
 ## 运行期能力
+
+已有日志不需要重新运行算例。在 `workflow.local.conf` 中留空可自动选择最新可解析日志：
+
+```bash
+ANALYZER_LOG_FILE=""
+ANALYZER_LOG_REQUEST="重点判断数值稳定性、收敛、守恒和颗粒耦合风险。"
+./analyze_log.sh
+```
+
+也可显式指定当前算例内的日志：
+
+```bash
+ANALYZER_LOG_FILE="log/run-<run_id>.log"
+./analyze_log.sh
+```
+
+脚本先用 Python 有界提取最近完整时间步，写入
+`task/evidence/existing-log-<analysis_id>.json`，再只读唤醒 analyzer。结果同步追加到
+`task/events.jsonl` 和 `task/history.md`。该入口不要求活动 run，不调用 runner/watcher，
+也不执行 OpenFOAM。脚本以前台方式等待 analyzer 返回，便于直接查看最终 JSON。
 
 时间步审查默认只提出建议：
 

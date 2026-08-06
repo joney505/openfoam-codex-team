@@ -23,6 +23,7 @@ from openfoam_team.force_discovery import discover_force_coeffs
 from openfoam_team.guard import RunnerGuard
 from openfoam_team.run_store import RunStore
 from openfoam_team.log_policy import prune_workflow_logs
+from openfoam_team.log_analysis import analyze_existing_log, resolve_log_file
 from openfoam_team.solver_evidence import collect_solver_evidence, write_run_evidence
 from openfoam_team.service import make_service_files
 from openfoam_team.storage import (
@@ -283,6 +284,7 @@ class WorkflowTests(unittest.TestCase):
         scripts = root / "workflow_scripts"
         expected = {
             "agent_status.sh",
+            "analyze_log.sh",
             "check_environment.sh",
             "discover_force_coeffs.sh",
             "initialize.sh",
@@ -321,7 +323,7 @@ class WorkflowTests(unittest.TestCase):
         )
         setup_compat = (root / "setup.py").read_text()
         self.assertIn('name="openfoam-codex-team"', setup_compat)
-        self.assertIn('version="0.3.0"', setup_compat)
+        self.assertIn('version="0.4.0"', setup_compat)
         self.assertIn('"openfoam-team=openfoam_team.cli:main"', setup_compat)
         self.assertIn("EDIT_REQUIRED", (scripts / "request.md").read_text())
         self.assertIn("EDIT_REQUIRED", (scripts / "adjustment.md").read_text())
@@ -1311,6 +1313,44 @@ class WorkflowTests(unittest.TestCase):
             self.assertTrue(output.is_file())
             self.assertEqual(evidence["coverage"]["steps_found"], 4)
             self.assertIn("system/controlDict", evidence["configuration"])
+
+    def test_existing_log_analysis_auto_or_explicit_invokes_analyzer(self):
+        class HistoricalAnalyzer:
+            def __init__(self):
+                self.prompts = []
+
+            def invoke_read_only(self, role, case_dir, prompt):
+                self.prompts.append((role, prompt))
+                return result("validated", "bounded historical log is stable")
+
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            log = case / "log" / "solver.log"
+            log.write_text(self._solver_steps(0, 5, 0.4, 1e-7) + "End\n")
+            backend = HistoricalAnalyzer()
+            analyzed = analyze_existing_log(
+                case,
+                target_steps=200,
+                max_scan_bytes=4 * 1024 * 1024,
+                backend=backend,
+            )
+            self.assertEqual(analyzed["status"], "validated")
+            self.assertEqual(analyzed["log_file"], "log/solver.log")
+            self.assertEqual(analyzed["coverage"]["steps_found"], 5)
+            self.assertTrue((case / analyzed["evidence_file"]).is_file())
+            self.assertEqual(backend.prompts[0][0], "analyzer")
+            self.assertIn(analyzed["evidence_file"], backend.prompts[0][1])
+            self.assertIn(
+                "bounded historical log is stable",
+                (case / "task" / "history.md").read_text(),
+            )
+            self.assertEqual(resolve_log_file(case, "log/solver.log"), log)
+
+            outside = case / "outside.log"
+            outside.write_text("Time = 1\n")
+            with self.assertRaisesRegex(ValueError, "log/"):
+                resolve_log_file(case, "outside.log")
 
     def test_auxiliary_log_retention_does_not_delete_native_logs(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -1,0 +1,303 @@
+from __future__ import annotations
+
+import json
+import os
+import uuid
+import fcntl
+from pathlib import Path
+from typing import Any, Optional
+
+from .agent_status import write_agent_status
+from .codex_backend import CodexCliBackend, CodexInvocationError
+from .solver_evidence import (
+    DEFAULT_MAX_SCAN_BYTES,
+    collect_solver_evidence,
+    configuration_evidence,
+    find_solver_log,
+)
+from .log_policy import log_usage
+from .storage import append_event, append_history, case_paths, load_config
+
+
+DEFAULT_REQUEST = (
+    "分析该求解日志最近完整时间步的数值稳定性、收敛、连续性与守恒、计算成本、"
+    "终止状态，以及日志中可用的湍流和拉格朗日颗粒指标。"
+)
+
+
+def analyze_existing_log(
+    case_dir: Path,
+    *,
+    log_file: str = "",
+    request: str = DEFAULT_REQUEST,
+    target_steps: Optional[int] = None,
+    max_scan_bytes: Optional[int] = None,
+    model: Optional[str] = None,
+    backend: Optional[CodexCliBackend] = None,
+) -> dict[str, Any]:
+    case_dir = case_dir.resolve()
+    lock_path = case_paths(case_dir)["runtime"] / "log-analysis.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a", encoding="utf-8") as lock:
+        try:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError("该算例已有历史日志分析正在执行。") from exc
+        try:
+            return _analyze_existing_log(
+                case_dir,
+                log_file=log_file,
+                request=request,
+                target_steps=target_steps,
+                max_scan_bytes=max_scan_bytes,
+                model=model,
+                backend=backend,
+            )
+        finally:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+
+def _analyze_existing_log(
+    case_dir: Path,
+    *,
+    log_file: str,
+    request: str,
+    target_steps: Optional[int],
+    max_scan_bytes: Optional[int],
+    model: Optional[str],
+    backend: Optional[CodexCliBackend],
+) -> dict[str, Any]:
+    config = load_config(case_dir)
+    target_steps = int(
+        target_steps or config.get("solver_evidence_target_steps", 200)
+    )
+    max_scan_bytes = int(
+        max_scan_bytes
+        or config.get("solver_evidence_max_scan_bytes", DEFAULT_MAX_SCAN_BYTES)
+    )
+    if target_steps < 1 or max_scan_bytes < 4 * 1024 * 1024:
+        raise ValueError("日志分析目标步数必须为正，最大扫描量不得小于 4 MiB。")
+    log_path = resolve_log_file(case_dir, log_file)
+    analysis_id = str(uuid.uuid4())
+    evidence_path = _write_evidence(
+        case_dir,
+        log_path,
+        analysis_id,
+        target_steps=target_steps,
+        max_scan_bytes=max_scan_bytes,
+    )
+    evidence_relative = str(evidence_path.relative_to(case_dir))
+    log_relative = str(log_path.relative_to(case_dir))
+    evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
+    coverage = evidence["coverage"]
+
+    append_event(
+        case_dir,
+        {
+            "task_id": analysis_id,
+            "run_id": "",
+            "from": "human",
+            "to": "analyzer",
+            "kind": "existing_log_analysis_requested",
+            "status": "submitted",
+            "summary": request.strip() or DEFAULT_REQUEST,
+            "details": [
+                f"log_file={log_relative}",
+                f"evidence_file={evidence_relative}",
+                f"solver_steps={coverage['steps_found']}/{coverage['target_steps']}",
+                f"coverage_limited={coverage['coverage_limited']}",
+            ],
+            "files_changed": [],
+            "commands": [],
+            "log_files": [log_relative],
+            "next_request": "analyzer 读取有界证据包并返回分析结论。",
+            "run_command": "",
+            "timeout_seconds": 0,
+            "evidence_file": evidence_relative,
+        },
+    )
+    write_agent_status(
+        case_dir,
+        task_id=analysis_id,
+        phase="waiting_for_agent",
+        current_agent="analyzer",
+        previous_agent="human",
+        waiting_for="analyzer 分析已有求解日志证据",
+        summary=f"已预处理 {log_relative}，正在等待 analyzer。",
+        worker_pid=os.getpid(),
+    )
+    schema = Path(__file__).resolve().parents[2] / "schemas" / "agent_result.schema.json"
+    if backend is None:
+        backend = CodexCliBackend(schema_path=schema, model=model)
+    prompt = _analysis_prompt(
+        request.strip() or DEFAULT_REQUEST,
+        evidence_relative,
+        log_relative,
+        coverage,
+    )
+    try:
+        result = backend.invoke_read_only("analyzer", case_dir, prompt)
+    except (CodexInvocationError, OSError) as exc:
+        result = _blocked_result(str(exc), log_relative)
+    result.pop("_trace_commands", None)
+    result = _sanitize_result(result, log_relative, evidence_relative, coverage)
+    append_event(
+        case_dir,
+        {
+            "task_id": analysis_id,
+            "run_id": "",
+            "from": "analyzer",
+            "to": "human",
+            "kind": "existing_log_analysis",
+            **result,
+            "evidence_file": evidence_relative,
+        },
+    )
+    append_history(case_dir, "analyzer", result)
+    write_agent_status(
+        case_dir,
+        task_id=analysis_id,
+        phase="completed" if result["status"] != "blocked" else "blocked",
+        current_agent="analyzer",
+        previous_agent="human",
+        next_agent="human",
+        waiting_for="人类查看历史日志分析结论",
+        summary=result["summary"],
+        worker_pid=os.getpid(),
+    )
+    return {
+        "analysis_id": analysis_id,
+        "status": result["status"],
+        "log_file": log_relative,
+        "evidence_file": evidence_relative,
+        "coverage": coverage,
+        "analysis": result,
+    }
+
+
+def resolve_log_file(case_dir: Path, value: str = "") -> Path:
+    case_dir = case_dir.resolve()
+    log_root = (case_dir / "log").resolve()
+    if not value.strip():
+        return find_solver_log(case_dir)
+    raw = Path(value).expanduser()
+    candidate = raw if raw.is_absolute() else case_dir / raw
+    if candidate.is_symlink() or not candidate.is_file():
+        raise ValueError(f"指定日志不存在或为符号链接：{value}")
+    resolved = candidate.resolve()
+    if log_root != resolved.parent and log_root not in resolved.parents:
+        raise ValueError("指定日志必须位于当前算例的 log/ 目录内。")
+    return resolved
+
+
+def _write_evidence(
+    case_dir: Path,
+    log_path: Path,
+    analysis_id: str,
+    *,
+    target_steps: int,
+    max_scan_bytes: int,
+) -> Path:
+    evidence = collect_solver_evidence(
+        log_path,
+        target_steps=target_steps,
+        max_scan_bytes=max_scan_bytes,
+    )
+    evidence["log"]["path"] = str(log_path.relative_to(case_dir))
+    evidence["analysis"] = {
+        "analysis_id": analysis_id,
+        "kind": "existing_log",
+    }
+    evidence["configuration"] = configuration_evidence(case_dir)
+    evidence["log_usage"] = log_usage(case_dir)
+    evidence["analysis_limits"] = [
+        "Only the bounded byte window and complete records listed here were examined.",
+        "coverage_limited=true means fewer than the requested recent steps were available within the byte limit.",
+        "The analyzer must not scan the complete raw log or claim unobserved convergence.",
+    ]
+    path = case_paths(case_dir)["evidence"] / f"existing-log-{analysis_id}.json"
+    temporary = path.with_suffix(".json.tmp")
+    temporary.write_text(
+        json.dumps(evidence, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    temporary.replace(path)
+    return path
+
+
+def _analysis_prompt(
+    request: str,
+    evidence_file: str,
+    log_file: str,
+    coverage: dict[str, Any],
+) -> str:
+    return f"""
+你是 OpenFOAM 工作流中的 analyzer。本轮仅分析已有日志的确定性 Python 证据包，绝对不得修改、
+创建或删除文件，不得运行 OpenFOAM、后处理、编译或算例脚本。
+
+分析要求：{request}
+原始日志：{log_file}
+唯一首选证据：{evidence_file}
+覆盖信息：{json.dumps(coverage, ensure_ascii=False)}
+
+必须读取证据 JSON，并依据其中 records、summary、configuration、fatal_markers、terminal_marker 和
+coverage 给出证据、异常、可能原因、风险、建议修改位置及验证步骤。laminar、RAS、LES 均检查载流
+相 Courant 数、残差趋势、连续性和迭代成本；存在拉格朗日指标时还检查颗粒 Courant、parcel/质量、
+tracking 错误及耦合风险。物理出口、捕集和注入不能仅凭 parcel 数变化判错。
+
+coverage_limited=true 或 steps_found<target_steps 时，必须明确只覆盖实际步数，不得声称分析了完整
+最近 200 步。证据包缺失的量必须写“证据不足”。禁止读取 task/history.md、task/reader_report.md；
+禁止对原始日志执行 cat、完整 rg/grep/awk/sed/wc 或从头扫描。files_changed、commands、run_command
+必须为空，timeout_seconds=0。证据充分且计算及物理标准通过可返回 validated；存在可修复问题返回
+proposal_ready；证据不足以形成可靠结论返回 blocked。输出严格匹配 schema。
+""".strip()
+
+
+def _sanitize_result(
+    result: dict[str, Any],
+    log_file: str,
+    evidence_file: str,
+    coverage: dict[str, Any],
+) -> dict[str, Any]:
+    if result.get("status") not in {"validated", "proposal_ready", "blocked"}:
+        result["status"] = "blocked"
+        result["summary"] = "analyzer 返回了历史日志分析不允许的状态。"
+    result["files_changed"] = []
+    result["commands"] = []
+    result["run_command"] = ""
+    result["timeout_seconds"] = 0
+    result["request_or_discovery"] = []
+    result["data_or_evidence"] = []
+    result["source_analysis"] = []
+    result["log_files"] = [log_file]
+    details = list(result.get("details") or [])
+    details.extend(
+        [
+            f"机器证据包：{evidence_file}",
+            "完整时间步覆盖："
+            f"{coverage['steps_found']}/{coverage['target_steps']}",
+            f"读取字节数：{coverage['bytes_examined']}",
+            f"覆盖受限：{coverage['coverage_limited']}",
+        ]
+    )
+    result["details"] = details
+    result.setdefault("next_request", "")
+    result.setdefault("summary", "历史求解日志分析未返回摘要。")
+    return result
+
+
+def _blocked_result(message: str, log_file: str) -> dict[str, Any]:
+    return {
+        "status": "blocked",
+        "summary": message,
+        "details": [],
+        "files_changed": [],
+        "commands": [],
+        "log_files": [log_file],
+        "next_request": "检查 Codex CLI 认证、证据包和日志路径后重试。",
+        "run_command": "",
+        "timeout_seconds": 0,
+        "request_or_discovery": [],
+        "data_or_evidence": [],
+        "source_analysis": [],
+    }

@@ -72,6 +72,7 @@ ALLOW_SOLVER_COMPILE=true
 | 提交首次任务 | `./submit_task.sh` | 持久化请求并启动后台 Agent worker，随后返回 |
 | 提交调整任务 | `./submit_adjustment.sh` | 持久化调整并启动后台 Agent worker，随后返回 |
 | 评估或应用运行中时间步设置 | `./review_timestep.sh` | 默认只建议；启用应用后修改 controlDict |
+| 分析已有求解日志 | `./analyze_log.sh` | Python 有界预处理后只读调用 analyzer |
 | 发现或授权配置 forceCoeffs 参数 | `./discover_force_coeffs.sh` | 默认只报告；双重授权后可修改 controlDict |
 | 查看当前 Agent、等待对象、下一目标和计算摘要 | `./agent_status.sh` | 否 |
 | 查看全部或指定 run | `./list_runs.sh` | 否 |
@@ -103,6 +104,29 @@ ADJUSTMENT_TARGET_AGENT="auto"
 reader 检查；后续仍可通过 `need_evidence` 唤醒已授权 reader。显式 `reader` 要求
 `READER_ENABLED=true` 且资料目录非空。`runner`、`watcher` 均为非法值并在模型
 调用前被拒绝；该配置只决定首个 Agent，不能绕过 coder 直接启动计算。提交后建议恢复 `auto`。
+
+## 已有日志分析
+
+无需活动 run，也不需要重新启动计算。自动选择 `log/` 中最新可解析求解日志：
+
+```bash
+ANALYZER_LOG_FILE=""
+ANALYZER_LOG_REQUEST="分析数值稳定性、收敛、连续性与守恒、计算成本、终止状态，以及可用的湍流和拉格朗日颗粒指标。"
+./analyze_log.sh
+```
+
+显式指定时填写当前算例内路径：
+
+```bash
+ANALYZER_LOG_FILE="log/reactingFoam-resume.log"
+./analyze_log.sh
+```
+
+绝对路径也可使用，但解析后必须仍位于 `CASE_DIR/log/`；符号链接和算例外路径会被拒绝。Python
+先生成 `task/evidence/existing-log-<analysis_id>.json`，再以只读 sandbox 调用 analyzer。
+`ANALYZER_EVIDENCE_TARGET_STEPS` 与 `ANALYZER_EVIDENCE_MAX_SCAN_BYTES` 同时控制目标步数和
+I/O 硬上限。结论写入 `events.jsonl` 和 `history.md`，不会唤醒 runner、watcher 或执行 OpenFOAM。
+该脚本以前台方式等待模型返回。
 
 ## 运行中时间步调优
 

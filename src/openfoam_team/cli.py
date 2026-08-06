@@ -7,6 +7,7 @@ from typing import Optional, Sequence
 
 from .agent_status import human_status
 from .force_discovery import discover_force_coeffs
+from .log_analysis import analyze_existing_log
 from .run_store import RunStore
 from .service import make_service_files
 from .storage import initialize_case, load_config, validate_case_relative
@@ -155,6 +156,20 @@ def parser() -> argparse.ArgumentParser:
     timestep.add_argument("--force-pitch-axis", nargs=3, type=float)
     timestep.add_argument("--force-write-interval", type=int, default=1)
     timestep.add_argument("--force-window-samples", type=int, default=200)
+    log_analysis = commands.add_parser(
+        "analyze-log",
+        help="preprocess an existing solver log and invoke read-only analyzer",
+    )
+    log_analysis.add_argument("--case", required=True, type=Path)
+    log_analysis.add_argument(
+        "--log-file",
+        default="",
+        help="case-relative or absolute file inside CASE/log; empty auto-detects",
+    )
+    log_analysis.add_argument("--request", default="")
+    log_analysis.add_argument("--target-steps", type=int)
+    log_analysis.add_argument("--max-scan-bytes", type=int)
+    log_analysis.add_argument("--model")
     force_discovery = commands.add_parser(
         "force-coeffs-discover",
         help="have analyzer derive and coder review case-specific forceCoeffs inputs",
@@ -271,6 +286,20 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                 configure=args.configure,
                 overrides=overrides,
                 write_interval=args.force_write_interval,
+                model=args.model,
+            )
+        except (KeyError, OSError, ValueError, RuntimeError) as exc:
+            raise SystemExit(str(exc)) from exc
+        print(json.dumps(value, ensure_ascii=False, indent=2))
+        return
+    if args.command == "analyze-log":
+        try:
+            value = analyze_existing_log(
+                case_dir,
+                log_file=args.log_file,
+                request=args.request or "",
+                target_steps=args.target_steps,
+                max_scan_bytes=args.max_scan_bytes,
                 model=args.model,
             )
         except (KeyError, OSError, ValueError, RuntimeError) as exc:

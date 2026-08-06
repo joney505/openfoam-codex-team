@@ -5,7 +5,7 @@ from setuptools import find_packages, setup
 
 setup(
     name="openfoam-codex-team",
-    version="0.3.0",
+    version="0.4.0",
     description="LangGraph 1.x orchestration for three role-scoped Codex CLI agents",
     python_requires=">=3.10,<3.14",
     package_dir={"": "src"},
