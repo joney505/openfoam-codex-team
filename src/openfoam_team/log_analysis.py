@@ -10,9 +10,12 @@ from typing import Any, Optional
 from .agent_status import write_agent_status
 from .codex_backend import CodexCliBackend, CodexInvocationError
 from .solver_evidence import (
-    DEFAULT_MAX_SCAN_BYTES,
+    DEFAULT_BATCH_SCAN_BYTES,
+    DEFAULT_MAX_SCAN_SECONDS,
+    DEFAULT_TOTAL_SCAN_BYTES,
     collect_solver_evidence,
     configuration_evidence,
+    evidence_cursor_path,
     find_solver_log,
 )
 from .log_policy import log_usage
@@ -32,7 +35,9 @@ def analyze_existing_log(
     log_file: str = "",
     request: str = DEFAULT_REQUEST,
     target_steps: Optional[int] = None,
-    max_scan_bytes: Optional[int] = None,
+    batch_scan_bytes: Optional[int] = None,
+    total_scan_bytes: Optional[int] = None,
+    max_scan_seconds: Optional[int] = None,
     model: Optional[str] = None,
     backend: Optional[CodexCliBackend] = None,
 ) -> dict[str, Any]:
@@ -50,7 +55,9 @@ def analyze_existing_log(
                 log_file=log_file,
                 request=request,
                 target_steps=target_steps,
-                max_scan_bytes=max_scan_bytes,
+                batch_scan_bytes=batch_scan_bytes,
+                total_scan_bytes=total_scan_bytes,
+                max_scan_seconds=max_scan_seconds,
                 model=model,
                 backend=backend,
             )
@@ -64,7 +71,9 @@ def _analyze_existing_log(
     log_file: str,
     request: str,
     target_steps: Optional[int],
-    max_scan_bytes: Optional[int],
+    batch_scan_bytes: Optional[int],
+    total_scan_bytes: Optional[int],
+    max_scan_seconds: Optional[int],
     model: Optional[str],
     backend: Optional[CodexCliBackend],
 ) -> dict[str, Any]:
@@ -72,12 +81,27 @@ def _analyze_existing_log(
     target_steps = int(
         target_steps or config.get("solver_evidence_target_steps", 200)
     )
-    max_scan_bytes = int(
-        max_scan_bytes
-        or config.get("solver_evidence_max_scan_bytes", DEFAULT_MAX_SCAN_BYTES)
+    batch_scan_bytes = int(
+        batch_scan_bytes
+        or config.get("solver_evidence_batch_scan_bytes", DEFAULT_BATCH_SCAN_BYTES)
     )
-    if target_steps < 1 or max_scan_bytes < 4 * 1024 * 1024:
-        raise ValueError("日志分析目标步数必须为正，最大扫描量不得小于 4 MiB。")
+    total_scan_bytes = int(
+        total_scan_bytes
+        or config.get("solver_evidence_total_scan_bytes", DEFAULT_TOTAL_SCAN_BYTES)
+    )
+    max_scan_seconds = int(
+        max_scan_seconds
+        or config.get("solver_evidence_max_seconds", DEFAULT_MAX_SCAN_SECONDS)
+    )
+    if (
+        target_steps < 1
+        or batch_scan_bytes < 4 * 1024 * 1024
+        or total_scan_bytes < batch_scan_bytes
+        or max_scan_seconds < 1
+    ):
+        raise ValueError(
+            "日志目标步数和时间必须为正，单批至少 4 MB，累计容量不得小于单批容量。"
+        )
     log_path = resolve_log_file(case_dir, log_file)
     analysis_id = str(uuid.uuid4())
     evidence_path = _write_evidence(
@@ -85,7 +109,9 @@ def _analyze_existing_log(
         log_path,
         analysis_id,
         target_steps=target_steps,
-        max_scan_bytes=max_scan_bytes,
+        batch_scan_bytes=batch_scan_bytes,
+        total_scan_bytes=total_scan_bytes,
+        max_scan_seconds=max_scan_seconds,
     )
     evidence_relative = str(evidence_path.relative_to(case_dir))
     log_relative = str(log_path.relative_to(case_dir))
@@ -197,12 +223,17 @@ def _write_evidence(
     analysis_id: str,
     *,
     target_steps: int,
-    max_scan_bytes: int,
+    batch_scan_bytes: int,
+    total_scan_bytes: int,
+    max_scan_seconds: int,
 ) -> Path:
     evidence = collect_solver_evidence(
         log_path,
         target_steps=target_steps,
-        max_scan_bytes=max_scan_bytes,
+        batch_scan_bytes=batch_scan_bytes,
+        total_scan_bytes=total_scan_bytes,
+        max_scan_seconds=max_scan_seconds,
+        cursor_path=evidence_cursor_path(case_dir, log_path),
     )
     evidence["log"]["path"] = str(log_path.relative_to(case_dir))
     evidence["analysis"] = {
@@ -213,8 +244,8 @@ def _write_evidence(
     evidence["postprocessing"] = collect_postprocessing_evidence(case_dir)
     evidence["log_usage"] = log_usage(case_dir)
     evidence["analysis_limits"] = [
-        "Only the bounded byte window and complete records listed here were examined.",
-        "coverage_limited=true means fewer than the requested recent steps were available within the byte limit.",
+        "The raw log was reverse-scanned in bounded resumable batches.",
+        "coverage_limited=true means the target was not reached before a total, time, or source limit.",
         "The analyzer must not scan the complete raw log or claim unobserved convergence.",
     ]
     path = case_paths(case_dir)["evidence"] / f"existing-log-{analysis_id}.json"

@@ -124,8 +124,8 @@ ANALYZER_LOG_FILE="log/reactingFoam-resume.log"
 
 绝对路径也可使用，但解析后必须仍位于 `CASE_DIR/log/`；符号链接和算例外路径会被拒绝。Python
 先生成 `task/evidence/existing-log-<analysis_id>.json`，再以只读 sandbox 调用 analyzer。
-`ANALYZER_EVIDENCE_TARGET_STEPS` 与 `ANALYZER_EVIDENCE_MAX_SCAN_MB` 同时控制目标步数和
-I/O 硬上限。结论写入 `events.jsonl` 和 `history.md`，不会唤醒 runner、watcher 或执行 OpenFOAM。
+目标步数、单批容量、累计容量和最长秒数共同控制预处理。结论写入 `events.jsonl` 和
+`history.md`，不会唤醒 runner、watcher 或执行 OpenFOAM。
 该脚本以前台方式等待模型返回。
 
 预处理器还会聚合 `warnings`：包括 `FOAM Warning`、JANAF 越界计数、有效范围、实际温度范围和
@@ -154,19 +154,23 @@ TIMESTEP_AUTO_ROLLBACK=true
 analyzer 会提议回滚，coder 审核后恢复快照。
 
 终态计算结束后，编排器会先生成 `task/evidence/run-<run_id>-analysis.json`，目标读取求解日志
-最近 200 个完整时间步，而不是最后 200 个结果文件。`ANALYZER_EVIDENCE_MAX_SCAN_MB`
-限制单次 I/O；不足目标时证据包显式标记覆盖受限。analyzer 默认只读该证据包，禁止对超过
+最近 200 个完整时间步，而不是最后 200 个结果文件。Python 按低容量批次自动反向续扫；不足
+目标时证据包显式标记覆盖受限和停止原因。analyzer 默认只读该证据包，禁止对超过
 64 MiB 的原始日志做全文件 `cat/rg/grep/awk/sed/wc`。日志与保留上限在配置中调整：
 
 ```bash
 WORKFLOW_LOG_MAX_FILES=120
 WORKFLOW_LOG_MAX_MB=1024
 ANALYZER_EVIDENCE_TARGET_STEPS=200
-ANALYZER_EVIDENCE_MAX_SCAN_MB=512
+ANALYZER_EVIDENCE_BATCH_SCAN_MB=256
+ANALYZER_EVIDENCE_TOTAL_SCAN_MB=16384
+ANALYZER_EVIDENCE_MAX_SECONDS=900
 ```
 
-所有 `*_MB` 配置均使用整数 MB，`1 MB = 1024 * 1024 bytes`。扫描 MB 是硬上限而非目标容量；
-日志单步很大时，达到上限后即使不足 200 步也会停止并报告 `coverage_limited=true`。
+所有 `*_MB` 配置均使用整数 MB，`1 MB = 1024 * 1024 bytes`。单批限制峰值工作集，累计容量
+和秒数限制总成本；达到任一上限后即使不足 200 步也会停止并报告 `coverage_limited=true`。
+每批游标位于 `task/.runtime/evidence-cursors/`，异常退出后可续扫；日志变化会使旧游标失效。
+模型仅在本次 Python 预处理结束后调用一次，不会按批次产生模型调用。
 
 `log/` 根目录只放原生 OpenFOAM 求解、网格和后处理日志；编译、smoke、字典、submission 与
 Agent 辅助日志固定进入 `log/workflow/`。辅助日志按上述双上限删除最旧文件，原生日志只告警、

@@ -315,8 +315,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("READER_DIRECTORIES=()", workflow_config)
         self.assertIn("FORCE_COEFFS_AUTO_DISCOVER=false", workflow_config)
         self.assertIn("WORKFLOW_LOG_MAX_MB=1024", workflow_config)
-        self.assertIn("ANALYZER_EVIDENCE_MAX_SCAN_MB=512", workflow_config)
-        self.assertNotIn("ANALYZER_EVIDENCE_MAX_SCAN_BYTES", workflow_config)
+        self.assertIn("ANALYZER_EVIDENCE_BATCH_SCAN_MB=256", workflow_config)
+        self.assertIn("ANALYZER_EVIDENCE_TOTAL_SCAN_MB=16384", workflow_config)
+        self.assertIn("ANALYZER_EVIDENCE_MAX_SECONDS=900", workflow_config)
+        self.assertNotIn("ANALYZER_EVIDENCE_MAX_SCAN_MB", workflow_config)
         self.assertIn('ADJUSTMENT_TARGET_AGENT="auto"', workflow_config)
         self.assertIn("auto、coder、analyzer、reader", workflow_config)
         self.assertIn("--detach", (scripts / "_common.sh").read_text())
@@ -370,7 +372,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(config["primary_run_script"], "run_case.sh")
             self.assertEqual(config["mesh_validation_script"], "validate_mesh.sh")
             self.assertEqual(config["clean_script"], "clean_case.sh")
-            self.assertEqual(config["schema"], "openfoam-codex-team/v7")
+            self.assertEqual(config["schema"], "openfoam-codex-team/v8")
             self.assertEqual(config["workflow_logs"], "log/workflow/")
             self.assertEqual(config["reader_human_report"], "task/reader_report.md")
             self.assertEqual(
@@ -739,9 +741,7 @@ class WorkflowTests(unittest.TestCase):
             )
             self.assertEqual(adjusted_event["to"], "coder")
 
-            with patch(
-                "openfoam_team.submission.subprocess.Popen", return_value=process
-            ):
+            with patch("openfoam_team.submission.subprocess.Popen", return_value=process):
                 targeted = queue_submission(
                     case,
                     "analyze an existing issue",
@@ -777,7 +777,9 @@ class WorkflowTests(unittest.TestCase):
                 / "agent_result.schema.json"
             )
             process = Mock(pid=4321)
-            with patch("openfoam_team.submission.subprocess.Popen", return_value=process):
+            with patch(
+                "openfoam_team.submission.subprocess.Popen", return_value=process
+            ):
                 queued = queue_submission(case, "prepare", schema, 3, None, 60, False)
             job_path = case / "task" / ".runtime" / f"submission-{queued['task_id']}.json"
             lock_path = case / "task" / ".runtime" / "submission.lock"
@@ -1284,13 +1286,51 @@ class WorkflowTests(unittest.TestCase):
             with log.open("a", encoding="utf-8") as stream:
                 stream.write(self._solver_steps(0, 8, 0.4, 1e-7))
             evidence = collect_solver_evidence(
-                log, target_steps=200, max_scan_bytes=4 * 1024 * 1024
+                log,
+                target_steps=200,
+                batch_scan_bytes=4 * 1024 * 1024,
+                total_scan_bytes=4 * 1024 * 1024,
             )
             self.assertEqual(evidence["coverage"]["steps_found"], 8)
             self.assertTrue(evidence["coverage"]["coverage_limited"])
             self.assertLessEqual(
                 evidence["coverage"]["bytes_examined"], 4 * 1024 * 1024
             )
+            self.assertEqual(evidence["coverage"]["stop_reason"], "total_scan_limit")
+
+    def test_solver_evidence_resumes_batches_until_target(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            log = root / "solver.log"
+            filler = (("x" * 4095) + "\n") * 512
+            with log.open("w", encoding="utf-8") as stream:
+                for index in range(6):
+                    stream.write(self._solver_steps(index, index + 1, 0.4, 1e-7))
+                    stream.write(filler)
+                stream.write("End\n")
+            cursor = root / "cursor.json"
+            limited = collect_solver_evidence(
+                log,
+                target_steps=5,
+                batch_scan_bytes=4 * 1024 * 1024,
+                total_scan_bytes=4 * 1024 * 1024,
+                cursor_path=cursor,
+            )
+            self.assertLess(limited["coverage"]["steps_found"], 5)
+            self.assertEqual(limited["coverage"]["stop_reason"], "total_scan_limit")
+            self.assertTrue(cursor.is_file())
+
+            resumed = collect_solver_evidence(
+                log,
+                target_steps=5,
+                batch_scan_bytes=4 * 1024 * 1024,
+                total_scan_bytes=16 * 1024 * 1024,
+                cursor_path=cursor,
+            )
+            self.assertEqual(resumed["coverage"]["steps_found"], 5)
+            self.assertEqual(resumed["coverage"]["stop_reason"], "target_steps_reached")
+            self.assertGreaterEqual(len(resumed["coverage"]["batches"]), 2)
+            self.assertFalse(cursor.exists())
 
     def test_solver_evidence_aggregates_janaf_warning_storm(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -1385,7 +1425,8 @@ class WorkflowTests(unittest.TestCase):
             analyzed = analyze_existing_log(
                 case,
                 target_steps=200,
-                max_scan_bytes=4 * 1024 * 1024,
+                batch_scan_bytes=4 * 1024 * 1024,
+                total_scan_bytes=4 * 1024 * 1024,
                 backend=backend,
             )
             self.assertEqual(analyzed["status"], "validated")

@@ -25,7 +25,9 @@ source "$WORKFLOW_CONFIG"
 : "${WORKFLOW_LOG_MAX_FILES:=120}"
 : "${WORKFLOW_LOG_MAX_MB:=1024}"
 : "${ANALYZER_EVIDENCE_TARGET_STEPS:=200}"
-: "${ANALYZER_EVIDENCE_MAX_SCAN_MB:=512}"
+: "${ANALYZER_EVIDENCE_BATCH_SCAN_MB:=256}"
+: "${ANALYZER_EVIDENCE_TOTAL_SCAN_MB:=16384}"
+: "${ANALYZER_EVIDENCE_MAX_SECONDS:=900}"
 : "${ANALYZER_LOG_FILE:=}"
 : "${ANALYZER_LOG_REQUEST:=分析数值稳定性、收敛、连续性与守恒、计算成本、终止状态，以及可用的湍流和拉格朗日颗粒指标。}"
 declare -p RUNNER_SCRIPTS >/dev/null 2>&1 || RUNNER_SCRIPTS=()
@@ -99,8 +101,12 @@ validate_config() {
     [[ "$WORKFLOW_LOG_MAX_FILES" =~ ^[1-9][0-9]*$ ]] || die "WORKFLOW_LOG_MAX_FILES 必须是正整数。"
     [[ "$WORKFLOW_LOG_MAX_MB" =~ ^[1-9][0-9]*$ ]] || die "WORKFLOW_LOG_MAX_MB 必须是正整数 MB。"
     [[ "$ANALYZER_EVIDENCE_TARGET_STEPS" =~ ^[1-9][0-9]*$ ]] || die "ANALYZER_EVIDENCE_TARGET_STEPS 必须是正整数。"
-    [[ "$ANALYZER_EVIDENCE_MAX_SCAN_MB" =~ ^[1-9][0-9]*$ ]] || die "ANALYZER_EVIDENCE_MAX_SCAN_MB 必须是正整数 MB。"
-    (( ANALYZER_EVIDENCE_MAX_SCAN_MB >= 4 )) || die "ANALYZER_EVIDENCE_MAX_SCAN_MB 不得小于 4 MB。"
+    [[ "$ANALYZER_EVIDENCE_BATCH_SCAN_MB" =~ ^[1-9][0-9]*$ ]] || die "ANALYZER_EVIDENCE_BATCH_SCAN_MB 必须是正整数 MB。"
+    [[ "$ANALYZER_EVIDENCE_TOTAL_SCAN_MB" =~ ^[1-9][0-9]*$ ]] || die "ANALYZER_EVIDENCE_TOTAL_SCAN_MB 必须是正整数 MB。"
+    [[ "$ANALYZER_EVIDENCE_MAX_SECONDS" =~ ^[1-9][0-9]*$ ]] || die "ANALYZER_EVIDENCE_MAX_SECONDS 必须是正整数秒。"
+    (( ANALYZER_EVIDENCE_BATCH_SCAN_MB >= 4 )) || die "ANALYZER_EVIDENCE_BATCH_SCAN_MB 不得小于 4 MB。"
+    (( ANALYZER_EVIDENCE_TOTAL_SCAN_MB >= ANALYZER_EVIDENCE_BATCH_SCAN_MB )) || \
+        die "ANALYZER_EVIDENCE_TOTAL_SCAN_MB 不得小于单批容量。"
     [[ -n "$ANALYZER_LOG_REQUEST" ]] || die "ANALYZER_LOG_REQUEST 不能为空。"
     validate_boolean AUTO_INITIALIZE "$AUTO_INITIALIZE"
     validate_boolean ALLOW_SOLVER_COMPILE "$ALLOW_SOLVER_COMPILE"
@@ -248,7 +254,9 @@ initialize_workflow() {
         --workflow-log-max-files "$WORKFLOW_LOG_MAX_FILES"
         --workflow-log-max-mb "$WORKFLOW_LOG_MAX_MB"
         --solver-evidence-target-steps "$ANALYZER_EVIDENCE_TARGET_STEPS"
-        --solver-evidence-max-scan-mb "$ANALYZER_EVIDENCE_MAX_SCAN_MB"
+        --solver-evidence-batch-scan-mb "$ANALYZER_EVIDENCE_BATCH_SCAN_MB"
+        --solver-evidence-total-scan-mb "$ANALYZER_EVIDENCE_TOTAL_SCAN_MB"
+        --solver-evidence-max-seconds "$ANALYZER_EVIDENCE_MAX_SECONDS"
     )
     local runner_script
     for runner_script in "${RUNNER_SCRIPTS[@]}"; do

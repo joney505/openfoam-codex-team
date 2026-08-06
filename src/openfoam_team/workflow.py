@@ -867,9 +867,13 @@ def continue_after_run(
                 case_dir,
                 run,
                 target_steps=int(config.get("solver_evidence_target_steps", 200)),
-                max_scan_bytes=int(
-                    config.get("solver_evidence_max_scan_bytes", 536870912)
+                batch_scan_bytes=int(
+                    config.get("solver_evidence_batch_scan_bytes", 268435456)
                 ),
+                total_scan_bytes=int(
+                    config.get("solver_evidence_total_scan_bytes", 17179869184)
+                ),
+                max_scan_seconds=int(config.get("solver_evidence_max_seconds", 900)),
             )
             evidence_file = str(evidence_path.relative_to(case_dir))
             coverage = evidence["coverage"]

@@ -17,7 +17,9 @@ args=(
     --case "$CASE_DIR"
     --request "$ANALYZER_LOG_REQUEST"
     --target-steps "$ANALYZER_EVIDENCE_TARGET_STEPS"
-    --max-scan-mb "$ANALYZER_EVIDENCE_MAX_SCAN_MB"
+    --batch-scan-mb "$ANALYZER_EVIDENCE_BATCH_SCAN_MB"
+    --total-scan-mb "$ANALYZER_EVIDENCE_TOTAL_SCAN_MB"
+    --max-seconds "$ANALYZER_EVIDENCE_MAX_SECONDS"
 )
 
 [[ -z "$ANALYZER_LOG_FILE" ]] || args+=(--log-file "$ANALYZER_LOG_FILE")

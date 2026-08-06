@@ -58,7 +58,9 @@ def parser() -> argparse.ArgumentParser:
     init.add_argument("--workflow-log-max-files", type=int, default=120)
     init.add_argument("--workflow-log-max-mb", type=int, default=1024)
     init.add_argument("--solver-evidence-target-steps", type=int, default=200)
-    init.add_argument("--solver-evidence-max-scan-mb", type=int, default=512)
+    init.add_argument("--solver-evidence-batch-scan-mb", type=int, default=256)
+    init.add_argument("--solver-evidence-total-scan-mb", type=int, default=16384)
+    init.add_argument("--solver-evidence-max-seconds", type=int, default=900)
     run = commands.add_parser("submit", help="submit a condition and requirement")
     run.add_argument("--case", required=True, type=Path)
     request_group = run.add_mutually_exclusive_group(required=True)
@@ -171,9 +173,19 @@ def parser() -> argparse.ArgumentParser:
     log_analysis.add_argument("--request", default="")
     log_analysis.add_argument("--target-steps", type=int)
     log_analysis.add_argument(
-        "--max-scan-mb",
+        "--batch-scan-mb",
         type=int,
-        help="maximum bounded raw-log read in MB (1 MB = 1024*1024 bytes)",
+        help="maximum raw-log read per resumable batch in MB",
+    )
+    log_analysis.add_argument(
+        "--total-scan-mb",
+        type=int,
+        help="maximum cumulative raw-log read in MB",
+    )
+    log_analysis.add_argument(
+        "--max-seconds",
+        type=int,
+        help="maximum preprocessing wall time in seconds",
     )
     log_analysis.add_argument("--model")
     force_discovery = commands.add_parser(
@@ -228,7 +240,9 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                 args.workflow_log_max_files,
                 args.workflow_log_max_mb * MB_BYTES,
                 args.solver_evidence_target_steps,
-                args.solver_evidence_max_scan_mb * MB_BYTES,
+                args.solver_evidence_batch_scan_mb * MB_BYTES,
+                args.solver_evidence_total_scan_mb * MB_BYTES,
+                args.solver_evidence_max_seconds,
             )
         except ValueError as exc:
             raise SystemExit(str(exc)) from exc
@@ -305,11 +319,17 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                 log_file=args.log_file,
                 request=args.request or "",
                 target_steps=args.target_steps,
-                max_scan_bytes=(
-                    args.max_scan_mb * MB_BYTES
-                    if args.max_scan_mb is not None
+                batch_scan_bytes=(
+                    args.batch_scan_mb * MB_BYTES
+                    if args.batch_scan_mb is not None
                     else None
                 ),
+                total_scan_bytes=(
+                    args.total_scan_mb * MB_BYTES
+                    if args.total_scan_mb is not None
+                    else None
+                ),
+                max_scan_seconds=args.max_seconds,
                 model=args.model,
             )
         except (KeyError, OSError, ValueError, RuntimeError) as exc:

@@ -60,17 +60,28 @@ def initialize_case(
     workflow_log_max_files: int = 120,
     workflow_log_max_bytes: int = 1073741824,
     solver_evidence_target_steps: int = 200,
-    solver_evidence_max_scan_bytes: int = 536870912,
+    solver_evidence_batch_scan_bytes: int = 268435456,
+    solver_evidence_total_scan_bytes: int = 17179869184,
+    solver_evidence_max_seconds: int = 900,
 ) -> Dict[str, Path]:
     if not case_dir.is_dir():
         raise ValueError(f"Case directory does not exist: {case_dir}")
-    if min(
-        workflow_log_max_files,
-        workflow_log_max_bytes,
-        solver_evidence_target_steps,
-        solver_evidence_max_scan_bytes,
-    ) <= 0:
+    if (
+        min(
+            workflow_log_max_files,
+            workflow_log_max_bytes,
+            solver_evidence_target_steps,
+            solver_evidence_batch_scan_bytes,
+            solver_evidence_total_scan_bytes,
+            solver_evidence_max_seconds,
+        )
+        <= 0
+    ):
         raise ValueError("log retention and solver evidence limits must be positive")
+    if solver_evidence_total_scan_bytes < solver_evidence_batch_scan_bytes:
+        raise ValueError(
+            "solver evidence total scan limit must cover at least one batch"
+        )
     paths = case_paths(case_dir)
     paths["task"].mkdir(exist_ok=True)
     paths["log"].mkdir(exist_ok=True)
@@ -129,7 +140,7 @@ def initialize_case(
         if candidate and candidate.is_file():
             openfoam_bashrc = str(candidate)
     config = {
-        "schema": "openfoam-codex-team/v7",
+        "schema": "openfoam-codex-team/v8",
         "case_dir": str(case_dir.resolve()),
         "primary_run_script": run_script_relative.as_posix(),
         "mesh_validation_script": mesh_script_relative.as_posix(),
@@ -144,7 +155,9 @@ def initialize_case(
         "workflow_log_max_files": workflow_log_max_files,
         "workflow_log_max_bytes": workflow_log_max_bytes,
         "solver_evidence_target_steps": solver_evidence_target_steps,
-        "solver_evidence_max_scan_bytes": solver_evidence_max_scan_bytes,
+        "solver_evidence_batch_scan_bytes": solver_evidence_batch_scan_bytes,
+        "solver_evidence_total_scan_bytes": solver_evidence_total_scan_bytes,
+        "solver_evidence_max_seconds": solver_evidence_max_seconds,
         "run_events": "task/runs.jsonl",
         "state_database": "task/workflow.sqlite3",
         "runs_database": "task/runs.sqlite3",
@@ -190,7 +203,9 @@ def load_config(case_dir: Path) -> Dict[str, Any]:
     config.setdefault("workflow_log_max_files", 120)
     config.setdefault("workflow_log_max_bytes", 1073741824)
     config.setdefault("solver_evidence_target_steps", 200)
-    config.setdefault("solver_evidence_max_scan_bytes", 536870912)
+    config.setdefault("solver_evidence_batch_scan_bytes", 268435456)
+    config.setdefault("solver_evidence_total_scan_bytes", 17179869184)
+    config.setdefault("solver_evidence_max_seconds", 900)
     config["runner_editable_scripts"] = sorted(
         set(editable + [primary]) - {mesh_script, clean_script}
     )
