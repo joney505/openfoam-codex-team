@@ -247,15 +247,20 @@ def enforce_script_contracts(
             re.MULTILINE,
         )
         has_solver = has_solver or bool(mpi_solver) or bool(control_dict_solver)
-        solver_redirected = any(
-            re.search(r"(?:^|\s)(?:[12]?>|&>)", line)
-            and (
-                re.search(r"\b[A-Za-z][A-Za-z0-9_]*Foam\b", line)
-                or re.search(solver_bin_pattern, line)
-            )
-            for line in run_text.splitlines()
-            if not line.lstrip().startswith("#")
-        )
+        solver_redirected = False
+        for raw_line in run_text.splitlines():
+            if raw_line.lstrip().startswith("#"):
+                continue
+            line = raw_line.split("#", 1)[0]
+            redirect = re.search(r"(?:^|\s)(?:[12]?>|&>)", line)
+            if redirect is None:
+                continue
+            command_text = line[: redirect.start()]
+            if re.search(
+                r"\b[A-Za-z][A-Za-z0-9_]*Foam\b", command_text
+            ) or re.search(solver_bin_pattern, command_text):
+                solver_redirected = True
+                break
         if not has_solver:
             failure = (
                 f"主运行脚本未包含当前算例的实际求解命令：{primary_run_script}"

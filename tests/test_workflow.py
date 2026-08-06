@@ -50,6 +50,7 @@ from openfoam_team.workflow import (
     _invoke_persistent,
     build_workflow,
     continue_after_run,
+    enforce_script_contracts,
     plan_reader_entry,
     resolve_entry_agent,
 )
@@ -967,6 +968,30 @@ class WorkflowTests(unittest.TestCase):
                 )
                 self.assertEqual(final["last_status"], "blocked")
                 self.assertIn(expected, final["result_summary"])
+
+    def test_log_path_ending_in_foam_does_not_look_like_solver_redirect(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            write_contract_scripts(
+                case,
+                "chemkinToFoam input.dat thermo.dat transport "
+                "output.dat species.dat \\\n"
+                '    > "log/chemkinToFoam.log" 2>&1\n'
+                "pimpleFoam",
+            )
+
+            checked = enforce_script_contracts(
+                case,
+                "run_case.sh",
+                "validate_mesh.sh",
+                "clean_case.sh",
+                "localSolver",
+                result("ready_for_run", "case ready"),
+                "coder",
+            )
+
+            self.assertEqual(checked["status"], "ready_for_run")
 
     def test_missing_primary_run_script_blocks_coder_handoff(self):
         class MissingScriptBackend:
