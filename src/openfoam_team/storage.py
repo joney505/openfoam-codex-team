@@ -33,6 +33,7 @@ def case_paths(case_dir: Path) -> Dict[str, Path]:
     return {
         "task": task_dir,
         "log": case_dir / "log",
+        "workflow_log": case_dir / "log" / "workflow",
         "events": task_dir / "events.jsonl",
         "history": task_dir / "history.md",
         "reader_report": task_dir / "reader_report.md",
@@ -56,12 +57,24 @@ def initialize_case(
     primary_run_script: str = "run_case.sh",
     mesh_validation_script: str = "validate_mesh.sh",
     clean_script: str = "clean_case.sh",
+    workflow_log_max_files: int = 120,
+    workflow_log_max_bytes: int = 1073741824,
+    solver_evidence_target_steps: int = 200,
+    solver_evidence_max_scan_bytes: int = 536870912,
 ) -> Dict[str, Path]:
     if not case_dir.is_dir():
         raise ValueError(f"Case directory does not exist: {case_dir}")
+    if min(
+        workflow_log_max_files,
+        workflow_log_max_bytes,
+        solver_evidence_target_steps,
+        solver_evidence_max_scan_bytes,
+    ) <= 0:
+        raise ValueError("log retention and solver evidence limits must be positive")
     paths = case_paths(case_dir)
     paths["task"].mkdir(exist_ok=True)
     paths["log"].mkdir(exist_ok=True)
+    paths["workflow_log"].mkdir(exist_ok=True)
     paths["runtime"].mkdir(exist_ok=True)
     paths["events"].touch(exist_ok=True)
     paths["history"].touch(exist_ok=True)
@@ -116,7 +129,7 @@ def initialize_case(
         if candidate and candidate.is_file():
             openfoam_bashrc = str(candidate)
     config = {
-        "schema": "openfoam-codex-team/v6",
+        "schema": "openfoam-codex-team/v7",
         "case_dir": str(case_dir.resolve()),
         "primary_run_script": run_script_relative.as_posix(),
         "mesh_validation_script": mesh_script_relative.as_posix(),
@@ -127,6 +140,11 @@ def initialize_case(
         "reader_human_report": "task/reader_report.md",
         "reader_evidence": "task/evidence/",
         "simulation_logs": "log/",
+        "workflow_logs": "log/workflow/",
+        "workflow_log_max_files": workflow_log_max_files,
+        "workflow_log_max_bytes": workflow_log_max_bytes,
+        "solver_evidence_target_steps": solver_evidence_target_steps,
+        "solver_evidence_max_scan_bytes": solver_evidence_max_scan_bytes,
         "run_events": "task/runs.jsonl",
         "state_database": "task/workflow.sqlite3",
         "runs_database": "task/runs.sqlite3",
@@ -134,7 +152,7 @@ def initialize_case(
         "solver_workspace": solver_relative.as_posix(),
         "solver_source": (solver_relative / "src").as_posix(),
         "solver_bin": (solver_relative / "bin").as_posix(),
-        "solver_compile_logs": "log/",
+        "solver_compile_logs": "log/workflow/",
         "git_remote_upload_allowed": False,
     }
     _atomic_json(paths["config"], config)
@@ -168,6 +186,11 @@ def load_config(case_dir: Path) -> Dict[str, Any]:
     config["clean_script"] = clean_script
     config.setdefault("reader_human_report", "task/reader_report.md")
     config.setdefault("reader_evidence", "task/evidence/")
+    config.setdefault("workflow_logs", "log/workflow/")
+    config.setdefault("workflow_log_max_files", 120)
+    config.setdefault("workflow_log_max_bytes", 1073741824)
+    config.setdefault("solver_evidence_target_steps", 200)
+    config.setdefault("solver_evidence_max_scan_bytes", 536870912)
     config["runner_editable_scripts"] = sorted(
         set(editable + [primary]) - {mesh_script, clean_script}
     )

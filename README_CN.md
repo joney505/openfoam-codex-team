@@ -202,11 +202,12 @@ TIMESTEP_APPLY=false
 
 ```text
 CASE/
-├── log/                    # 运行、验证、编译和 submission 日志
+├── log/                    # 原生 OpenFOAM 求解、网格和后处理日志
+│   └── workflow/           # submission、编译、smoke、字典和 Agent 辅助日志
 ├── localSolver/            # 仅允许本地自定义求解器/运行时库源码和二进制
 └── task/
     ├── events.jsonl        # Agent 机器通信
-    ├── evidence/           # reader 机器证据包
+    ├── evidence/           # reader 与终态求解日志的有界机器证据包
     ├── history.md          # 仅供人类阅读
     ├── reader_report.md    # 仅供人类阅读
     ├── reader-materials.json # reader 资料目录内容指纹
@@ -218,6 +219,13 @@ CASE/
 
 所有 Agent 禁止读取 `history.md` 和 `reader_report.md`。Agent 之间只使用 JSON/JSONL 通信。
 所有运行、分析、调试和自定义求解器/运行时库内容必须留在算例目录内。
+
+终态 analyzer 默认读取 `task/evidence/run-<run_id>-analysis.json`，由 Python 从求解日志尾部
+反向分块提取最近 200 个完整时间步，包括 deltaT/Courant、分场残差、连续性、迭代成本、计时、
+bounding、fatal/NaN 及可用的拉格朗日颗粒指标。默认最多扫描 512 MiB，绝不回退为完整大日志
+扫描；高输出密度日志不足 200 步时会记录 `coverage_limited=true`、实际步数与读取字节数。
+analyzer 只能对实际覆盖范围下结论。辅助日志默认保留最新 120 个且总量不超过 1 GiB；自动
+轮转只作用于 `log/workflow/`，不会删除原生或失败求解日志。
 
 自定义求解器和运行时库默认禁止编译；授权后也只能由 coder 在
 `CASE/<solver_workspace>/src/<project>/` 内使用受审计的 `wmake/wclean`。`Make/files` 必须且

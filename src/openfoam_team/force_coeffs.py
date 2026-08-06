@@ -10,6 +10,8 @@ from pathlib import Path
 from statistics import fmean
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
+from .log_policy import workflow_log_dir
+
 
 OBJECT_NAME = "forceCoeffsReview"
 COEFFICIENT_FILES = ("coefficient.dat", "forceCoeffs.dat")
@@ -111,7 +113,7 @@ def ensure_force_coeffs(
     review_id = uuid.uuid4().hex
     temp = control.with_name(f".controlDict.forceCoeffs-{review_id}.tmp")
     temp.write_text(text, encoding="utf-8")
-    log = case_dir / "log" / f"forceCoeffs-config-{review_id}.log"
+    log = workflow_log_dir(case_dir) / f"forceCoeffs-config-{review_id}.log"
     value = _configuration_dictionary(
         patches,
         rho_inf,
@@ -230,16 +232,22 @@ def parse_force_coefficients(
     u_inf: Optional[float] = None,
     length_ref: Optional[float] = None,
 ) -> Dict[str, Any]:
-    raw = path.read_bytes()
-    text = raw.decode("utf-8", errors="replace")
-    header = _coefficient_header(text)
+    size = path.stat().st_size
+    with path.open("rb") as stream:
+        header_text = stream.read(min(size, 256 * 1024)).decode(
+            "utf-8", errors="replace"
+        )
+    header = _coefficient_header(header_text)
     if not header:
         raise ValueError(f"{path} 中未找到包含 Time、Cd 和 Cl 的表头。")
     names = [_normalise_column(item) for item in header]
     index = {name: position for position, name in enumerate(names)}
-    floor = 0 if start_offset is None or len(raw) < start_offset else start_offset
-    data_text = raw[floor:].decode("utf-8", errors="replace")
-    if floor:
+    floor = 0 if start_offset is None or size < start_offset else start_offset
+    read_floor = max(floor, size - 16 * 1024 * 1024)
+    with path.open("rb") as stream:
+        stream.seek(read_floor)
+        data_text = stream.read().decode("utf-8", errors="replace")
+    if read_floor:
         data_text = data_text.split("\n", 1)[-1]
     rows: List[Dict[str, float]] = []
     non_finite = False
@@ -305,6 +313,8 @@ def parse_force_coefficients(
         "observation_convective_times": convective_times,
         "frequency_status": frequency_status,
         "non_finite": non_finite,
+        "bytes_examined": size - read_floor,
+        "coverage_limited": read_floor > floor and len(rows) < window_samples,
     }
 
 

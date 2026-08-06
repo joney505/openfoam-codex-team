@@ -22,6 +22,8 @@ from openfoam_team.force_coeffs import (
 from openfoam_team.force_discovery import discover_force_coeffs
 from openfoam_team.guard import RunnerGuard
 from openfoam_team.run_store import RunStore
+from openfoam_team.log_policy import prune_workflow_logs
+from openfoam_team.solver_evidence import collect_solver_evidence, write_run_evidence
 from openfoam_team.service import make_service_files
 from openfoam_team.storage import (
     append_event,
@@ -362,7 +364,8 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(config["primary_run_script"], "run_case.sh")
             self.assertEqual(config["mesh_validation_script"], "validate_mesh.sh")
             self.assertEqual(config["clean_script"], "clean_case.sh")
-            self.assertEqual(config["schema"], "openfoam-codex-team/v6")
+            self.assertEqual(config["schema"], "openfoam-codex-team/v7")
+            self.assertEqual(config["workflow_logs"], "log/workflow/")
             self.assertEqual(config["reader_human_report"], "task/reader_report.md")
             self.assertEqual(
                 config["runner_editable_scripts"], ["run.sh", "run_case.sh"]
@@ -918,6 +921,10 @@ class WorkflowTests(unittest.TestCase):
                     (case_dir / "run_case.sh").write_text(
                         "#!/usr/bin/env bash\necho pimpleFoam is ready\ntrue\n"
                     )
+                elif self.mode == "redirect":
+                    (case_dir / "run_case.sh").write_text(
+                        "#!/usr/bin/env bash\npimpleFoam > log/solver.log 2>&1\n"
+                    )
                 else:
                     (case_dir / "validate_mesh.sh").write_text(
                         "#!/usr/bin/env bash\ncheckMesh > log/checkMesh.log 2>&1\n"
@@ -941,6 +948,7 @@ class WorkflowTests(unittest.TestCase):
         }
         for mode, expected in (
             ("run", "实际求解命令"),
+            ("redirect", "watcher"),
             ("mesh", "实际网格生成或导入命令"),
         ):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as temp:
@@ -1261,6 +1269,61 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(metrics["steps"], 10)
             self.assertAlmostEqual(metrics["max_co_peak"], 0.48)
             self.assertEqual(metrics["fatal_markers"], [])
+
+    def test_solver_evidence_is_bounded_and_targets_complete_steps(self):
+        with tempfile.TemporaryDirectory() as temp:
+            log = Path(temp) / "solver.log"
+            with log.open("wb") as stream:
+                stream.truncate(32 * 1024 * 1024)
+            with log.open("a", encoding="utf-8") as stream:
+                stream.write(self._solver_steps(0, 8, 0.4, 1e-7))
+            evidence = collect_solver_evidence(
+                log, target_steps=200, max_scan_bytes=4 * 1024 * 1024
+            )
+            self.assertEqual(evidence["coverage"]["steps_found"], 8)
+            self.assertTrue(evidence["coverage"]["coverage_limited"])
+            self.assertLessEqual(
+                evidence["coverage"]["bytes_examined"], 4 * 1024 * 1024
+            )
+
+    def test_run_evidence_includes_config_without_bulk_field_reads(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            (case / "system").mkdir(exist_ok=True)
+            (case / "system" / "controlDict").write_text(
+                "application pimpleFoam;\ndeltaT 1e-4;\nmaxCo 0.5;\n"
+            )
+            solver_log = case / "log" / "run-test.log"
+            solver_log.write_text(self._solver_steps(0, 4, 0.4, 1e-7) + "End\n")
+            run = {
+                "run_id": "test",
+                "task_id": "task",
+                "status": "completed",
+                "exit_code": 0,
+                "termination_reason": "done",
+                "started_at": "now",
+                "ended_at": "now",
+                "timeout_seconds": 0,
+                "log_path": "log/run-test.log",
+            }
+            output, evidence = write_run_evidence(case, run)
+            self.assertTrue(output.is_file())
+            self.assertEqual(evidence["coverage"]["steps_found"], 4)
+            self.assertIn("system/controlDict", evidence["configuration"])
+
+    def test_auxiliary_log_retention_does_not_delete_native_logs(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            native = case / "log" / "run-native.log"
+            native.write_text("native")
+            auxiliary = case / "log" / "workflow"
+            for index in range(5):
+                (auxiliary / f"check-{index}.log").write_text("x" * 10)
+            result_value = prune_workflow_logs(case, max_files=2, max_bytes=100)
+            self.assertEqual(result_value["kept_files"], 2)
+            self.assertTrue(native.is_file())
 
     def test_force_coeffs_capability_gates_foundation_esi_and_unknown(self):
         with tempfile.TemporaryDirectory() as temp:

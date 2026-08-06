@@ -87,7 +87,7 @@ ALLOW_SOLVER_COMPILE=true
 
 提交脚本返回的 `task_id` 可在 `./agent_status.sh` 查看。实时节点状态保存在
 `task/.runtime/agent-status.json`，由编排器原子更新，不写入 Agent 通信上下文，因此不会增加
-模型调用或输入 token。worker 的详细输出仍位于 `log/submission-<task_id>.log`；
+模型调用或输入 token。worker 的详细输出位于 `log/workflow/submission-<task_id>.log`；
 `monitor.sh` 只持续刷新状态摘要，按 `Ctrl-C` 不会停止 submission worker 或计算。
 `stop_run.sh` 只负责已经登记的 OpenFOAM run，
 不会终止正在准备算例的 agent worker。同一算例已有 submission worker 时，新提交会被拒绝。
@@ -120,6 +120,23 @@ TIMESTEP_AUTO_ROLLBACK=true
 `maxDeltaT`；修改前快照保存于 `task/timestep-snapshots/`。后台 verifier 等待新增时间步，
 只分析修改后的日志。出现 fatal/NaN、残差明显恶化、连续性误差过高或 Courant 数明显超调时，
 analyzer 会提议回滚，coder 审核后恢复快照。
+
+终态计算结束后，编排器会先生成 `task/evidence/run-<run_id>-analysis.json`，目标读取求解日志
+最近 200 个完整时间步，而不是最后 200 个结果文件。`ANALYZER_EVIDENCE_MAX_SCAN_BYTES`
+限制单次 I/O；不足目标时证据包显式标记覆盖受限。analyzer 默认只读该证据包，禁止对超过
+64 MiB 的原始日志做全文件 `cat/rg/grep/awk/sed/wc`。日志与保留上限在配置中调整：
+
+```bash
+WORKFLOW_LOG_MAX_FILES=120
+WORKFLOW_LOG_MAX_BYTES=1073741824
+ANALYZER_EVIDENCE_TARGET_STEPS=200
+ANALYZER_EVIDENCE_MAX_SCAN_BYTES=536870912
+```
+
+`log/` 根目录只放原生 OpenFOAM 求解、网格和后处理日志；编译、smoke、字典、submission 与
+Agent 辅助日志固定进入 `log/workflow/`。辅助日志按上述双上限删除最旧文件，原生日志只告警、
+不自动删除。主求解器不得在 `run_case.sh` 内重定向 stdout/stderr，唯一输出由 watcher 写入
+`log/run-<run_id>.log`。
 
 人类固定最大 Courant 数：
 

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import fcntl
 import json
-import math
 import os
 import re
 import shutil
@@ -12,8 +11,7 @@ import sys
 import time
 import uuid
 from pathlib import Path
-from statistics import median
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, List, Optional
 
 from .agent_status import write_agent_status
 from .codex_backend import CodexCliBackend, CodexInvocationError
@@ -23,18 +21,12 @@ from .force_coeffs import (
     ensure_force_coeffs,
 )
 from .guard import RunnerGuard
+from .log_policy import workflow_log_dir
 from .run_store import RunStore
+from .solver_evidence import collect_solver_evidence, find_solver_log
 from .storage import append_event, append_history, case_paths, now_iso
 
 SCALAR_KEYS = ("deltaT", "adjustTimeStep", "maxCo", "maxDeltaT")
-FATAL_MARKERS = (
-    "FOAM FATAL",
-    "Floating point exception",
-    "Segmentation fault",
-    "MPI_ABORT",
-)
-
-
 def review_timestep(
     case_dir: Path, *args: Any, **kwargs: Any
 ) -> Dict[str, Any]:
@@ -348,108 +340,28 @@ def verify_timestep(
 
 
 def detect_solver_log(case_dir: Path) -> Path:
-    candidates: List[Path] = []
-    for path in (case_dir / "log").glob("*.log"):
-        if not path.is_file() or path.is_symlink():
-            continue
-        sample = _tail_text(path, 512 * 1024)
-        if "Courant Number" in sample and "Time =" in sample:
-            candidates.append(path)
-    if not candidates:
-        raise ValueError("log/ 中未找到包含 Courant Number 和 Time 的活动求解日志。")
-    return max(candidates, key=lambda item: item.stat().st_mtime_ns)
+    return find_solver_log(case_dir)
 
 
 def parse_solver_log(
     path: Path, window_steps: int = 200, start_offset: Optional[int] = None
 ) -> Dict[str, Any]:
-    text = _log_window(path, 16 * 1024 * 1024, start_offset)
-    time_matches = list(re.finditer(r"(?m)^Time =\s*([^\s]+)", text))
-    records: List[Dict[str, Any]] = []
-    prefix = text[: time_matches[0].start()] if time_matches else text
-    pending_co = _last_co(prefix)
-    pending_dt = _last_float(prefix, r"(?m)^deltaT\s*=\s*([0-9.eE+-]+)")
-    for index, match in enumerate(time_matches):
-        try:
-            simulation_time = float(match.group(1).rstrip("s"))
-        except ValueError:
-            continue
-        block_end = (
-            time_matches[index + 1].start()
-            if index + 1 < len(time_matches)
-            else len(text)
-        )
-        block = text[match.end() : block_end]
-        # Foundation/OpenCFD transient solvers print Courant and deltaT immediately
-        # before the Time line. Preserve that association instead of shifting the
-        # controls to the preceding solved time step.
-        co = pending_co
-        delta_t = pending_dt
-        residuals: Dict[str, float] = {}
-        for variable, value in re.findall(
-            r"Solving for\s+([^,]+),.*?Final residual\s*=\s*([0-9.eE+-]+)", block
-        ):
-            try:
-                residuals[variable] = float(value)
-            except ValueError:
-                pass
-        continuity = [
-            float(value)
-            for value in re.findall(r"global\s*=\s*([0-9.eE+-]+)", block)
-            if _is_float(value)
-        ]
-        records.append(
-            {
-                "time": simulation_time,
-                "delta_t": delta_t,
-                "mean_co": co[0] if co else None,
-                "max_co": co[1] if co else None,
-                "max_final_residual": max(residuals.values()) if residuals else None,
-                "final_residuals": residuals,
-                "max_abs_global_continuity": max(map(abs, continuity), default=None),
-                "pimple_iterations": len(re.findall(r"PIMPLE: Iteration", block)),
-            }
-        )
-        pending_co = _last_co(block) or pending_co
-        pending_dt = delta_t
-    records = records[-window_steps:]
-    if len(records) < 3:
+    evidence = collect_solver_evidence(
+        path,
+        target_steps=window_steps,
+        start_offset=start_offset,
+    )
+    metrics = dict(evidence["summary"])
+    if metrics["steps"] < 3:
         raise ValueError("求解日志中可解析的完整时间步少于 3 个，暂不允许调整。")
-    max_cos = _numbers(record["max_co"] for record in records)
-    delta_ts = _numbers(record["delta_t"] for record in records)
-    residuals = _numbers(record["max_final_residual"] for record in records)
-    continuity = _numbers(record["max_abs_global_continuity"] for record in records)
-    residuals_by_field: Dict[str, List[float]] = {}
-    for record in records:
-        for field, value in record["final_residuals"].items():
-            residuals_by_field.setdefault(field, []).append(value)
-    fatal = [marker for marker in FATAL_MARKERS if marker.lower() in text.lower()]
-    if re.search(r"(?i)(^|[^a-z])nan([^a-z]|$)", text):
-        fatal.append("NaN")
-    lagrangian = _lagrangian_metrics(text)
-    return {
-        "steps": len(records),
-        "time_first": records[0]["time"],
-        "time_last": records[-1]["time"],
-        "delta_t_min": min(delta_ts) if delta_ts else None,
-        "delta_t_median": median(delta_ts) if delta_ts else None,
-        "delta_t_max": max(delta_ts) if delta_ts else None,
-        "max_co_median": median(max_cos) if max_cos else None,
-        "max_co_peak": max(max_cos) if max_cos else None,
-        "residual_median": median(residuals) if residuals else None,
-        "residual_trend_ratio": _trend_ratio(residuals),
-        "field_residual_medians": {
-            field: median(values) for field, values in sorted(residuals_by_field.items())
-        },
-        "continuity_peak": max(continuity) if continuity else None,
-        "pimple_iterations_peak": max(record["pimple_iterations"] for record in records),
-        "turbulence_bounding_warnings": len(
-            re.findall(r"(?i)bounding\s+(?:k|omega|epsilon|nut)", text)
-        ),
-        "lagrangian": lagrangian,
-        "fatal_markers": fatal,
-        "log_size": path.stat().st_size,
-    }
+    metrics.update(
+        {
+            "fatal_markers": evidence["fatal_markers"],
+            "log_size": evidence["log"]["size_bytes"],
+            "coverage": evidence["coverage"],
+        }
+    )
+    return metrics
 
 
 def assess_risks(metrics: Dict[str, Any], pending: Optional[Dict[str, Any]]) -> List[str]:
@@ -969,7 +881,7 @@ def _record_application(
         ],
         "files_changed": files,
         "commands": [],
-        "log_files": [f"log/timestep-controlDict-{task_id}.log"],
+        "log_files": [f"log/workflow/timestep-controlDict-{task_id}.log"],
         "next_request": "后台复查调整后的稳定性。" if not rolled_back else "继续使用回滚后的设置。",
         "run_command": "",
         "timeout_seconds": 0,
@@ -1070,7 +982,7 @@ def _replace_control_dict(case_dir: Path, text: str, review_id: str) -> None:
     if not validator:
         temp.unlink(missing_ok=True)
         raise RuntimeError("环境中找不到 foamDictionary，拒绝修改运行中的 controlDict。")
-    log = case_dir / "log" / f"timestep-controlDict-{review_id}.log"
+    log = workflow_log_dir(case_dir) / f"timestep-controlDict-{review_id}.log"
     with log.open("w", encoding="utf-8") as stream:
         result = subprocess.run(
             [validator, "-expand", str(temp)],
@@ -1126,21 +1038,6 @@ def _validate_options(
         raise ValueError("maxCo 限制配置无效。")
 
 
-def _tail_text(path: Path, limit: int) -> str:
-    with path.open("rb") as stream:
-        size = stream.seek(0, os.SEEK_END)
-        stream.seek(max(0, size - limit))
-        return stream.read().decode("utf-8", errors="replace")
-
-
-def _log_window(path: Path, limit: int, start_offset: Optional[int]) -> str:
-    with path.open("rb") as stream:
-        size = stream.seek(0, os.SEEK_END)
-        floor = 0 if start_offset is None or size < start_offset else start_offset
-        stream.seek(max(floor, size - limit))
-        return stream.read().decode("utf-8", errors="replace")
-
-
 def _top_level_matches(text: str, key: str) -> List[re.Match[str]]:
     pattern = re.compile(rf"^(\s*{re.escape(key)}\s+)([^;]+)(;)")
     matches: List[re.Match[str]] = []
@@ -1179,75 +1076,6 @@ def _top_level_values(text: str, key: str) -> List[str]:
     return [match.group(2).strip() for match in _top_level_matches(text, key)]
 
 
-def _last_co(text: str) -> Optional[tuple[float, float]]:
-    matches = re.findall(
-        r"Courant Number mean:\s*([0-9.eE+-]+)\s+max:\s*([0-9.eE+-]+)", text
-    )
-    if not matches:
-        return None
-    try:
-        return float(matches[-1][0]), float(matches[-1][1])
-    except ValueError:
-        return None
-
-
-def _last_float(text: str, pattern: str) -> Optional[float]:
-    matches = re.findall(pattern, text)
-    if not matches:
-        return None
-    try:
-        return float(matches[-1])
-    except ValueError:
-        return None
-
-
-def _lagrangian_metrics(text: str) -> Dict[str, Any]:
-    courant_pairs = re.findall(
-        r"(?i)(?:Lagrangian|particle|parcel)\s+Courant Number\s+mean:\s*"
-        r"([0-9.eE+-]+)\s+max:\s*([0-9.eE+-]+)",
-        text,
-    )
-    courant_max = [float(pair[1]) for pair in courant_pairs if _is_float(pair[1])]
-    parcel_counts = [
-        float(value)
-        for value in re.findall(
-            r"(?i)(?:number of parcels|parcels in system)\s*[:=]\s*([0-9.eE+-]+)",
-            text,
-        )
-        if _is_float(value)
-    ]
-    masses = [
-        float(value)
-        for value in re.findall(
-            r"(?i)(?:mass in system|cloud mass)\s*[:=]\s*([0-9.eE+-]+)", text
-        )
-        if _is_float(value)
-    ]
-    markers = []
-    for label, pattern in (
-        ("lost_particle", r"(?i)\b(?:lost|abandon(?:ed)?)\s+(?:a\s+)?(?:particle|parcel)\b"),
-        ("tracking_failure", r"(?i)\b(?:particle|parcel)\s+tracking\s+(?:failed|failure)\b"),
-        ("max_tracking_attempts", r"(?i)maximum number of (?:tracking|track) (?:attempts|iterations)"),
-    ):
-        if re.search(pattern, text):
-            markers.append(label)
-    detected = bool(courant_pairs or parcel_counts or masses or markers)
-    return {
-        "detected": detected,
-        "particle_courant_peak": max(courant_max) if courant_max else None,
-        "parcel_count_first": parcel_counts[0] if parcel_counts else None,
-        "parcel_count_last": parcel_counts[-1] if parcel_counts else None,
-        "mass_first": masses[0] if masses else None,
-        "mass_last": masses[-1] if masses else None,
-        "tracking_failure_markers": markers,
-        "note": (
-            "出口逸出、捕集和注入必须按边界物理解释，不能仅凭 parcel 数量变化判错。"
-            if detected
-            else "未在当前日志窗口检测到拉格朗日颗粒指标。"
-        ),
-    }
-
-
 def _detect_flow_model(case_dir: Path) -> Dict[str, Any]:
     for relative in ("constant/momentumTransport", "constant/turbulenceProperties"):
         path = case_dir / relative
@@ -1265,32 +1093,6 @@ def _detect_flow_model(case_dir: Path) -> Dict[str, Any]:
             }.get(normalised, value)
             return {"category": category, "source": relative}
     return {"category": "unknown", "source": ""}
-
-
-def _is_float(value: str) -> bool:
-    try:
-        return math.isfinite(float(value))
-    except ValueError:
-        return False
-
-
-def _numbers(values: Iterable[Any]) -> List[float]:
-    result = []
-    for value in values:
-        if value is not None and math.isfinite(float(value)):
-            result.append(float(value))
-    return result
-
-
-def _trend_ratio(values: List[float]) -> Optional[float]:
-    if len(values) < 6:
-        return None
-    middle = len(values) // 2
-    first = median(values[:middle])
-    second = median(values[middle:])
-    if first <= 0:
-        return None
-    return second / first
 
 
 def _format_number(value: Any) -> str:

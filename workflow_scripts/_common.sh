@@ -22,6 +22,10 @@ source "$WORKFLOW_CONFIG"
 : "${PYTHON_ENV_MODE:=venv}"
 : "${PYTHON_COMMAND:=python3}"
 : "${EXPECTED_VIRTUAL_ENV:=}"
+: "${WORKFLOW_LOG_MAX_FILES:=120}"
+: "${WORKFLOW_LOG_MAX_BYTES:=1073741824}"
+: "${ANALYZER_EVIDENCE_TARGET_STEPS:=200}"
+: "${ANALYZER_EVIDENCE_MAX_SCAN_BYTES:=536870912}"
 declare -p RUNNER_SCRIPTS >/dev/null 2>&1 || RUNNER_SCRIPTS=()
 declare -p READER_DIRECTORIES >/dev/null 2>&1 || READER_DIRECTORIES=()
 if [[ -z "${RUN_SCRIPT+x}" ]]; then
@@ -90,6 +94,10 @@ validate_config() {
     [[ "$MAX_CYCLES" =~ ^[1-9][0-9]*$ ]] || die "MAX_CYCLES 必须是大于 0 的整数。"
     [[ "$RUN_TIMEOUT" =~ ^[0-9]+$ ]] || die "RUN_TIMEOUT 必须是非负整数。"
     [[ "$TAIL_LINES" =~ ^[0-9]+$ ]] || die "TAIL_LINES 必须是非负整数。"
+    [[ "$WORKFLOW_LOG_MAX_FILES" =~ ^[1-9][0-9]*$ ]] || die "WORKFLOW_LOG_MAX_FILES 必须是正整数。"
+    [[ "$WORKFLOW_LOG_MAX_BYTES" =~ ^[1-9][0-9]*$ ]] || die "WORKFLOW_LOG_MAX_BYTES 必须是正整数。"
+    [[ "$ANALYZER_EVIDENCE_TARGET_STEPS" =~ ^[1-9][0-9]*$ ]] || die "ANALYZER_EVIDENCE_TARGET_STEPS 必须是正整数。"
+    [[ "$ANALYZER_EVIDENCE_MAX_SCAN_BYTES" =~ ^[1-9][0-9]*$ ]] || die "ANALYZER_EVIDENCE_MAX_SCAN_BYTES 必须是正整数。"
     validate_boolean AUTO_INITIALIZE "$AUTO_INITIALIZE"
     validate_boolean ALLOW_SOLVER_COMPILE "$ALLOW_SOLVER_COMPILE"
     validate_boolean READER_ENABLED "$READER_ENABLED"
@@ -233,6 +241,10 @@ initialize_workflow() {
         --clean-script "$CLEAN_SCRIPT"
         --solver-workspace "$SOLVER_WORKSPACE"
         --openfoam-bashrc "$OPENFOAM_BASHRC"
+        --workflow-log-max-files "$WORKFLOW_LOG_MAX_FILES"
+        --workflow-log-max-bytes "$WORKFLOW_LOG_MAX_BYTES"
+        --solver-evidence-target-steps "$ANALYZER_EVIDENCE_TARGET_STEPS"
+        --solver-evidence-max-scan-bytes "$ANALYZER_EVIDENCE_MAX_SCAN_BYTES"
     )
     local runner_script
     for runner_script in "${RUNNER_SCRIPTS[@]}"; do

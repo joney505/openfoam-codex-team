@@ -18,6 +18,7 @@ from .compile_policy import SolverSourceGuard, enforce_coder_policy
 from .guard import RunnerGuard
 from .prompts import build_prompt
 from .run_store import RunStore
+from .solver_evidence import write_run_evidence
 from .storage import (
     append_event,
     append_history,
@@ -246,9 +247,23 @@ def enforce_script_contracts(
             re.MULTILINE,
         )
         has_solver = has_solver or bool(mpi_solver) or bool(control_dict_solver)
+        solver_redirected = any(
+            re.search(r"(?:^|\s)(?:[12]?>|&>)", line)
+            and (
+                re.search(r"\b[A-Za-z][A-Za-z0-9_]*Foam\b", line)
+                or re.search(solver_bin_pattern, line)
+            )
+            for line in run_text.splitlines()
+            if not line.lstrip().startswith("#")
+        )
         if not has_solver:
             failure = (
                 f"主运行脚本未包含当前算例的实际求解命令：{primary_run_script}"
+            )
+        elif solver_redirected:
+            failure = (
+                "主运行脚本在内部重定向求解器输出；必须移除该重定向并交由 "
+                "watcher 写入唯一的 log/run-<run_id>.log。"
             )
         elif not _contains_command(mesh_text, ("checkMesh",)):
             failure = f"网格验证脚本未执行 checkMesh：{mesh_validation_script}"
@@ -841,6 +856,34 @@ def continue_after_run(
         return None
     run = store.get(run_id)
     try:
+        config = load_config(case_dir)
+        evidence_details = [
+            f"exit_code={run['exit_code']}",
+            f"heartbeat_at={run['heartbeat_at']}",
+        ]
+        evidence_file = ""
+        try:
+            evidence_path, evidence = write_run_evidence(
+                case_dir,
+                run,
+                target_steps=int(config.get("solver_evidence_target_steps", 200)),
+                max_scan_bytes=int(
+                    config.get("solver_evidence_max_scan_bytes", 536870912)
+                ),
+            )
+            evidence_file = str(evidence_path.relative_to(case_dir))
+            coverage = evidence["coverage"]
+            evidence_details.extend(
+                [
+                    f"analyzer_evidence={evidence_file}",
+                    "solver_steps="
+                    f"{coverage['steps_found']}/{coverage['target_steps']}",
+                    f"bytes_examined={coverage['bytes_examined']}",
+                    f"coverage_limited={coverage['coverage_limited']}",
+                ]
+            )
+        except (OSError, ValueError) as exc:
+            evidence_details.append(f"analyzer_evidence_unavailable={exc}")
         write_agent_status(
             case_dir,
             task_id=run["task_id"],
@@ -864,11 +907,9 @@ def continue_after_run(
                     f"compute_{run['status']}",
                     run["termination_reason"] or f"运行状态：{run['status']}",
                 ),
-                "details": [
-                    f"exit_code={run['exit_code']}",
-                    f"heartbeat_at={run['heartbeat_at']}",
-                ],
+                "details": evidence_details,
                 "log_files": [run["log_path"]],
+                "evidence_file": evidence_file,
             },
         )
         task_events = read_events(case_dir, run["task_id"])

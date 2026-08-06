@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Sequence
 
 from .agent_status import write_agent_status
+from .log_policy import prune_workflow_logs, workflow_log_dir
 from .storage import (
     append_event,
     append_history,
@@ -57,6 +58,12 @@ def queue_submission(
     paths = case_paths(case_dir)
     paths["runtime"].mkdir(parents=True, exist_ok=True)
     paths["log"].mkdir(parents=True, exist_ok=True)
+    auxiliary_logs = workflow_log_dir(case_dir)
+    prune_workflow_logs(
+        case_dir,
+        max_files=int(config.get("workflow_log_max_files", 120)),
+        max_bytes=int(config.get("workflow_log_max_bytes", 1073741824)),
+    )
     lock_path = paths["runtime"] / "submission.lock"
     lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
     try:
@@ -70,7 +77,7 @@ def queue_submission(
 
         task_id = str(uuid.uuid4())
         job_path = paths["runtime"] / f"submission-{task_id}.json"
-        log_path = paths["log"] / f"submission-{task_id}.log"
+        log_path = auxiliary_logs / f"submission-{task_id}.log"
         job = {
             "schema": "openfoam-team-submission/v1",
             "task_id": task_id,

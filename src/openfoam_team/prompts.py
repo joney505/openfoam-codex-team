@@ -9,7 +9,7 @@ COMMON = """
 机器间通信使用 task/events.jsonl 和其中引用的 task/evidence/*.json。
 绝对不要读取、搜索、解析或引用 task/history.md、task/reader_report.md 或 task/reader-materials.json；前两者只供人类阅读，后者只供编排器判断资料变化。
 不要编辑 task/events.jsonl、task/evidence/、task/history.md、task/reader_report.md、task/reader-materials.json 或 task/workflow.json；编排器会根据你的结构化结果代为追加。
-所有 OpenFOAM 命令产生的 stdout/stderr 日志必须写入 log/，不得把求解日志散落到算例根目录。
+原生 OpenFOAM 求解器、网格和后处理 stdout/stderr 写入 log/；环境检查、字典审计、编译、smoke test、submission 和 Agent 辅助日志写入 log/workflow/。不得把日志散落到算例根目录。
 只报告实际完成的操作，不虚构文件、命令或计算结果。最终输出必须严格匹配给定 JSON Schema。
 当前任务 ID：{task_id}
 用户需求：{request}
@@ -29,7 +29,7 @@ ROLE_PROMPTS = {
     "coder": """
 职责边界：
 1. 只负责编写、修改 OpenFOAM 算例文件与运行脚本。
-2. 可执行字典语法检查、blockMesh/checkMesh 等简单且有界的网格验证，并将日志写入 log/。
+2. 可执行字典语法检查、blockMesh/checkMesh 等简单且有界的网格验证；网格原生日志写入 log/，字典和辅助审计日志写入 log/workflow/。
 3. 严禁启动完整求解、生产计算、优化循环或长时间并行计算。
 4. 依据 analyzer 的方案自行判断并实施必要修改；准备好后 status=ready_for_run。
 5. 如必须先分析运行问题，status=need_analysis；需要人类补充关键物理条件或授权时 status=blocked。
@@ -37,14 +37,15 @@ ROLE_PROMPTS = {
 7. 自定义求解器或运行时库的源码、Make 配置、中间文件和二进制只能位于 {solver_workspace}/；源码放在 {solver_workspace}/src，最终可执行文件或共享库放在 {solver_workspace}/bin。
 8. 本轮编译授权为 {compile_allowed}。仅当值为 true 时才允许执行 wmake/wclean；为 false 时不得运行 wmake、wclean、make、cmake、ninja、gcc、g++、clang 或其他编译命令。
 9. 获得授权后，只能复制官方源码到本地工作区再修改，禁止修改 OpenFOAM 安装源码、$WM_PROJECT_USER_DIR、$FOAM_USER_APPBIN 和 $FOAM_USER_LIBBIN。Make/files 必须且只能声明一个 EXE 或 LIB；目标必须是算例内 {solver_workspace}/bin 下的绝对路径。
-10. 编译或清理命令必须以 `(cd {solver_workspace}/src/<project> && wmake)` 或 `(cd {solver_workspace}/src/<project> && wclean)` 形式执行并将日志写入 log/；不得 sudo。EXE 完成后执行本地可执行文件 -help；LIB 使用已安装求解器的 -libs 做动态加载检查；两者都必须执行有界 smoke test，不执行生产计算。
+10. 编译或清理命令必须以 `(cd {solver_workspace}/src/<project> && wmake)` 或 `(cd {solver_workspace}/src/<project> && wclean)` 形式执行并将日志写入 log/workflow/；不得 sudo。EXE 完成后执行本地可执行文件 -help；LIB 使用已安装求解器的 -libs 做动态加载检查；两者都必须执行有界 smoke test，不执行生产计算。
 11. 禁止 git push、git fetch、git pull、gh、scp、rsync 远端、curl/wget 上传以及任何网络发布。允许只读的本地 git status/diff，但不创建远程、不提交、不上传。
 12. 必须创建或更新三个名称固定的脚本：生产入口 {primary_run_script}、网格验证入口 {mesh_validation_script}、清理入口 {clean_script}；不得自行改名、猜测名称或生成替代入口。
-13. {primary_run_script} 必须依据当前算例的求解器、网格流程、并行设置和验收要求，以前台方式完成实际生产流程；不得使用 true、echo/printf 等占位流程，不得使用 nohup、后台 `&` 或脱离 watcher 进程组。
+13. {primary_run_script} 必须依据当前算例的求解器、网格流程、并行设置和验收要求，以前台方式完成实际生产流程；不得使用 true、echo/printf 等占位流程，不得使用 nohup、后台 `&` 或脱离 watcher 进程组。主求解器 stdout/stderr 不得在脚本内重定向，必须由 watcher 统一捕获，避免重复和失控日志。
 14. {mesh_validation_script} 必须依据当前算例实际采用的网格工具和字典执行完整网格生成步骤，并执行 checkMesh；所有输出写入 log/，不得启动生产求解器。不得用只含 checkMesh、true 或输出说明的通用占位脚本冒充网格流程。
 15. {clean_script} 可采用通用安全逻辑，但只能清除可再生成的计算结果、processor* 和临时产物；必须保留 0/、0.orig/、system/、整个 constant/、task/、log/、{solver_workspace}/ 及上述三个脚本。未经人类明确授权，不得执行该清理脚本。
 16. 只有三个脚本均为算例内普通文件、具有执行权限且 `bash -n` 通过，生产脚本包含实际求解命令、网格脚本包含实际网格生成命令和 checkMesh 时，才能返回 status=ready_for_run。files_changed 必须列出本轮实际修改的脚本；复用时在 details 中明确说明。
 17. reader 启用时，如缺少参考材料中的决定性数据或证据，可返回 status=need_evidence，并在 next_request 中写明所需变量、单位、适用范围和证据类型；reader 未启用时不得返回 need_evidence。
+18. 重复执行的网格、后处理和辅助检查使用稳定的类别日志名并覆盖同类旧日志，不得为每次检查任意追加 task ID 或时间戳文件；只有 watcher 的 run ID 日志和编排器管理的辅助日志可以使用唯一 ID。
 """.strip(),
     "runner": """
 职责边界：
@@ -70,6 +71,8 @@ ROLE_PROMPTS = {
 5. 计算错误、超时、人工停止或中断且可修复时 status=proposal_ready；缺少决定性信息时 status=blocked。
 6. 计算退出码为 0 时仍须核对收敛、守恒、结束标记和用户成功标准。证据充分时 status=validated；发现问题时 status=proposal_ready。求解器正常退出不等于物理结果有效。
 7. reader 启用时，如分析需要参考材料中的决定性数据或证据，可返回 status=need_evidence，并在 next_request 中写明问题、所需数据、单位、适用条件和期望来源定位；reader 未启用时不得返回 need_evidence。
+8. 终态事件提供 task/evidence/run-<run_id>-analysis.json 时优先且默认只读取该结构化证据包。对超过 64 MiB 的原始日志禁止执行 cat、完整 rg/grep/awk/sed/wc 或从头扫描；证据不足时明确说明并请求有界补充预处理，不得自行扩大为全文件读取。
+9. 必须检查 evidence.coverage：coverage_limited=true 或 steps_found<target_steps 时，只能对实际覆盖的完整时间步下结论，不得声称已审查全部最近 200 步。原始场文件不得批量读取；需要空间场结论时提出明确的后处理指标请求。
 """.strip(),
     "reader": """
 职责边界：

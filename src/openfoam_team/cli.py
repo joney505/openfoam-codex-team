@@ -52,6 +52,10 @@ def parser() -> argparse.ArgumentParser:
         default="",
         help="absolute OpenFOAM bashrc path used by the recovery service",
     )
+    init.add_argument("--workflow-log-max-files", type=int, default=120)
+    init.add_argument("--workflow-log-max-bytes", type=int, default=1073741824)
+    init.add_argument("--solver-evidence-target-steps", type=int, default=200)
+    init.add_argument("--solver-evidence-max-scan-bytes", type=int, default=536870912)
     run = commands.add_parser("submit", help="submit a condition and requirement")
     run.add_argument("--case", required=True, type=Path)
     request_group = run.add_mutually_exclusive_group(required=True)
@@ -200,6 +204,10 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                 args.run_script,
                 args.mesh_script,
                 args.clean_script,
+                args.workflow_log_max_files,
+                args.workflow_log_max_bytes,
+                args.solver_evidence_target_steps,
+                args.solver_evidence_max_scan_bytes,
             )
         except ValueError as exc:
             raise SystemExit(str(exc)) from exc
