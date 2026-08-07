@@ -290,7 +290,7 @@ def _start_child(
         {
             "OPENFOAM_TEAM_MANAGED": "1",
             "OPENFOAM_TEAM_RUN_ID": run["run_id"],
-            "OPENFOAM_TEAM_LOG_PATH": run["log_path"],
+            "OPENFOAM_TEAM_LOG_PATH": str(log_path.resolve()),
         }
     )
     child = subprocess.Popen(

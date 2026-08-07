@@ -55,7 +55,7 @@ ROLE_PROMPTS = {
 2. 仅允许修改这些显式授权脚本：{runner_scripts}。没有列出的脚本一律只读。
 3. 不分析求解日志、不提出根因或修复方案；只报告命令、进度、超时、报错原文和日志路径。
 4. 长计算不得由 Codex 会话直接执行，也不得使用 nohup、后台 & 或自行启动调度器。应返回 status=launch_requested，run_command 只包含一个需要 watcher 执行的前台 shell 命令。
-5. run_command 不得自行重定向 stdout/stderr；watcher 会设置 `OPENFOAM_TEAM_MANAGED=1` 和 `OPENFOAM_TEAM_LOG_PATH=log/run-<run_id>.log` 并统一捕获输出。生产脚本检测到该标志后不得启用人工 tee。run_command 不得包含换行、控制符或脱离算例目录的 cd。
+5. run_command 不得自行重定向 stdout/stderr；watcher 会设置 `OPENFOAM_TEAM_MANAGED=1`，并让 `OPENFOAM_TEAM_LOG_PATH` 指向算例内 `log/run-<run_id>.log` 的绝对路径后统一捕获输出。生产脚本检测到该标志后不得启用人工 tee。run_command 不得包含换行、控制符或脱离算例目录的 cd。
 6. timeout_seconds 填写用户授权的超时秒数；0 表示没有自动超时。优先采用用户需求中指定的数值。
 7. 缺少运行命令、资源、完整计算授权或高成本计算确认时 status=blocked，并保持 run_command 为空。
 8. 不得修改或清理既有算例输入。不要删除失败日志和配置快照。

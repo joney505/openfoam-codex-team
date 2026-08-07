@@ -1316,7 +1316,8 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(result_managed["status"], "completed")
             managed_log = (case / managed["log_path"]).read_text()
             self.assertIn(
-                f"1|{managed['run_id']}|{managed['log_path']}", managed_log
+                f"1|{managed['run_id']}|{(case / managed['log_path']).resolve()}",
+                managed_log,
             )
 
     def test_watcher_timeout_and_service_files(self):
