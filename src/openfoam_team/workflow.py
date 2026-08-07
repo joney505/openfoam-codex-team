@@ -152,7 +152,7 @@ def resolve_entry_agent(
 def _contains_command(script: str, commands: tuple[str, ...]) -> bool:
     wrappers = r"(?:(?:if|then|while|until|command|exec|time|runApplication|runParallel)\s+)*"
     for raw_line in script.splitlines():
-        line = raw_line.split("#", 1)[0]
+        line = raw_line.split("#", 1)[0].lstrip()
         for command in commands:
             pattern = (
                 rf"(?:^|[;&|()]\s*){wrappers}(?:[^\s;&|()]+/)?"

@@ -1069,6 +1069,28 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(checked["status"], "blocked")
             self.assertIn("latestTime", checked["summary"])
 
+    def test_primary_script_accepts_indented_contract_commands(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            write_contract_scripts(case)
+            run_script = case / "run_case.sh"
+            run_script.write_text(
+                run_script.read_text().replace("flock -n 9\n", "    flock -n 9\n")
+            )
+
+            checked = enforce_script_contracts(
+                case,
+                "run_case.sh",
+                "validate_mesh.sh",
+                "clean_case.sh",
+                "localSolver",
+                result("ready_for_run", "case ready"),
+                "coder",
+            )
+
+            self.assertEqual(checked["status"], "ready_for_run")
+
     def test_missing_primary_run_script_blocks_coder_handoff(self):
         class MissingScriptBackend:
             def invoke(self, role, case_dir, prompt):
