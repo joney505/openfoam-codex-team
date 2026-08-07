@@ -174,8 +174,19 @@ ANALYZER_EVIDENCE_MAX_SECONDS=900
 
 `log/` 根目录只放原生 OpenFOAM 求解、网格和后处理日志；编译、smoke、字典、submission 与
 Agent 辅助日志固定进入 `log/workflow/`。辅助日志按上述双上限删除最旧文件，原生日志只告警、
-不自动删除。主求解器不得在 `run_case.sh` 内重定向 stdout/stderr，唯一输出由 watcher 写入
-`log/run-<run_id>.log`。
+不自动删除。workflow 启动时 watcher 设置 `OPENFOAM_TEAM_MANAGED=1`，完整生产输出只写入
+`log/run-<run_id>.log`。人工在算例根目录执行 `./run_case.sh` 时，整个生产流程同时显示并写入
+`log/run-direct.log`；续算追加，全新计算将旧文件固定轮换为 `log/run-direct.previous.log`。
+脚本不得对单个主求解器另做重定向，否则会破坏完整生产记录。
+
+人工运行前必须加载 OpenFOAM 环境。脚本把除 `0/` 外的根数值目录视为串行/已重构时间记录：
+没有时间和 processor 目录时全新运行；只有根时间时从最新完整时间继续；存在 processor 时检查
+数量、连续编号和各 rank 最新时间一致后续算。两类目录同时存在时以完整 processor 结果为准，
+但根时间不得更新。分区不完整、并行数变化或时间不一致时脚本必须停止，不自动清理或覆盖。
+
+人工执行不会创建 watcher run，也不会自动唤醒 analyzer。完成后可设置
+`ANALYZER_LOG_FILE="log/run-direct.log"` 再执行 `./analyze_log.sh`。留空时自动选择器也会在该文件
+是最新可解析求解日志时选中它。
 
 人类固定最大 Courant 数：
 

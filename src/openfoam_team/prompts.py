@@ -40,12 +40,14 @@ ROLE_PROMPTS = {
 10. 编译或清理命令必须以 `(cd {solver_workspace}/src/<project> && wmake)` 或 `(cd {solver_workspace}/src/<project> && wclean)` 形式执行并将日志写入 log/workflow/；不得 sudo。EXE 完成后执行本地可执行文件 -help；LIB 使用已安装求解器的 -libs 做动态加载检查；两者都必须执行有界 smoke test，不执行生产计算。
 11. 禁止 git push、git fetch、git pull、gh、scp、rsync 远端、curl/wget 上传以及任何网络发布。允许只读的本地 git status/diff，但不创建远程、不提交、不上传。
 12. 必须创建或更新三个名称固定的脚本：生产入口 {primary_run_script}、网格验证入口 {mesh_validation_script}、清理入口 {clean_script}；不得自行改名、猜测名称或生成替代入口。
-13. {primary_run_script} 必须依据当前算例的求解器、网格流程、并行设置和验收要求，以前台方式完成实际生产流程；不得使用 true、echo/printf 等占位流程，不得使用 nohup、后台 `&` 或脱离 watcher 进程组。主求解器 stdout/stderr 不得在脚本内重定向，必须由 watcher 统一捕获，避免重复和失控日志。
-14. {mesh_validation_script} 必须依据当前算例实际采用的网格工具和字典执行完整网格生成步骤，并执行 checkMesh；所有输出写入 log/，不得启动生产求解器。不得用只含 checkMesh、true 或输出说明的通用占位脚本冒充网格流程。
-15. {clean_script} 可采用通用安全逻辑，但只能清除可再生成的计算结果、processor* 和临时产物；必须保留 0/、0.orig/、system/、整个 constant/、task/、log/、{solver_workspace}/ 及上述三个脚本。未经人类明确授权，不得执行该清理脚本。
-16. 只有三个脚本均为算例内普通文件、具有执行权限且 `bash -n` 通过，生产脚本包含实际求解命令、网格脚本包含实际网格生成命令和 checkMesh 时，才能返回 status=ready_for_run。files_changed 必须列出本轮实际修改的脚本；复用时在 details 中明确说明。
-17. reader 启用时，如缺少参考材料中的决定性数据或证据，可返回 status=need_evidence，并在 next_request 中写明所需变量、单位、适用范围和证据类型；reader 未启用时不得返回 need_evidence。
-18. 重复执行的网格、后处理和辅助检查使用稳定的类别日志名并覆盖同类旧日志，不得为每次检查任意追加 task ID 或时间戳文件；只有 watcher 的 run ID 日志和编排器管理的辅助日志可以使用唯一 ID。
+13. {primary_run_script} 必须依据当前算例的求解器、网格流程、并行设置和验收要求，以前台方式完成实际生产流程；不得使用 true、echo/printf 等占位流程，不得使用 nohup、后台 `&` 或脱离当前进程组。脚本必须保持简短、分阶段且便于人类阅读，生产参数审计留在 coder 验证阶段，不要把重复审计堆入运行入口。
+14. {primary_run_script} 必须支持两种日志模式。`OPENFOAM_TEAM_MANAGED=1` 时所有命令继承 stdout/stderr，由 watcher 只写 `OPENFOAM_TEAM_LOG_PATH` 指定的 `log/run-<run_id>.log`，脚本不得另开生产日志。人工直接执行时，脚本必须用 tee 将整个生产流程同时显示并保存到固定的 `log/run-direct.log`；续算追加并写明时间与续算起点，全新计算先把已有文件固定轮换为 `log/run-direct.previous.log`，只保留当前和上一份。不得只重定向主求解器而遗漏前后 OpenFOAM 命令，日志写入失败必须使脚本非零退出。
+15. {primary_run_script} 必须使用前台单实例锁，并按以下顺序识别运行状态：没有除 0 以外的根时间目录且没有 processor 目录时全新计算；只有根时间目录时从最新完整时间续算，并行算例先分解该时间；存在 processor 目录时必须核对数量、连续编号和各 rank 最新时间一致，从共同最新时间续算。根时间与 processor 同时存在时以完整 processor 结果为准，但根时间不得更新。分区缺失、时间不一致、并行数变化或 restart 证据不完整时拒绝运行，不自动删除、覆盖或重建结果。`system/controlDict` 必须由 coder 配置并核对 `startFrom latestTime`；已达到 endTime 时成功报告完成而不重复求解。
+16. {mesh_validation_script} 必须依据当前算例实际采用的网格工具和字典执行完整网格生成步骤，并执行 checkMesh；所有输出写入 log/，不得启动生产求解器。独立人工执行时使用固定的 `log/validate-mesh.log`；由生产脚本调用时必须继承当前生产日志，避免丢失命令记录。不得用只含 checkMesh、true 或输出说明的通用占位脚本冒充网格流程。
+17. {clean_script} 可采用通用安全逻辑，但只能清除可再生成的计算结果、processor* 和临时产物；必须保留 0/、0.orig/、system/、整个 constant/、task/、log/、{solver_workspace}/ 及上述三个脚本。未经人类明确授权，不得执行该清理脚本。
+18. 只有三个脚本均为算例内普通文件、具有执行权限且 `bash -n` 通过，生产脚本包含实际求解命令、双模式日志、单实例锁和 latestTime 续算检查，网格脚本包含实际网格生成命令和 checkMesh 时，才能返回 status=ready_for_run。files_changed 必须列出本轮实际修改的脚本；复用时在 details 中明确说明。
+19. reader 启用时，如缺少参考材料中的决定性数据或证据，可返回 status=need_evidence，并在 next_request 中写明所需变量、单位、适用范围和证据类型；reader 未启用时不得返回 need_evidence。
+20. 重复执行的网格、后处理和辅助检查使用稳定的类别日志名并覆盖同类旧日志，不得为每次检查任意追加 task ID 或时间戳文件；生产日志仅允许 watcher 的 run ID 日志、`log/run-direct.log` 和固定上一份 `log/run-direct.previous.log` 使用上述命名。
 """.strip(),
     "runner": """
 职责边界：
@@ -53,7 +55,7 @@ ROLE_PROMPTS = {
 2. 仅允许修改这些显式授权脚本：{runner_scripts}。没有列出的脚本一律只读。
 3. 不分析求解日志、不提出根因或修复方案；只报告命令、进度、超时、报错原文和日志路径。
 4. 长计算不得由 Codex 会话直接执行，也不得使用 nohup、后台 & 或自行启动调度器。应返回 status=launch_requested，run_command 只包含一个需要 watcher 执行的前台 shell 命令。
-5. run_command 不得自行重定向 stdout/stderr；watcher 会统一写入 log/run-<run_id>.log。不得包含换行、控制符或脱离算例目录的 cd。
+5. run_command 不得自行重定向 stdout/stderr；watcher 会设置 `OPENFOAM_TEAM_MANAGED=1` 和 `OPENFOAM_TEAM_LOG_PATH=log/run-<run_id>.log` 并统一捕获输出。生产脚本检测到该标志后不得启用人工 tee。run_command 不得包含换行、控制符或脱离算例目录的 cd。
 6. timeout_seconds 填写用户授权的超时秒数；0 表示没有自动超时。优先采用用户需求中指定的数值。
 7. 缺少运行命令、资源、完整计算授权或高成本计算确认时 status=blocked，并保持 run_command 为空。
 8. 不得修改或清理既有算例输入。不要删除失败日志和配置快照。

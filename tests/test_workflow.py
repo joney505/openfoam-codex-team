@@ -75,7 +75,21 @@ def result(status, summary):
 
 def write_contract_scripts(case_dir, run_body="pimpleFoam"):
     (case_dir / "run_case.sh").write_text(
-        f"#!/usr/bin/env bash\nset -euo pipefail\n{run_body}\n"
+        "#!/usr/bin/env bash\nset -euo pipefail\n"
+        "mkdir -p log\n"
+        "exec 9>log/run_case.lock\nflock -n 9\n"
+        "start_from=$(foamDictionary system/controlDict -entry startFrom -value)\n"
+        "[[ $start_from == latestTime ]]\nprocessor_pattern='processor[0-9]*'\n"
+        "main() {\n"
+        f"{run_body}\n"
+        "}\n"
+        "if [[ ${OPENFOAM_TEAM_MANAGED:-0} == 1 ]]; then\n"
+        "    main\n"
+        "else\n"
+        "    [[ ! -f log/run-direct.log ]] || "
+        "mv -f log/run-direct.log log/run-direct.previous.log\n"
+        "    main 2>&1 | tee -a log/run-direct.log\n"
+        "fi\n"
     )
     (case_dir / "validate_mesh.sh").write_text(
         "#!/usr/bin/env bash\nset -euo pipefail\n"
@@ -931,8 +945,8 @@ class WorkflowTests(unittest.TestCase):
                         "#!/usr/bin/env bash\necho pimpleFoam is ready\ntrue\n"
                     )
                 elif self.mode == "redirect":
-                    (case_dir / "run_case.sh").write_text(
-                        "#!/usr/bin/env bash\npimpleFoam > log/solver.log 2>&1\n"
+                    write_contract_scripts(
+                        case_dir, "pimpleFoam > log/solver.log 2>&1"
                     )
                 else:
                     (case_dir / "validate_mesh.sh").write_text(
@@ -992,6 +1006,46 @@ class WorkflowTests(unittest.TestCase):
             )
 
             self.assertEqual(checked["status"], "ready_for_run")
+
+    def test_primary_script_requires_direct_logging_and_restart_contract(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            write_contract_scripts(case)
+            ready = result("ready_for_run", "case ready")
+
+            run_script = case / "run_case.sh"
+            run_script.write_text("#!/usr/bin/env bash\npimpleFoam\n")
+            run_script.chmod(0o755)
+            checked = enforce_script_contracts(
+                case,
+                "run_case.sh",
+                "validate_mesh.sh",
+                "clean_case.sh",
+                "localSolver",
+                ready,
+                "coder",
+            )
+            self.assertEqual(checked["status"], "blocked")
+            self.assertIn("人工日志模式", checked["summary"])
+
+            write_contract_scripts(case)
+            run_script.write_text(
+                run_script.read_text().replace(
+                    "[[ $start_from == latestTime ]]\n", ""
+                )
+            )
+            checked = enforce_script_contracts(
+                case,
+                "run_case.sh",
+                "validate_mesh.sh",
+                "clean_case.sh",
+                "localSolver",
+                ready,
+                "coder",
+            )
+            self.assertEqual(checked["status"], "blocked")
+            self.assertIn("latestTime", checked["summary"])
 
     def test_missing_primary_run_script_blocks_coder_handoff(self):
         class MissingScriptBackend:
@@ -1224,6 +1278,24 @@ class WorkflowTests(unittest.TestCase):
             )
             self.assertEqual(result_failed["status"], "failed")
             self.assertEqual(result_failed["exit_code"], 7)
+            managed = store.create(
+                "t3",
+                "test",
+                'printf "%s|%s|%s\\n" "$OPENFOAM_TEAM_MANAGED" '
+                '"$OPENFOAM_TEAM_RUN_ID" "$OPENFOAM_TEAM_LOG_PATH"',
+                0,
+                2,
+                0,
+                None,
+            )
+            result_managed = monitor_run(
+                case, managed["run_id"], poll_seconds=0.01, invoke_handler=False
+            )
+            self.assertEqual(result_managed["status"], "completed")
+            managed_log = (case / managed["log_path"]).read_text()
+            self.assertIn(
+                f"1|{managed['run_id']}|{managed['log_path']}", managed_log
+            )
 
     def test_watcher_timeout_and_service_files(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -1470,6 +1542,19 @@ class WorkflowTests(unittest.TestCase):
             outside.write_text("Time = 1\n")
             with self.assertRaisesRegex(ValueError, "log/"):
                 resolve_log_file(case, "outside.log")
+
+    def test_existing_log_analysis_auto_selects_direct_run_log(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            older = case / "log" / "run-older.log"
+            older.write_text(self._solver_steps(0, 2, 0.3, 1e-7))
+            direct = case / "log" / "run-direct.log"
+            direct.write_text(self._solver_steps(2, 6, 0.4, 1e-7) + "End\n")
+            os.utime(older, ns=(1, 1))
+            os.utime(direct, ns=(2, 2))
+
+            self.assertEqual(resolve_log_file(case), direct.resolve())
 
     def test_auxiliary_log_retention_does_not_delete_native_logs(self):
         with tempfile.TemporaryDirectory() as temp:

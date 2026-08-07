@@ -217,36 +217,52 @@ def enforce_script_contracts(
         mesh_text = (case_dir / mesh_validation_script).read_text(
             encoding="utf-8", errors="replace"
         )
+        run_code = "\n".join(
+            line.split("#", 1)[0] for line in run_text.splitlines()
+        )
         solver_bin_pattern = rf"{re.escape(solver_workspace)}/bin/[^\s;&|()]+"
         has_solver = _contains_command(run_text, ("foamRun",)) or bool(
             re.search(
                 r"(?:^|[;&|()]\s*)"
                 r"(?:(?:if|then|while|until|command|exec|time|runApplication|runParallel)\s+)*"
                 r"(?:[^\s;&|()]+/)?[A-Za-z][A-Za-z0-9_]*Foam(?=$|[\s;&|()<>])",
-                "\n".join(line.split("#", 1)[0] for line in run_text.splitlines()),
+                run_code,
                 re.MULTILINE,
             )
         ) or bool(
             re.search(
                 r"(?:^|[;&|()]\s*)(?:(?:command|exec|time)\s+)*"
                 rf"(?:[^\s;&|()]+/)?{solver_bin_pattern}",
-                "\n".join(line.split("#", 1)[0] for line in run_text.splitlines()),
+                run_code,
                 re.MULTILINE,
             )
         )
         mpi_solver = re.search(
             r"(?:^|[;&|()]\s*)mpi(?:run|exec)\b[^\n;&|]*"
             rf"(?:[A-Za-z][A-Za-z0-9_]*Foam|{solver_bin_pattern})",
-            "\n".join(line.split("#", 1)[0] for line in run_text.splitlines()),
+            run_code,
             re.MULTILINE,
         )
         control_dict_solver = re.search(
             r"(?:^|[;&|()]\s*)run(?:Application|Parallel)\s+"
             r"(?:\$\(\s*getApplication\s*\)|`\s*getApplication\s*`)",
-            "\n".join(line.split("#", 1)[0] for line in run_text.splitlines()),
+            run_code,
             re.MULTILINE,
         )
         has_solver = has_solver or bool(mpi_solver) or bool(control_dict_solver)
+        direct_log_contract = (
+            "OPENFOAM_TEAM_MANAGED" in run_code
+            and "log/run-direct.log" in run_code
+            and "log/run-direct.previous.log" in run_code
+            and _contains_command(run_text, ("tee",))
+        )
+        restart_contract = (
+            "startFrom" in run_code
+            and "latestTime" in run_code
+            and "processor" in run_code
+            and _contains_command(run_text, ("flock",))
+            and _contains_command(run_text, ("foamDictionary",))
+        )
         solver_redirected = False
         for raw_line in run_text.splitlines():
             if raw_line.lstrip().startswith("#"):
@@ -264,6 +280,17 @@ def enforce_script_contracts(
         if not has_solver:
             failure = (
                 f"主运行脚本未包含当前算例的实际求解命令：{primary_run_script}"
+            )
+        elif not direct_log_contract:
+            failure = (
+                "主运行脚本缺少受控的人工日志模式；必须识别 "
+                "OPENFOAM_TEAM_MANAGED，并将人工执行的完整输出写入 "
+                "log/run-direct.log，固定轮换上一份日志。"
+            )
+        elif not restart_contract:
+            failure = (
+                "主运行脚本缺少单实例锁或 latestTime 续算检查；必须核对根时间目录、"
+                "processor 编号和各 rank 最新时间。"
             )
         elif solver_redirected:
             failure = (

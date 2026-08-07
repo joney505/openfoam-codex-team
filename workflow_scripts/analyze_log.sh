@@ -9,7 +9,8 @@ require_initialized
 
 # ANALYZER_LOG_FILE 留空时自动选择 log/ 中最新的可解析 OpenFOAM 求解日志。
 # 显式指定时使用算例内路径，例如：
-#   ANALYZER_LOG_FILE="log/run-<run_id>.log"
+#   ANALYZER_LOG_FILE="log/run-<run_id>.log"  # watcher 托管运行
+#   ANALYZER_LOG_FILE="log/run-direct.log"    # 人工直接执行 run_case.sh
 #   ANALYZER_LOG_FILE="log/reactingFoam-resume.log"
 # 路径必须位于当前 CASE_DIR/log/ 内，符号链接和算例外文件会被拒绝。
 args=(

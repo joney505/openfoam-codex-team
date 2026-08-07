@@ -126,6 +126,28 @@ OpenFOAM run；`monitor.sh` 每 2 秒刷新该摘要。
 ./stop_run.sh
 ```
 
+### 6. 脱离 workflow 人工计算
+
+coder 交付的生产脚本同时支持 watcher 和人工运行。目标电脑已加载正确的 OpenFOAM 环境后，
+可在算例根目录直接执行：
+
+```bash
+./run_case.sh
+```
+
+人工运行会把网格准备、分解、主求解、重构和后处理等生产流程的 stdout/stderr 同时显示在终端，
+并统一保存到 `log/run-direct.log`。合法续算追加到该文件；全新计算会先把上一份固定轮换为
+`log/run-direct.previous.log`，因此不会按时间戳无限生成生产日志。脚本会检查根时间目录、
+processor 数量/编号和各 rank 最新时间，证据不完整时拒绝运行。由 workflow 启动时仍只生成
+`log/run-<run_id>.log`，不会重复写 `run-direct.log`。
+
+人工运行不会登记 watcher 状态或自动唤醒 analyzer。计算结束后可将日志拉回，再显式设置：
+
+```bash
+ANALYZER_LOG_FILE="log/run-direct.log"
+./analyze_log.sh
+```
+
 ## 日常操作
 
 | 目的 | 命令 |
@@ -192,6 +214,10 @@ ANALYZER_LOG_REQUEST="重点判断数值稳定性、收敛、守恒和颗粒耦�
 
 ```bash
 ANALYZER_LOG_FILE="log/run-<run_id>.log"
+./analyze_log.sh
+
+# 脱离 workflow 人工运行产生的固定日志
+ANALYZER_LOG_FILE="log/run-direct.log"
 ./analyze_log.sh
 ```
 

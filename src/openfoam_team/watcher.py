@@ -285,12 +285,21 @@ def _start_child(
     stream.write(f"\n[{now_iso()}] run_id={run['run_id']}\n")
     stream.write(f"command={run['command']}\n")
     stream.flush()
+    environment = os.environ.copy()
+    environment.update(
+        {
+            "OPENFOAM_TEAM_MANAGED": "1",
+            "OPENFOAM_TEAM_RUN_ID": run["run_id"],
+            "OPENFOAM_TEAM_LOG_PATH": run["log_path"],
+        }
+    )
     child = subprocess.Popen(
         ["/bin/bash", "-lc", run["command"]],
         cwd=case_dir,
         stdin=subprocess.DEVNULL,
         stdout=stream,
         stderr=subprocess.STDOUT,
+        env=environment,
         start_new_session=True,
         close_fds=True,
     )
