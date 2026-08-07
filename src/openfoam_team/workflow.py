@@ -272,9 +272,23 @@ def enforce_script_contracts(
             if redirect is None:
                 continue
             command_text = line[: redirect.start()]
-            if re.search(
-                r"\b[A-Za-z][A-Za-z0-9_]*Foam\b", command_text
-            ) or re.search(solver_bin_pattern, command_text):
+            direct_solver = re.search(
+                r"(?:^|[;&|()])\s*"
+                r"(?:(?:if|then|while|until|command|exec|time|runApplication|runParallel)\s+)*"
+                r"(?:[^\s;&|()]+/)?[A-Za-z][A-Za-z0-9_]*Foam\b",
+                command_text,
+            )
+            mpi_solver_redirect = re.search(
+                r"(?:^|[;&|()])\s*mpi(?:run|exec)\b[^;&|]*"
+                rf"(?:[A-Za-z][A-Za-z0-9_]*Foam|{solver_bin_pattern})",
+                command_text,
+            )
+            custom_solver = re.search(
+                r"(?:^|[;&|()])\s*(?:(?:command|exec|time)\s+)*"
+                rf"(?:[^\s;&|()]+/)?{solver_bin_pattern}",
+                command_text,
+            )
+            if direct_solver or mpi_solver_redirect or custom_solver:
                 solver_redirected = True
                 break
         if not has_solver:

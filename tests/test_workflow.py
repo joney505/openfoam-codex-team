@@ -1007,6 +1007,28 @@ class WorkflowTests(unittest.TestCase):
 
             self.assertEqual(checked["status"], "ready_for_run")
 
+    def test_solver_name_in_redirected_error_message_is_not_a_command(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            write_contract_scripts(
+                case,
+                'echo "application must be pimpleFoam" >&2\n'
+                "mpirun -np 2 pimpleFoam -parallel",
+            )
+
+            checked = enforce_script_contracts(
+                case,
+                "run_case.sh",
+                "validate_mesh.sh",
+                "clean_case.sh",
+                "localSolver",
+                result("ready_for_run", "case ready"),
+                "coder",
+            )
+
+            self.assertEqual(checked["status"], "ready_for_run")
+
     def test_primary_script_requires_direct_logging_and_restart_contract(self):
         with tempfile.TemporaryDirectory() as temp:
             case = Path(temp)
