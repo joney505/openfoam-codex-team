@@ -434,6 +434,27 @@ class WorkflowTests(unittest.TestCase):
             append_history(case, "analyzer", multiline)
             self.assertIn("### line one line two\n", paths["history"].read_text())
 
+            unsafe = dict(
+                result,
+                summary="literal <summary> _value_",
+                details=[
+                    "wmake 必须在 localSolver/src/<project> 中执行：\n"
+                    "# not a heading\ncommand -v wmake `probe`"
+                ],
+                files_changed=["system/control_Dict"],
+                commands=["foamDictionary <active dictionaries> -expand"],
+                run_command="bash run_case.sh",
+            )
+            append_history(case, "coder", unsafe)
+            history = paths["history"].read_text()
+            self.assertIn("### literal &lt;summary&gt; \\_value\\_", history)
+            self.assertNotIn("\n# not a heading\n", history)
+            self.assertIn("`` wmake 必须在", history)
+            self.assertIn("command -v wmake `probe` ``", history)
+            self.assertIn("- ` system/control_Dict `", history)
+            self.assertIn("- ` foamDictionary <active dictionaries> -expand `", history)
+            self.assertIn("后台运行命令：` bash run_case.sh `", history)
+
     def test_reader_initial_route_writes_evidence_and_human_report(self):
         with tempfile.TemporaryDirectory() as temp:
             case = Path(temp)
@@ -1712,7 +1733,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(backend.roles, ["analyzer"])
             ensure.assert_not_called()
             self.assertIn(
-                "待人类确认：area_ref",
+                "待人类确认：area\\_ref",
                 (case / "task" / "history.md").read_text(),
             )
 
@@ -1846,6 +1867,36 @@ class WorkflowTests(unittest.TestCase):
             upload["commands"] = ["git push origin main"]
             enforce_coder_policy(case, upload, "localSolver", True)
             self.assertEqual(upload["status"], "blocked")
+
+    def test_compile_policy_ignores_tool_discovery_and_plain_text(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            inspected = result("ready_for_run", "environment inspection")
+            inspected["_trace_commands"] = [
+                "/bin/bash -lc \"mkdir -p log/workflow\n"
+                "{\n"
+                "  printf 'WM_PROJECT_DIR=%s\\n' \"${WM_PROJECT_DIR:-}\"\n"
+                "  command -v foamDictionary blockMesh wmake wclean gcc\n"
+                "  type -a cmake ninja\n"
+                "  which clang clang++\n"
+                "  echo 'make is available'\n"
+                "}\""
+            ]
+
+            enforce_coder_policy(case, inspected, "localSolver", True)
+
+            self.assertEqual(inspected["status"], "ready_for_run")
+            self.assertNotIn("_trace_commands", inspected)
+            self.assertEqual(inspected["details"], [])
+
+            wrapped_compile = result("ready_for_run", "wrapped compile")
+            wrapped_compile["commands"] = ['/bin/bash -lc "wmake"']
+            enforce_coder_policy(case, wrapped_compile, "localSolver", False)
+            self.assertEqual(wrapped_compile["status"], "blocked")
+            self.assertTrue(
+                any("本轮未授权编译" in item for item in wrapped_compile["details"])
+            )
 
     def test_compile_policy_accepts_one_local_exe_or_lib_target(self):
         with tempfile.TemporaryDirectory() as temp:

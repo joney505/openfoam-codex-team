@@ -8,7 +8,13 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List
 
 COMPILE_COMMAND = re.compile(
-    r"(?<![\w.-])(wmake|wclean|make|cmake|ninja|gcc|g\+\+|clang|clang\+\+)(?![\w.-])"
+    r"(?:^|[;&|()\n]|\b(?:bash|sh)\s+-[A-Za-z]*c\s+['\"])\s*"
+    r"(?:(?:if|then|while|until|sudo|env|command|exec|time)\s+)*"
+    r"(?:[A-Za-z_][A-Za-z0-9_]*=[^\s;&|()]+\s+)*"
+    r"(?:[^\s;&|()]+/)?"
+    r"(?P<tool>wmake|wclean|make|cmake|ninja|gcc|g\+\+|clang|clang\+\+)"
+    r"(?=$|[\s;&|()<>\"'])",
+    re.MULTILINE,
 )
 REMOTE_COMMAND = re.compile(
     r"\b(git\b.{0,200}\b(push|pull|fetch)\b|gh\b|scp\b|sftp\b|ssh\b|"
@@ -97,7 +103,7 @@ def enforce_coder_policy(
             violations.append(f"禁止远程 Git/网络传输命令：{_short(command)}")
         compile_matches = list(COMPILE_COMMAND.finditer(command))
         for match in compile_matches:
-            tool = match.group(1).lower()
+            tool = match.group("tool").lower()
             if not compile_allowed:
                 violations.append(f"本轮未授权编译：{_short(command)}")
                 break

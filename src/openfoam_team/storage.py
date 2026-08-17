@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import html
 import json
 import os
+import re
 import shutil
 import uuid
 from datetime import datetime
@@ -305,8 +307,31 @@ def append_event(case_dir: Path, event: Dict[str, Any]) -> Dict[str, Any]:
     return record
 
 
+def _markdown_single_line(value: Any) -> str:
+    return " ".join(str(value).splitlines()).strip()
+
+
+def _markdown_text(value: Any) -> str:
+    text = html.escape(_markdown_single_line(value), quote=False)
+    return re.sub(r"([\\`*_\[\]~])", r"\\\1", text)
+
+
+def _markdown_code(value: Any) -> str:
+    text = _markdown_single_line(value)
+    longest = max((len(item) for item in re.findall(r"`+", text)), default=0)
+    fence = "`" * max(1, longest + 1)
+    return f"{fence} {text} {fence}"
+
+
+def _markdown_list_value(value: Any, technical: bool = False) -> str:
+    raw = str(value)
+    if technical or "\n" in raw or "\r" in raw:
+        return _markdown_code(raw)
+    return _markdown_text(raw)
+
+
 def append_history(case_dir: Path, agent: str, result: Dict[str, Any]) -> None:
-    summary = " ".join(str(result["summary"]).splitlines()).strip() or "无摘要"
+    summary = _markdown_text(result["summary"]) or "无摘要"
     body: List[str] = []
     for key, label in (
         ("details", "详情"),
@@ -317,11 +342,15 @@ def append_history(case_dir: Path, agent: str, result: Dict[str, Any]) -> None:
         values = result.get(key) or []
         if values:
             body.append(f"{label}：")
-            body.extend(f"- {value}" for value in values)
+            technical = key in {"files_changed", "commands", "log_files"}
+            body.extend(
+                f"- {_markdown_list_value(value, technical=technical)}"
+                for value in values
+            )
     if result.get("next_request"):
-        body.append(f"下一步：{result['next_request']}")
+        body.append(f"下一步：{_markdown_text(result['next_request'])}")
     if result.get("run_command"):
-        body.append(f"后台运行命令：{result['run_command']}")
+        body.append(f"后台运行命令：{_markdown_code(result['run_command'])}")
     if result.get("timeout_seconds"):
         body.append(f"运行超时：{result['timeout_seconds']} 秒")
     path = case_paths(case_dir)["history"]
@@ -329,9 +358,9 @@ def append_history(case_dir: Path, agent: str, result: Dict[str, Any]) -> None:
         fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
         stamp = datetime.now(TZ).strftime("%Y-%m-%d %H:%M:%S")
         lines = [
-            f"## {stamp} {agent}",
+            f"## {stamp} {_markdown_single_line(agent)}",
             f"### {summary}",
-            f"### 状态：({result['status']})",
+            f"### 状态：({_markdown_single_line(result['status'])})",
             *body,
         ]
         stream.write("\n".join(lines) + "\n\n")
@@ -369,15 +398,24 @@ def append_reader_evidence(
         stamp = datetime.now(TZ).strftime("%Y-%m-%d %H:%M:%S")
         lines = [
             f"## {stamp} reader",
-            f"### {' '.join(str(result['summary']).splitlines()).strip() or '无摘要'}",
-            f"### 状态：({result['status']})",
+            f"### {_markdown_text(result['summary']) or '无摘要'}",
+            f"### 状态：({_markdown_single_line(result['status'])})",
             "需求/发现：",
-            *(f"- {item}" for item in result["request_or_discovery"]),
+            *(
+                f"- {_markdown_list_value(item)}"
+                for item in result["request_or_discovery"]
+            ),
             "数据/证据：",
-            *(f"- {item}" for item in result["data_or_evidence"]),
+            *(
+                f"- {_markdown_list_value(item)}"
+                for item in result["data_or_evidence"]
+            ),
             "文档位置/分析：",
-            *(f"- {item}" for item in result["source_analysis"]),
-            f"机器证据包：{relative}",
+            *(
+                f"- {_markdown_list_value(item)}"
+                for item in result["source_analysis"]
+            ),
+            f"机器证据包：{_markdown_code(relative)}",
         ]
         stream.write("\n".join(lines) + "\n\n")
         stream.flush()
