@@ -78,6 +78,8 @@ ALLOW_SOLVER_COMPILE=true
 | 查看全部或指定 run | `./list_runs.sh` | 否 |
 | 每 2 秒持续刷新高可读状态 | `./monitor.sh` | 否；`Ctrl-C` 只退出显示 |
 | 停止指定或最新活动计算 | `./stop_run.sh` | 向计算进程组发停止请求 |
+| 暂停算例并关闭全部工作流后台进程 | `./shutdown_workflow.sh` | 停止 Agent、watcher、复查 worker 和活动计算 |
+| 重新启用已暂停的算例工作流 | `./resume_workflow.sh` | 恢复 timer/终态处理；不续接半途中止的 Agent 回合 |
 | 恢复 watcher/终态处理器 | `./recover.sh` | 可能唤醒 analyzer |
 | 生成并安装用户恢复 timer | `./install_recovery_service.sh` | 修改 systemd user 状态 |
 | 查看恢复 timer | `./service_status.sh` | 否 |
@@ -92,6 +94,27 @@ ALLOW_SOLVER_COMPILE=true
 `monitor.sh` 只持续刷新状态摘要，按 `Ctrl-C` 不会停止 submission worker 或计算。
 `stop_run.sh` 只负责已经登记的 OpenFOAM run，
 不会终止正在准备算例的 agent worker。同一算例已有 submission worker 时，新提交会被拒绝。
+
+需要关闭该算例由工作流启动的全部后台进程时执行：
+
+```bash
+./shutdown_workflow.sh
+```
+
+它先写入 `task/.runtime/workflow-shutdown.json` 暂停门禁，再停用该算例的 systemd user 恢复
+timer，并关闭 submission/Codex 进程组、时间步复查 worker、活动 OpenFOAM 计算进程组、watcher
+和终态 handler。PID 操作同时核对记录、启动时间、算例工作目录和 Python 模块名称，不使用宽泛
+`pkill`。计算结果、日志、数据库和历史均保留。暂停期间新提交和 `recover.sh` 不会唤醒 Agent。
+
+重新启用：
+
+```bash
+./resume_workflow.sh
+```
+
+恢复脚本删除暂停门禁；若恢复 timer 在关闭前处于活动状态，则重新启用，并处理尚未完成的终态通知。
+已经中止的 Codex Agent 回合无法从生成中途续接，必须重新提交任务或 adjustment。已经停止的
+OpenFOAM run 保留时间目录，可由新任务依据生产脚本的 `latestTime` 契约续算。
 
 ## Codex CLI 安全重试
 

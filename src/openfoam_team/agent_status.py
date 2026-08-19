@@ -87,6 +87,7 @@ def read_agent_status(case_dir: Path) -> dict[str, Any]:
 
 
 def human_status(case_dir: Path) -> str:
+    suspended = case_paths(case_dir)["shutdown"].is_file()
     status = read_agent_status(case_dir)
     submissions = _submission_records(case_dir)
     run_error = ""
@@ -114,8 +115,10 @@ def human_status(case_dir: Path) -> str:
     lines = [
         "=== OpenFOAM Agent 工作流状态 ===",
         f"算例：{case_dir.resolve()}",
-        f"工作流：{phase_label}",
+        f"工作流：{'已暂停（后台进程关闭）' if suspended else phase_label}",
     ]
+    if suspended:
+        lines.append("恢复方式：执行 ./resume_workflow.sh；已中止的 Agent 回合需重新提交。")
     task_id = status.get("task_id", "")
     if task_id:
         lines.append(f"任务 ID：{task_id}")

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Sequence
 
 from .agent_status import write_agent_status
+from .lifecycle import is_workflow_suspended
 from .log_policy import prune_workflow_logs, workflow_log_dir
 from .storage import (
     append_event,
@@ -40,6 +41,10 @@ def queue_submission(
     if not case_dir.is_dir():
         raise ValueError(f"Case directory does not exist: {case_dir}")
     config = load_config(case_dir)
+    if is_workflow_suspended(case_dir):
+        raise RuntimeError(
+            "该算例工作流已暂停；先执行 ./resume_workflow.sh，再重新提交任务。"
+        )
     if not schema_path.is_file():
         raise ValueError(f"Agent output schema does not exist: {schema_path}")
     if not request.strip():

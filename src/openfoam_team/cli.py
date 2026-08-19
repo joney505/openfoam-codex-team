@@ -8,6 +8,7 @@ from typing import Optional, Sequence
 from .agent_status import human_status
 from .force_discovery import discover_force_coeffs
 from .log_analysis import analyze_existing_log
+from .lifecycle import resume_workflow, shutdown_workflow
 from .run_store import RunStore
 from .service import make_service_files
 from .storage import initialize_case, load_config, validate_case_relative
@@ -129,6 +130,15 @@ def parser() -> argparse.ArgumentParser:
     stop.add_argument("--run-id", required=True)
     recover = commands.add_parser("recover", help="recover watchers and handlers")
     recover.add_argument("--case", required=True, type=Path)
+    shutdown = commands.add_parser(
+        "shutdown", help="suspend this case and stop all workflow background processes"
+    )
+    shutdown.add_argument("--case", required=True, type=Path)
+    shutdown.add_argument("--grace-seconds", type=int, default=15)
+    resume = commands.add_parser(
+        "resume", help="remove the case suspension and recover terminal handlers"
+    )
+    resume.add_argument("--case", required=True, type=Path)
     service = commands.add_parser(
         "make-service", help="write systemd user service/timer into task/"
     )
@@ -282,6 +292,20 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         return
     if args.command == "recover":
         print(json.dumps(recover_active(case_dir), ensure_ascii=False, indent=2))
+        return
+    if args.command == "shutdown":
+        if args.grace_seconds < 0:
+            raise SystemExit("--grace-seconds must be >= 0")
+        print(
+            json.dumps(
+                shutdown_workflow(case_dir, args.grace_seconds),
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return
+    if args.command == "resume":
+        print(json.dumps(resume_workflow(case_dir), ensure_ascii=False, indent=2))
         return
     if args.command == "make-service":
         try:

@@ -130,6 +130,9 @@ OpenFOAM run；`monitor.sh` 每 2 秒刷新该摘要。
 ./stop_run.sh
 ```
 
+关闭当前算例的全部工作流后台进程使用 `./shutdown_workflow.sh`；恢复编排能力使用
+`./resume_workflow.sh`。关闭会保留日志和计算结果，但被中止的 Agent 回合需要重新提交。
+
 ### 6. 脱离 workflow 人工计算
 
 coder 交付的生产脚本同时支持 watcher 和人工运行。目标电脑已加载正确的 OpenFOAM 环境后，

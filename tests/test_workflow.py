@@ -3,6 +3,7 @@ import json
 import os
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -28,6 +29,7 @@ from openfoam_team.guard import RunnerGuard
 from openfoam_team.run_store import RunStore
 from openfoam_team.log_policy import prune_workflow_logs
 from openfoam_team.log_analysis import analyze_existing_log, resolve_log_file
+from openfoam_team.lifecycle import resume_workflow, shutdown_workflow
 from openfoam_team.solver_evidence import collect_solver_evidence, write_run_evidence
 from openfoam_team.postprocessing_evidence import collect_postprocessing_evidence
 from openfoam_team.prompts import CHINESE_OUTPUT_REQUIREMENT, build_prompt
@@ -258,6 +260,85 @@ class FakeForceDiscoveryBackend:
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_case_shutdown_stops_records_and_blocks_new_submission(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            root = Path(__file__).resolve().parents[1]
+            job_path = case / "task" / ".runtime" / "submission-paused.json"
+            job_path.write_text(
+                json.dumps(
+                    {
+                        "task_id": "paused",
+                        "status": "queued",
+                        "worker_pid": None,
+                    }
+                )
+            )
+            store = RunStore(case)
+            run = store.create("paused", "request", "bash run_case.sh", 0, 3, 0, None)
+
+            value = shutdown_workflow(case, grace_seconds=0)
+
+            self.assertEqual(value["status"], "suspended")
+            self.assertTrue((case / "task" / ".runtime" / "workflow-shutdown.json").is_file())
+            self.assertEqual(json.loads(job_path.read_text())["status"], "cancelled")
+            self.assertEqual(store.get(run["run_id"])["status"], "stopped")
+            self.assertIn("已暂停", human_status(case))
+            with self.assertRaisesRegex(RuntimeError, "工作流已暂停"):
+                queue_submission(
+                    case,
+                    "request",
+                    root / "schemas" / "agent_result.schema.json",
+                    3,
+                    None,
+                    0,
+                    False,
+                )
+
+            with patch(
+                "openfoam_team.watcher.recover_active",
+                return_value={"recovered": 1, "interrupted": 0},
+            ):
+                resumed = resume_workflow(case)
+            self.assertEqual(resumed["status"], "active")
+            self.assertFalse((case / "task" / ".runtime" / "workflow-shutdown.json").exists())
+            self.assertEqual(resumed["recovered"], 1)
+
+    def test_case_shutdown_terminates_recorded_submission_session(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            worker = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-c",
+                    "import time; time.sleep(60)",
+                    "openfoam_team.submission",
+                ],
+                cwd=case,
+                start_new_session=True,
+            )
+            try:
+                job_path = case / "task" / ".runtime" / "submission-live.json"
+                job_path.write_text(
+                    json.dumps(
+                        {
+                            "task_id": "live",
+                            "status": "running",
+                            "worker_pid": worker.pid,
+                        }
+                    )
+                )
+                value = shutdown_workflow(case, grace_seconds=1)
+                worker.wait(timeout=3)
+                self.assertIn("live", value["submissions_stopped"])
+                self.assertIsNotNone(worker.returncode)
+            finally:
+                if worker.poll() is None:
+                    worker.terminate()
+                    worker.wait(timeout=3)
+
     def test_codex_transient_model_error_retries_before_tools_run(self):
         with tempfile.TemporaryDirectory() as temp:
             case = Path(temp)
@@ -481,6 +562,8 @@ class WorkflowTests(unittest.TestCase):
             "submit_task.sh",
             "test_project.sh",
             "review_timestep.sh",
+            "shutdown_workflow.sh",
+            "resume_workflow.sh",
         }
         for name in expected:
             path = scripts / name

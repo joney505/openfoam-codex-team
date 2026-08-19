@@ -88,6 +88,10 @@ def queue_and_spawn(
 
 
 def spawn_watcher(case_dir: Path, run_id: str) -> int:
+    from .lifecycle import is_workflow_suspended
+
+    if is_workflow_suspended(case_dir):
+        raise RuntimeError("Workflow is suspended; watcher was not started")
     runtime = case_paths(case_dir)["runtime"]
     runtime.mkdir(parents=True, exist_ok=True)
     watcher_log = runtime / f"watcher-{run_id}.log"
@@ -218,6 +222,10 @@ def request_stop(case_dir: Path, run_id: str) -> Dict[str, Any]:
 
 
 def recover_active(case_dir: Path) -> Dict[str, int]:
+    from .lifecycle import is_workflow_suspended
+
+    if is_workflow_suspended(case_dir):
+        return {"recovered": 0, "interrupted": 0, "suspended": 1}
     store = RunStore(case_dir)
     recovered = 0
     interrupted = 0
@@ -350,7 +358,9 @@ def _terminate_process_group(
 
 
 def _handle(case_dir: Path, run_id: str, invoke_handler: bool) -> Dict[str, Any]:
-    if invoke_handler:
+    from .lifecycle import is_workflow_suspended
+
+    if invoke_handler and not is_workflow_suspended(case_dir):
         from .workflow import continue_after_run
 
         continue_after_run(case_dir, run_id)
