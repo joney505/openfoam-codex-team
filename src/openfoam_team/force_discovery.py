@@ -14,6 +14,7 @@ from .force_coeffs import (
     validate_force_coeffs_configuration,
 )
 from .guard import RunnerGuard
+from .prompts import CHINESE_OUTPUT_REQUIREMENT
 from .storage import append_event, append_history
 
 
@@ -161,6 +162,8 @@ def _invoke_analyzer(
     backend: CodexCliBackend, case_dir: Path, overrides: dict[str, Any]
 ) -> dict[str, Any]:
     prompt = f"""
+{CHINESE_OUTPUT_REQUIREMENT}
+
 你是 OpenFOAM 工作流中的 analyzer。只读检查当前算例，推导 forceCoeffs 的 patches、rhoInf、
 magUInf、Aref、lRef、CofR、liftDir、dragDir 和 pitchAxis。禁止修改文件、禁止执行求解器，禁止读取
 task/history.md 和 task/reader_report.md。必须检查 boundary、速度边界、物性、几何点/网格尺度、
@@ -188,6 +191,8 @@ def _invoke_coder(
     overrides: dict[str, Any],
 ) -> dict[str, Any]:
     prompt = f"""
+{CHINESE_OUTPUT_REQUIREMENT}
+
 你是 OpenFOAM 工作流中的 coder，本轮只读复核 analyzer 提出的 forceCoeffs 参数。禁止修改文件、
 禁止运行网格或求解器。核对 patch 存在性、物性和速度来源、面积/长度计算、坐标方向、单位、
 二维展向约定及恒定 rhoInf 适用性。参数和证据均可靠则原样返回并设置 status=approved；存在歧义

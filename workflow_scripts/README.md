@@ -93,6 +93,13 @@ ALLOW_SOLVER_COMPILE=true
 `stop_run.sh` 只负责已经登记的 OpenFOAM run，
 不会终止正在准备算例的 agent worker。同一算例已有 submission worker 时，新提交会被拒绝。
 
+## 人类记录语言
+
+`task/history.md` 和 `task/reader_report.md` 的新增记录尽可能使用中文。Agent 的摘要、详情、下一步、
+证据说明、计算过程和风险说明均要求使用中文；命令、文件路径、配置键、变量名、单位、模型/求解器名
+以及必须逐字保留的 OpenFOAM 原始报错不翻译，外文原始报错应附简短中文说明。该规则只作用于更新
+后的新记录，不会重写既有 `history.md` 或 `events.jsonl`，也不会改变机器事件的 JSON Schema。
+
 `submit_adjustment.sh` 的首个 Agent 由 `workflow.local.conf` 控制：
 
 ```bash

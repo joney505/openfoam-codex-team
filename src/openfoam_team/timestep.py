@@ -22,6 +22,7 @@ from .force_coeffs import (
 )
 from .guard import RunnerGuard
 from .log_policy import workflow_log_dir
+from .prompts import CHINESE_OUTPUT_REQUIREMENT
 from .run_store import RunStore
 from .solver_evidence import collect_solver_evidence, find_solver_log
 from .storage import append_event, append_history, case_paths, now_iso
@@ -748,6 +749,8 @@ def _invoke_analyzer(
     backend: CodexCliBackend, case_dir: Path, request: Dict[str, Any]
 ) -> Dict[str, Any]:
     prompt = f"""
+{CHINESE_OUTPUT_REQUIREMENT}
+
 你是 OpenFOAM 工作流中的 analyzer，只读分析运行中的求解日志指标，绝对不得修改文件或执行计算。
 根据下列 JSON 决定 keep、set_max_co、set_delta_t 或 rollback。Courant 数只能证明稳定性约束之一，
 若 force_coeffs.metrics 可用，应比较 Cd 均值、Cl RMS、峰值、频率和 Strouhal 估计；瞬态发展段或
@@ -786,6 +789,8 @@ def _invoke_coder_approval(
     recommendation: Dict[str, Any],
 ) -> Dict[str, Any]:
     prompt = f"""
+{CHINESE_OUTPUT_REQUIREMENT}
+
 你是 OpenFOAM 工作流中的 coder。本轮只审核 analyzer 的时间步动作，禁止自行编辑任何文件、禁止运行求解器。
 若动作及数值与限制一致，原样返回，并使用 status=apply_approved；回滚使用 rollback_approved。
 不得改变 action、max_co 或 delta_t。输出严格匹配 schema。

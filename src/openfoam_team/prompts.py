@@ -4,6 +4,14 @@ import json
 from pathlib import Path
 from typing import Any, Dict, List
 
+CHINESE_OUTPUT_REQUIREMENT = """
+人类可读记录语言要求：所有最终会写入 history.md 或 reader_report.md 的叙述字段必须尽可能使用中文，
+包括 summary、details、next_request、request_or_discovery、data_or_evidence、source_analysis，以及
+专项结果中的 evidence、calculations、risks、候选依据和风险。命令、文件路径、配置键、模型/求解器名、
+变量名、单位和必须逐字引用的 OpenFOAM 原始报错保留原文；引用外文报错时应另附简短中文说明。
+不得为了中文化而翻译或改写命令、路径、标识符、数值或原始错误证据。
+""".strip()
+
 COMMON = """
 你是 WSL2 内 OpenFOAM 工作流中的 {role} agent。工作根目录就是算例目录，禁止离开该目录。
 机器间通信使用 task/events.jsonl 和其中引用的 task/evidence/*.json。
@@ -11,6 +19,7 @@ COMMON = """
 不要编辑 task/events.jsonl、task/evidence/、task/history.md、task/reader_report.md、task/reader-materials.json 或 task/workflow.json；编排器会根据你的结构化结果代为追加。
 原生 OpenFOAM 求解器、网格和后处理 stdout/stderr 写入 log/；环境检查、字典审计、编译、smoke test、submission 和 Agent 辅助日志写入 log/workflow/。不得把日志散落到算例根目录。
 只报告实际完成的操作，不虚构文件、命令或计算结果。最终输出必须严格匹配给定 JSON Schema。
+{chinese_output_requirement}
 当前任务 ID：{task_id}
 用户需求：{request}
 自定义求解器本地工作区：{solver_workspace}
@@ -121,6 +130,7 @@ def build_prompt(
         reader_enabled=str(bool(reader_directories)).lower(),
         reader_directories=json.dumps(reader_directories, ensure_ascii=False),
         reader_request=reader_request or "无",
+        chinese_output_requirement=CHINESE_OUTPUT_REQUIREMENT,
     )
     role_text = ROLE_PROMPTS[role].format(
         runner_scripts=json.dumps(runner_scripts, ensure_ascii=False),

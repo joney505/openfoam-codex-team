@@ -26,6 +26,7 @@ from openfoam_team.log_policy import prune_workflow_logs
 from openfoam_team.log_analysis import analyze_existing_log, resolve_log_file
 from openfoam_team.solver_evidence import collect_solver_evidence, write_run_evidence
 from openfoam_team.postprocessing_evidence import collect_postprocessing_evidence
+from openfoam_team.prompts import CHINESE_OUTPUT_REQUIREMENT, build_prompt
 from openfoam_team.service import make_service_files
 from openfoam_team.storage import (
     append_event,
@@ -253,6 +254,27 @@ class FakeForceDiscoveryBackend:
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_agent_prompts_require_chinese_human_readable_records(self):
+        prompt = build_prompt(
+            role="coder",
+            case_dir=Path("/tmp/example-case"),
+            task_id="language-policy",
+            request="prepare case",
+            events=[],
+            primary_run_script="run_case.sh",
+            mesh_validation_script="validate_mesh.sh",
+            clean_script="clean_case.sh",
+            runner_scripts=["run_case.sh"],
+            solver_workspace="localSolver",
+            compile_allowed=False,
+            reader_directories=[],
+            reader_request="",
+        )
+
+        self.assertIn(CHINESE_OUTPUT_REQUIREMENT, prompt)
+        self.assertIn("summary、details、next_request", prompt)
+        self.assertIn("命令、文件路径、配置键", prompt)
+
     def test_trace_audit_reads_only_executed_command(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

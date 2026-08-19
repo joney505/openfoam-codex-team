@@ -20,6 +20,7 @@ from .solver_evidence import (
 )
 from .log_policy import log_usage
 from .postprocessing_evidence import collect_postprocessing_evidence
+from .prompts import CHINESE_OUTPUT_REQUIREMENT
 from .storage import append_event, append_history, case_paths, load_config
 
 
@@ -265,6 +266,8 @@ def _analysis_prompt(
     coverage: dict[str, Any],
 ) -> str:
     return f"""
+{CHINESE_OUTPUT_REQUIREMENT}
+
 你是 OpenFOAM 工作流中的 analyzer。本轮仅分析已有日志的确定性 Python 证据包，绝对不得修改、
 创建或删除文件，不得运行 OpenFOAM、后处理、编译或算例脚本。
 
