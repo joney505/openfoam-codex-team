@@ -58,6 +58,13 @@ READER_DIRECTORIES=()
 # 只有在确实需要自动重试时才增加该数值。
 MAX_CYCLES=3
 
+# Codex CLI 模型列表刷新/解析瞬时故障的安全重试。
+# 仅在失败 trace 完全没有命令执行时生效，不占用 MAX_CYCLES。
+CODEX_RETRY_MAX_ATTEMPTS=3
+CODEX_RETRY_INITIAL_DELAY=15
+CODEX_RETRY_MAX_DELAY=60
+CODEX_RETRY_MAX_TOTAL_SECONDS=180
+
 # 每次计算任务watcher运行的最大等待时间（秒）。
 # 示例：
 # 7200  = 2小时
@@ -189,6 +196,18 @@ fi
 
 if (( MAX_CYCLES < 1 )); then
     printf 'MAX_CYCLES 必须 >= 1，RUN_TIMEOUT 必须 >= 0。\n' >&2
+    exit 2
+fi
+
+if [[ ! "$CODEX_RETRY_MAX_ATTEMPTS" =~ ^[1-9][0-9]*$ ||
+      ! "$CODEX_RETRY_INITIAL_DELAY" =~ ^[0-9]+$ ||
+      ! "$CODEX_RETRY_MAX_DELAY" =~ ^[0-9]+$ ||
+      ! "$CODEX_RETRY_MAX_TOTAL_SECONDS" =~ ^[0-9]+$ ]]; then
+    printf 'Codex 重试参数必须是整数，最大尝试次数必须 >= 1。\n' >&2
+    exit 2
+fi
+if (( CODEX_RETRY_MAX_DELAY < CODEX_RETRY_INITIAL_DELAY )); then
+    printf 'CODEX_RETRY_MAX_DELAY 不得小于 CODEX_RETRY_INITIAL_DELAY。\n' >&2
     exit 2
 fi
 
@@ -330,6 +349,10 @@ if [[ ! -f "$workflow_config" || "$INITIALIZE_ONLY" == "true" ]]; then
         --clean-script "$CLEAN_SCRIPT"
         --solver-workspace "$SOLVER_WORKSPACE"
         --openfoam-bashrc "$OPENFOAM_BASHRC"
+        --codex-retry-max-attempts "$CODEX_RETRY_MAX_ATTEMPTS"
+        --codex-retry-initial-delay "$CODEX_RETRY_INITIAL_DELAY"
+        --codex-retry-max-delay "$CODEX_RETRY_MAX_DELAY"
+        --codex-retry-max-total-seconds "$CODEX_RETRY_MAX_TOTAL_SECONDS"
     )
     for runner_script in "${RUNNER_SCRIPTS[@]}"; do
         if [[ -n "$runner_script" ]]; then

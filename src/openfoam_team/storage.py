@@ -65,6 +65,10 @@ def initialize_case(
     solver_evidence_batch_scan_bytes: int = 268435456,
     solver_evidence_total_scan_bytes: int = 17179869184,
     solver_evidence_max_seconds: int = 900,
+    codex_retry_max_attempts: int = 3,
+    codex_retry_initial_delay: int = 15,
+    codex_retry_max_delay: int = 60,
+    codex_retry_max_total_seconds: int = 180,
 ) -> Dict[str, Path]:
     if not case_dir.is_dir():
         raise ValueError(f"Case directory does not exist: {case_dir}")
@@ -84,6 +88,16 @@ def initialize_case(
         raise ValueError(
             "solver evidence total scan limit must cover at least one batch"
         )
+    if codex_retry_max_attempts < 1:
+        raise ValueError("Codex retry attempts must be at least one")
+    if min(
+        codex_retry_initial_delay,
+        codex_retry_max_delay,
+        codex_retry_max_total_seconds,
+    ) < 0:
+        raise ValueError("Codex retry delays and total time must be non-negative")
+    if codex_retry_max_delay < codex_retry_initial_delay:
+        raise ValueError("Codex retry max delay must cover the initial delay")
     paths = case_paths(case_dir)
     paths["task"].mkdir(exist_ok=True)
     paths["log"].mkdir(exist_ok=True)
@@ -142,7 +156,7 @@ def initialize_case(
         if candidate and candidate.is_file():
             openfoam_bashrc = str(candidate)
     config = {
-        "schema": "openfoam-codex-team/v8",
+        "schema": "openfoam-codex-team/v9",
         "case_dir": str(case_dir.resolve()),
         "primary_run_script": run_script_relative.as_posix(),
         "mesh_validation_script": mesh_script_relative.as_posix(),
@@ -160,6 +174,10 @@ def initialize_case(
         "solver_evidence_batch_scan_bytes": solver_evidence_batch_scan_bytes,
         "solver_evidence_total_scan_bytes": solver_evidence_total_scan_bytes,
         "solver_evidence_max_seconds": solver_evidence_max_seconds,
+        "codex_retry_max_attempts": codex_retry_max_attempts,
+        "codex_retry_initial_delay": codex_retry_initial_delay,
+        "codex_retry_max_delay": codex_retry_max_delay,
+        "codex_retry_max_total_seconds": codex_retry_max_total_seconds,
         "run_events": "task/runs.jsonl",
         "state_database": "task/workflow.sqlite3",
         "runs_database": "task/runs.sqlite3",
@@ -208,6 +226,10 @@ def load_config(case_dir: Path) -> Dict[str, Any]:
     config.setdefault("solver_evidence_batch_scan_bytes", 268435456)
     config.setdefault("solver_evidence_total_scan_bytes", 17179869184)
     config.setdefault("solver_evidence_max_seconds", 900)
+    config.setdefault("codex_retry_max_attempts", 3)
+    config.setdefault("codex_retry_initial_delay", 15)
+    config.setdefault("codex_retry_max_delay", 60)
+    config.setdefault("codex_retry_max_total_seconds", 180)
     config["runner_editable_scripts"] = sorted(
         set(editable + [primary]) - {mesh_script, clean_script}
     )

@@ -93,6 +93,27 @@ ALLOW_SOLVER_COMPILE=true
 `stop_run.sh` 只负责已经登记的 OpenFOAM run，
 不会终止正在准备算例的 agent worker。同一算例已有 submission worker 时，新提交会被拒绝。
 
+## Codex CLI 安全重试
+
+Codex CLI 在调用开始阶段偶尔会因模型列表刷新、响应断流或模型列表 JSON 解析失败而退出。工作流
+默认会对这类故障最多尝试 3 次：
+
+```bash
+CODEX_RETRY_MAX_ATTEMPTS=3
+CODEX_RETRY_INITIAL_DELAY=15
+CODEX_RETRY_MAX_DELAY=60
+CODEX_RETRY_MAX_TOTAL_SECONDS=180
+```
+
+自动重试必须同时满足：错误命中内置瞬时故障白名单、失败 trace 中没有任何
+`command_execution`、失败尝试没有产生非空结构化结果。每次尝试使用独立 trace/result 文件，
+完整诊断写入 `log/workflow/codex-retry-<role>-<id>.log`；中间失败不写 `history.md`，成功后只增加
+一条中文说明。认证失败、Schema 错误、已经执行工具命令或其他 Agent/OpenFOAM 错误不会重试。
+
+这四项控制单次 Codex CLI 调用，不占用 `MAX_CYCLES`，也不会重启 OpenFOAM。`MAX_CYCLES`
+控制 Agent 之间的修复路由，计算中断后的处理则由 watcher 和 run 自身的重启策略负责。修改配置后
+执行 `./initialize.sh`，使数值写入算例的 `task/workflow.json`。
+
 ## 人类记录语言
 
 `task/history.md` 和 `task/reader_report.md` 的新增记录尽可能使用中文。Agent 的摘要、详情、下一步、

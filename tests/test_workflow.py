@@ -8,7 +8,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from openfoam_team.codex_backend import _read_trace_commands
+from openfoam_team.codex_backend import (
+    CodexCliBackend,
+    CodexInvocationError,
+    _read_trace_commands,
+)
 from openfoam_team.agent_status import (
     human_status,
     read_agent_status,
@@ -254,6 +258,147 @@ class FakeForceDiscoveryBackend:
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_codex_transient_model_error_retries_before_tools_run(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(
+                case,
+                [],
+                codex_retry_initial_delay=0,
+                codex_retry_max_delay=0,
+            )
+            schema = case / "schema.json"
+            schema.write_text("{}")
+            calls = []
+
+            def fake_run(command, **kwargs):
+                calls.append(list(command))
+                if len(calls) < 3:
+                    return subprocess.CompletedProcess(
+                        command,
+                        1,
+                        stderr="failed to refresh available models: timeout waiting for child process to exit",
+                    )
+                output = Path(command[command.index("--output-last-message") + 1])
+                output.write_text(json.dumps(result("ready_for_run", "完成")))
+                return subprocess.CompletedProcess(command, 0, stderr="")
+
+            backend = CodexCliBackend(schema)
+            with patch("openfoam_team.codex_backend.subprocess.run", fake_run), patch(
+                "openfoam_team.codex_backend.time.sleep"
+            ) as sleep:
+                value = backend.invoke("coder", case, "test")
+
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(sleep.call_count, 2)
+            outputs = [
+                command[command.index("--output-last-message") + 1]
+                for command in calls
+            ]
+            self.assertEqual(len(set(outputs)), 3)
+            self.assertIn("第 3 次尝试成功", value["details"][-1])
+            retry_logs = list((case / "log" / "workflow").glob("codex-retry-*.log"))
+            self.assertEqual(len(retry_logs), 1)
+            self.assertIn("attempt=2", retry_logs[0].read_text())
+
+    def test_codex_retry_is_blocked_after_any_command_execution(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            schema = case / "schema.json"
+            schema.write_text("{}")
+
+            def fake_run(command, **kwargs):
+                kwargs["stdout"].write(
+                    json.dumps(
+                        {"item": {"type": "command_execution", "command": "pwd"}}
+                    )
+                    + "\n"
+                )
+                kwargs["stdout"].flush()
+                return subprocess.CompletedProcess(
+                    command, 1, stderr="failed to refresh available models"
+                )
+
+            backend = CodexCliBackend(schema)
+            with patch(
+                "openfoam_team.codex_backend.subprocess.run", side_effect=fake_run
+            ) as run:
+                with self.assertRaisesRegex(
+                    CodexInvocationError, "检测到命令执行记录"
+                ):
+                    backend.invoke("coder", case, "test")
+            self.assertEqual(run.call_count, 1)
+
+    def test_codex_non_transient_error_is_not_retried(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            schema = case / "schema.json"
+            schema.write_text("{}")
+            process = subprocess.CompletedProcess(
+                ["codex"], 1, stderr="authentication failed: unauthorized"
+            )
+            backend = CodexCliBackend(schema)
+            with patch(
+                "openfoam_team.codex_backend.subprocess.run", return_value=process
+            ) as run:
+                with self.assertRaisesRegex(
+                    CodexInvocationError, "不属于允许自动重试"
+                ):
+                    backend.invoke("analyzer", case, "test")
+            self.assertEqual(run.call_count, 1)
+
+    def test_codex_transient_error_stops_at_configured_attempt_limit(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(
+                case,
+                [],
+                codex_retry_max_attempts=2,
+                codex_retry_initial_delay=0,
+                codex_retry_max_delay=0,
+            )
+            schema = case / "schema.json"
+            schema.write_text("{}")
+            process = subprocess.CompletedProcess(
+                ["codex"], 1, stderr="stream disconnected before completion"
+            )
+            backend = CodexCliBackend(schema)
+            with patch(
+                "openfoam_team.codex_backend.subprocess.run", return_value=process
+            ) as run, patch("openfoam_team.codex_backend.time.sleep"):
+                with self.assertRaisesRegex(CodexInvocationError, "2 次尝试") as caught:
+                    backend.invoke("reader", case, "test")
+            self.assertEqual(run.call_count, 2)
+            self.assertTrue(caught.exception.retryable)
+            self.assertTrue(caught.exception.diagnostic_log)
+
+    def test_codex_retry_respects_total_time_limit(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(
+                case,
+                [],
+                codex_retry_max_attempts=3,
+                codex_retry_initial_delay=15,
+                codex_retry_max_delay=60,
+                codex_retry_max_total_seconds=10,
+            )
+            schema = case / "schema.json"
+            schema.write_text("{}")
+            process = subprocess.CompletedProcess(
+                ["codex"], 1, stderr="failed to decode models response"
+            )
+            backend = CodexCliBackend(schema)
+            with patch(
+                "openfoam_team.codex_backend.subprocess.run", return_value=process
+            ) as run, patch("openfoam_team.codex_backend.time.sleep") as sleep:
+                with self.assertRaisesRegex(CodexInvocationError, "1 次尝试"):
+                    backend.invoke("coder", case, "test")
+            self.assertEqual(run.call_count, 1)
+            sleep.assert_not_called()
+
     def test_agent_prompts_require_chinese_human_readable_records(self):
         prompt = build_prompt(
             role="coder",
@@ -355,6 +500,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("ANALYZER_EVIDENCE_BATCH_SCAN_MB=256", workflow_config)
         self.assertIn("ANALYZER_EVIDENCE_TOTAL_SCAN_MB=16384", workflow_config)
         self.assertIn("ANALYZER_EVIDENCE_MAX_SECONDS=900", workflow_config)
+        self.assertIn("CODEX_RETRY_MAX_ATTEMPTS=3", workflow_config)
+        self.assertIn("CODEX_RETRY_INITIAL_DELAY=15", workflow_config)
+        self.assertIn("CODEX_RETRY_MAX_DELAY=60", workflow_config)
+        self.assertIn("CODEX_RETRY_MAX_TOTAL_SECONDS=180", workflow_config)
         self.assertNotIn("ANALYZER_EVIDENCE_MAX_SCAN_MB", workflow_config)
         self.assertIn('ADJUSTMENT_TARGET_AGENT="auto"', workflow_config)
         self.assertIn("auto、coder、analyzer、reader", workflow_config)
@@ -409,7 +558,11 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(config["primary_run_script"], "run_case.sh")
             self.assertEqual(config["mesh_validation_script"], "validate_mesh.sh")
             self.assertEqual(config["clean_script"], "clean_case.sh")
-            self.assertEqual(config["schema"], "openfoam-codex-team/v8")
+            self.assertEqual(config["schema"], "openfoam-codex-team/v9")
+            self.assertEqual(config["codex_retry_max_attempts"], 3)
+            self.assertEqual(config["codex_retry_initial_delay"], 15)
+            self.assertEqual(config["codex_retry_max_delay"], 60)
+            self.assertEqual(config["codex_retry_max_total_seconds"], 180)
             self.assertEqual(config["workflow_logs"], "log/workflow/")
             self.assertEqual(config["reader_human_report"], "task/reader_report.md")
             self.assertEqual(
@@ -959,12 +1112,23 @@ class WorkflowTests(unittest.TestCase):
             workflow_path = case / "task" / "workflow.json"
             legacy = json.loads(workflow_path.read_text())
             legacy.pop("primary_run_script")
+            for key in (
+                "codex_retry_max_attempts",
+                "codex_retry_initial_delay",
+                "codex_retry_max_delay",
+                "codex_retry_max_total_seconds",
+            ):
+                legacy.pop(key)
             legacy["runner_editable_scripts"] = ["legacy-run.sh", "helper.sh"]
             workflow_path.write_text(json.dumps(legacy))
             migrated = load_config(case)
             self.assertEqual(migrated["primary_run_script"], "legacy-run.sh")
             self.assertEqual(migrated["mesh_validation_script"], "Allmesh")
             self.assertEqual(migrated["clean_script"], "Allclean")
+            self.assertEqual(migrated["codex_retry_max_attempts"], 3)
+            self.assertEqual(migrated["codex_retry_initial_delay"], 15)
+            self.assertEqual(migrated["codex_retry_max_delay"], 60)
+            self.assertEqual(migrated["codex_retry_max_total_seconds"], 180)
 
     def test_script_names_must_be_distinct_and_runner_cannot_edit_auxiliary(self):
         with tempfile.TemporaryDirectory() as temp:

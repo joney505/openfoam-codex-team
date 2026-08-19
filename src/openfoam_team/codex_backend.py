@@ -2,17 +2,41 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import shlex
 import subprocess
+import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from .storage import case_paths
+from .storage import case_paths, load_config
 
 
 class CodexInvocationError(RuntimeError):
-    pass
+    def __init__(
+        self,
+        message: str,
+        *,
+        attempts: int = 1,
+        diagnostic_log: str = "",
+        retryable: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.attempts = attempts
+        self.diagnostic_log = diagnostic_log
+        self.retryable = retryable
+
+
+_TRANSIENT_MODEL_ERRORS = (
+    "failed to refresh available models",
+    "timeout waiting for child process to exit",
+    "stream disconnected before completion",
+    "failed to decode models response",
+    "missing field `models`",
+    'missing field "models"',
+)
 
 
 class CodexCliBackend:
@@ -31,12 +55,20 @@ class CodexCliBackend:
     def _invoke(
         self, role: str, case_dir: Path, prompt: str, *, read_only: bool
     ) -> Dict[str, Any]:
-        runtime = case_paths(case_dir)["runtime"]
-        run_id = uuid.uuid4().hex
-        output_path = runtime / f"{run_id}-{role}-result.json"
-        trace_path = runtime / f"{run_id}-{role}-codex.jsonl"
+        paths = case_paths(case_dir)
+        runtime = paths["runtime"]
+        config = load_config(case_dir)
+        max_attempts = int(config["codex_retry_max_attempts"])
+        initial_delay = int(config["codex_retry_initial_delay"])
+        max_delay = int(config["codex_retry_max_delay"])
+        max_total_seconds = int(config["codex_retry_max_total_seconds"])
+        invocation_id = uuid.uuid4().hex
+        diagnostic_path = (
+            paths["workflow_log"] / f"codex-retry-{role}-{invocation_id}.log"
+        )
         local_tmp = runtime / "tmp"
         local_tmp.mkdir(exist_ok=True)
+        paths["workflow_log"].mkdir(parents=True, exist_ok=True)
         sandbox = (
             "read-only"
             if read_only or role in {"analyzer", "reader"}
@@ -60,32 +92,141 @@ class CodexCliBackend:
             "--output-schema",
             str(self.schema_path),
             "--output-last-message",
-            str(output_path),
+            str(runtime / f"{invocation_id}-{role}-result.json"),
         ]
         if self.model:
             command.extend(["--model", self.model])
         environment = os.environ.copy()
         environment["TMPDIR"] = str(local_tmp)
-        with trace_path.open("w", encoding="utf-8") as trace:
-            process = subprocess.run(
-                command,
-                input=prompt,
-                text=True,
-                stdout=trace,
-                stderr=subprocess.PIPE,
-                env=environment,
-                check=False,
+        started = time.monotonic()
+        for attempt in range(1, max_attempts + 1):
+            attempt_id = f"{invocation_id}-attempt-{attempt}"
+            output_path = runtime / f"{attempt_id}-{role}-result.json"
+            trace_path = runtime / f"{attempt_id}-{role}-codex.jsonl"
+            attempt_command = list(command)
+            output_index = attempt_command.index("--output-last-message") + 1
+            attempt_command[output_index] = str(output_path)
+            with trace_path.open("w", encoding="utf-8") as trace:
+                process = subprocess.run(
+                    attempt_command,
+                    input=prompt,
+                    text=True,
+                    stdout=trace,
+                    stderr=subprocess.PIPE,
+                    env=environment,
+                    check=False,
+                )
+            if process.returncode == 0:
+                try:
+                    result = json.loads(output_path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError) as exc:
+                    raise CodexInvocationError(
+                        f"{role} 的 Codex CLI 返回了无效的结构化结果：{exc}",
+                        attempts=attempt,
+                    ) from exc
+                result["_trace_commands"] = _read_trace_commands(trace_path)
+                if attempt > 1:
+                    result.setdefault("details", []).append(
+                        f"Codex CLI 模型服务瞬时故障后，第 {attempt} 次尝试成功；"
+                        f"诊断日志：{diagnostic_path.relative_to(case_dir)}。"
+                    )
+                return result
+
+            stderr = process.stderr or ""
+            output_nonempty = output_path.is_file() and output_path.stat().st_size > 0
+            trace_has_command = _trace_has_command_execution(trace_path)
+            transient = _is_transient_model_error(stderr)
+            retryable = transient and not trace_has_command and not output_nonempty
+            _append_retry_diagnostic(
+                diagnostic_path,
+                role=role,
+                attempt=attempt,
+                returncode=process.returncode,
+                retryable=retryable,
+                trace_path=trace_path,
+                output_path=output_path,
+                stderr=stderr,
             )
-        if process.returncode != 0:
-            raise CodexInvocationError(
-                f"{role} Codex exited {process.returncode}: {process.stderr[-2000:]}"
-            )
+            if not retryable:
+                reason = (
+                    "检测到命令执行记录，为避免重复修改文件而禁止自动重试"
+                    if trace_has_command
+                    else "错误不属于允许自动重试的模型服务瞬时故障"
+                )
+                raise CodexInvocationError(
+                    f"{role} 的 Codex CLI 调用失败，{reason}；诊断日志："
+                    f"{diagnostic_path.relative_to(case_dir)}。",
+                    attempts=attempt,
+                    diagnostic_log=str(diagnostic_path.relative_to(case_dir)),
+                    retryable=False,
+                )
+            if attempt >= max_attempts:
+                break
+            delay = min(max_delay, initial_delay * (2 ** (attempt - 1)))
+            elapsed = time.monotonic() - started
+            remaining = max_total_seconds - elapsed
+            if max_total_seconds == 0 or delay > remaining:
+                break
+            jitter = random.uniform(0, min(3.0, delay * 0.1)) if delay else 0
+            if delay + jitter > remaining:
+                jitter = max(0.0, remaining - delay)
+            _append_retry_wait(diagnostic_path, delay + jitter)
+            time.sleep(delay + jitter)
+
+        raise CodexInvocationError(
+            f"{role} 的 Codex CLI 在 {attempt} 次尝试后仍无法刷新或解析模型列表；"
+            f"诊断日志：{diagnostic_path.relative_to(case_dir)}。",
+            attempts=attempt,
+            diagnostic_log=str(diagnostic_path.relative_to(case_dir)),
+            retryable=True,
+        )
+
+
+def _is_transient_model_error(stderr: str) -> bool:
+    lowered = stderr.lower()
+    return any(pattern in lowered for pattern in _TRANSIENT_MODEL_ERRORS)
+
+
+def _trace_has_command_execution(trace_path: Path) -> bool:
+    try:
+        content = trace_path.read_text(encoding="utf-8")
+    except OSError:
+        return True
+    for line in content.splitlines():
         try:
-            result = json.loads(output_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            raise CodexInvocationError(f"Invalid structured output from {role}: {exc}")
-        result["_trace_commands"] = _read_trace_commands(trace_path)
-        return result
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            if "command_execution" in line:
+                return True
+            continue
+        if (event.get("item") or {}).get("type") == "command_execution":
+            return True
+    return False
+
+
+def _append_retry_diagnostic(
+    path: Path,
+    *,
+    role: str,
+    attempt: int,
+    returncode: int,
+    retryable: bool,
+    trace_path: Path,
+    output_path: Path,
+    stderr: str,
+) -> None:
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(
+            f"[{datetime.now().astimezone().isoformat(timespec='seconds')}] "
+            f"role={role} attempt={attempt} returncode={returncode} "
+            f"retryable={str(retryable).lower()}\n"
+            f"trace={trace_path}\noutput={output_path}\nstderr:\n{stderr}\n\n"
+        )
+
+
+def _append_retry_wait(path: Path, seconds: float) -> None:
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(f"retry_wait_seconds={seconds:.3f}\n\n")
 
 
 def _read_trace_commands(trace_path: Path) -> list[str]:

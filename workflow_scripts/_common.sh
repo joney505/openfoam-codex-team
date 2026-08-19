@@ -28,6 +28,10 @@ source "$WORKFLOW_CONFIG"
 : "${ANALYZER_EVIDENCE_BATCH_SCAN_MB:=256}"
 : "${ANALYZER_EVIDENCE_TOTAL_SCAN_MB:=16384}"
 : "${ANALYZER_EVIDENCE_MAX_SECONDS:=900}"
+: "${CODEX_RETRY_MAX_ATTEMPTS:=3}"
+: "${CODEX_RETRY_INITIAL_DELAY:=15}"
+: "${CODEX_RETRY_MAX_DELAY:=60}"
+: "${CODEX_RETRY_MAX_TOTAL_SECONDS:=180}"
 : "${ANALYZER_LOG_FILE:=}"
 : "${ANALYZER_LOG_REQUEST:=分析数值稳定性、收敛、连续性与守恒、计算成本、终止状态，以及可用的湍流和拉格朗日颗粒指标。}"
 declare -p RUNNER_SCRIPTS >/dev/null 2>&1 || RUNNER_SCRIPTS=()
@@ -104,6 +108,12 @@ validate_config() {
     [[ "$ANALYZER_EVIDENCE_BATCH_SCAN_MB" =~ ^[1-9][0-9]*$ ]] || die "ANALYZER_EVIDENCE_BATCH_SCAN_MB 必须是正整数 MB。"
     [[ "$ANALYZER_EVIDENCE_TOTAL_SCAN_MB" =~ ^[1-9][0-9]*$ ]] || die "ANALYZER_EVIDENCE_TOTAL_SCAN_MB 必须是正整数 MB。"
     [[ "$ANALYZER_EVIDENCE_MAX_SECONDS" =~ ^[1-9][0-9]*$ ]] || die "ANALYZER_EVIDENCE_MAX_SECONDS 必须是正整数秒。"
+    [[ "$CODEX_RETRY_MAX_ATTEMPTS" =~ ^[1-9][0-9]*$ ]] || die "CODEX_RETRY_MAX_ATTEMPTS 必须是正整数。"
+    [[ "$CODEX_RETRY_INITIAL_DELAY" =~ ^[0-9]+$ ]] || die "CODEX_RETRY_INITIAL_DELAY 必须是非负整数秒。"
+    [[ "$CODEX_RETRY_MAX_DELAY" =~ ^[0-9]+$ ]] || die "CODEX_RETRY_MAX_DELAY 必须是非负整数秒。"
+    [[ "$CODEX_RETRY_MAX_TOTAL_SECONDS" =~ ^[0-9]+$ ]] || die "CODEX_RETRY_MAX_TOTAL_SECONDS 必须是非负整数秒。"
+    (( CODEX_RETRY_MAX_DELAY >= CODEX_RETRY_INITIAL_DELAY )) || \
+        die "CODEX_RETRY_MAX_DELAY 不得小于 CODEX_RETRY_INITIAL_DELAY。"
     (( ANALYZER_EVIDENCE_BATCH_SCAN_MB >= 4 )) || die "ANALYZER_EVIDENCE_BATCH_SCAN_MB 不得小于 4 MB。"
     (( ANALYZER_EVIDENCE_TOTAL_SCAN_MB >= ANALYZER_EVIDENCE_BATCH_SCAN_MB )) || \
         die "ANALYZER_EVIDENCE_TOTAL_SCAN_MB 不得小于单批容量。"
@@ -257,6 +267,10 @@ initialize_workflow() {
         --solver-evidence-batch-scan-mb "$ANALYZER_EVIDENCE_BATCH_SCAN_MB"
         --solver-evidence-total-scan-mb "$ANALYZER_EVIDENCE_TOTAL_SCAN_MB"
         --solver-evidence-max-seconds "$ANALYZER_EVIDENCE_MAX_SECONDS"
+        --codex-retry-max-attempts "$CODEX_RETRY_MAX_ATTEMPTS"
+        --codex-retry-initial-delay "$CODEX_RETRY_INITIAL_DELAY"
+        --codex-retry-max-delay "$CODEX_RETRY_MAX_DELAY"
+        --codex-retry-max-total-seconds "$CODEX_RETRY_MAX_TOTAL_SECONDS"
     )
     local runner_script
     for runner_script in "${RUNNER_SCRIPTS[@]}"; do

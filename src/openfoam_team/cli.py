@@ -61,6 +61,10 @@ def parser() -> argparse.ArgumentParser:
     init.add_argument("--solver-evidence-batch-scan-mb", type=int, default=256)
     init.add_argument("--solver-evidence-total-scan-mb", type=int, default=16384)
     init.add_argument("--solver-evidence-max-seconds", type=int, default=900)
+    init.add_argument("--codex-retry-max-attempts", type=int, default=3)
+    init.add_argument("--codex-retry-initial-delay", type=int, default=15)
+    init.add_argument("--codex-retry-max-delay", type=int, default=60)
+    init.add_argument("--codex-retry-max-total-seconds", type=int, default=180)
     run = commands.add_parser("submit", help="submit a condition and requirement")
     run.add_argument("--case", required=True, type=Path)
     request_group = run.add_mutually_exclusive_group(required=True)
@@ -243,6 +247,10 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                 args.solver_evidence_batch_scan_mb * MB_BYTES,
                 args.solver_evidence_total_scan_mb * MB_BYTES,
                 args.solver_evidence_max_seconds,
+                args.codex_retry_max_attempts,
+                args.codex_retry_initial_delay,
+                args.codex_retry_max_delay,
+                args.codex_retry_max_total_seconds,
             )
         except ValueError as exc:
             raise SystemExit(str(exc)) from exc
