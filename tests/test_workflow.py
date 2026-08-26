@@ -48,6 +48,7 @@ from openfoam_team.storage import (
 )
 from openfoam_team.submission import list_submissions, queue_submission, run_job
 from openfoam_team.timestep import (
+    assess_risks,
     collect_timestep_reference_evidence,
     detect_timestep_capability,
     latest_pending_adjustment,
@@ -1905,7 +1906,7 @@ class WorkflowTests(unittest.TestCase):
             metrics = parse_solver_log(log, 10)
             self.assertAlmostEqual(metrics["delta_t_median"], 0.1)
 
-    def test_custom_solver_without_set_delta_t_rejects_max_co(self):
+    def test_custom_solver_defaults_to_max_co_and_requires_runtime_verification(self):
         with tempfile.TemporaryDirectory() as temp:
             case = Path(temp)
             (case / "system").mkdir()
@@ -1917,7 +1918,9 @@ class WorkflowTests(unittest.TestCase):
             source.mkdir(parents=True)
             (source / "activeNematicFoam.C").write_text('#include "CourantNo.H"\n')
             capability = detect_timestep_capability(case)
-            self.assertEqual(capability["set_max_co"], "unsupported")
+            self.assertEqual(capability["set_max_co"], "supported")
+            self.assertFalse(capability["adaptive_update_detected"])
+            self.assertEqual(capability["support_basis"], "custom_solver_default")
             recommendation = {
                 "status": "proposal_ready",
                 "summary": "提高 maxCo",
@@ -1937,8 +1940,23 @@ class WorkflowTests(unittest.TestCase):
                 read_timestep_controls(case / "system" / "controlDict"),
                 None, None, [], 0.05, 0.8, 1.2, False, capability,
             )
-            self.assertEqual(checked["status"], "blocked")
-            self.assertEqual(checked["action"], "keep")
+            self.assertEqual(checked["status"], "proposal_ready")
+            self.assertEqual(checked["action"], "set_max_co")
+
+            risks = assess_risks(
+                {
+                    "fatal_markers": [],
+                    "delta_t_median": 5e-5,
+                    "residual_trend_ratio": 1.0,
+                    "continuity_peak": 1e-9,
+                },
+                {
+                    "recommendation": {"action": "set_max_co"},
+                    "metrics": {"delta_t_median": 5e-5},
+                    "controls_after": {"maxCo": 0.6},
+                },
+            )
+            self.assertIn("effective_timestep_unchanged", risks)
 
     def test_explicit_reader_timestep_blocks_deviation_without_override(self):
         recommendation = {

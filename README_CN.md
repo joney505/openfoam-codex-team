@@ -267,9 +267,9 @@ TIMESTEP_APPLY=false
 明确允许应用后，coder 审核修改，verifier 读取新增日志并在风险升高时提出回滚。人类可在
 `workflow.local.conf` 中固定 `TIMESTEP_FIXED_MAX_CO` 或 `TIMESTEP_FIXED_DELTA_T`，两者不能
 同时填写。reader 证据若明确给出适用的时间步，该值默认锁定；强制偏离时必须设置
-`TIMESTEP_FORCE_REFERENCE_OVERRIDE=true` 并且只填写一个固定值。自定义求解器若没有
-`setDeltaT` 调用，修改 `maxCo` 会被拒绝并建议固定 `deltaT`。实际步长按连续 `Time =` 差值复核；
-无效修改自动提出回滚。审查原则覆盖 laminar、RAS、LES，并在日志存在时检查拉格朗日颗粒稳定性。
+`TIMESTEP_FORCE_REFERENCE_OVERRIDE=true` 并且只填写一个固定值。自定义求解器默认支持 `maxCo`；
+静态源码未发现 `setDeltaT` 只会记录为“需要运行验证”，不会提前拒绝。实际步长按连续 `Time =`
+差值复核，无效修改自动提出回滚。审查原则覆盖 laminar、RAS、LES，并在日志存在时检查拉格朗日颗粒稳定性。
 
 `FORCE_COEFFS_REVIEW=true` 时先探测 Foundation/ESI 能力，不支持则自动跳过。需要 Agent 从算例
 提取参数时，先设置 `FORCE_COEFFS_AUTO_DISCOVER=true`、保持

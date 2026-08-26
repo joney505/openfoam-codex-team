@@ -502,12 +502,14 @@ def detect_timestep_capability(case_dir: Path) -> Dict[str, Any]:
     if matched_source is not None:
         return {
             "application": application or None,
-            "set_max_co": "supported" if adaptive else "unsupported",
+            "set_max_co": "supported",
+            "adaptive_update_detected": adaptive,
+            "support_basis": "static_source" if adaptive else "custom_solver_default",
             "source": str(matched_source.relative_to(case_dir)),
             "reason": (
                 "custom solver source applies adaptive deltaT"
                 if adaptive
-                else "custom solver source has no setDeltaT call/include"
+                else "custom solver defaults to maxCo support; runtime deltaT verification is required"
             ),
         }
     return {
@@ -1028,8 +1030,8 @@ LES 不得逐点比较相位，也不得声称单个窗口已经证明时间步�
 4. 未输出某项指标时明确标记证据不足，不得虚构该指标或以其他模型的经验阈值替代。
 5. reference_evidence 来自 reader 的机器可读证据。必须在 reference_constraint 中判断其数值、
    单位和当前算例适用性；明确且适用的值视为硬约束，冲突或不确定时不得自动调优。
-6. solver_timestep_capability.set_max_co=unsupported 时不得建议 set_max_co，应改为固定 deltaT
-   候选；unknown 必须明确能力证据不足。实际时间步以连续 Time 记录的差值为准。
+6. 自定义求解器默认允许 set_max_co；adaptive_update_detected=false 表示静态源码未确认更新路径，
+   不是拒绝条件，但必须依赖修改后连续 Time 记录的差值验证实际效果。unknown 必须明确能力证据不足。
 {json.dumps(request, ensure_ascii=False, indent=2)}
 """.strip()
     try:

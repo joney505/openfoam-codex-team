@@ -246,8 +246,9 @@ TIMESTEP_FORCE_REFERENCE_OVERRIDE=true
 TIMESTEP_FIXED_DELTA_T="0.0001" # 或只填写 TIMESTEP_FIXED_MAX_CO
 ```
 
-强制绕过不跳过求解器能力、数值硬边界和语法校验。自定义求解器源码没有 `setDeltaT.H`、
-`runTime.setDeltaT()` 或等效调用时，`set_max_co` 会被拒绝；有效步长由连续 `Time =` 差值复核。
+强制绕过不跳过求解器能力、数值硬边界和语法校验。自定义求解器默认支持 `maxCo`；源码没有
+检测到 `setDeltaT.H`、`runTime.setDeltaT()` 或等效调用时不会提前拒绝，但会标记必须进行运行后
+验证。有效步长由连续 `Time =` 差值复核，未生效时 verifier 提出回滚。
 
 终态计算结束后，编排器会先生成 `task/evidence/run-<run_id>-analysis.json`，目标读取求解日志
 最近 200 个完整时间步，而不是最后 200 个结果文件。Python 按低容量批次自动反向续扫；不足
