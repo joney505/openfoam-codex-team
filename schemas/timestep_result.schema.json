@@ -9,7 +9,8 @@
     "max_co",
     "delta_t",
     "risk_level",
-    "evidence"
+    "evidence",
+    "reference_constraint"
   ],
   "properties": {
     "status": {
@@ -34,6 +35,20 @@
       "type": "string",
       "enum": ["low", "medium", "high", "critical"]
     },
-    "evidence": {"type": "array", "items": {"type": "string"}}
+    "evidence": {"type": "array", "items": {"type": "string"}},
+    "reference_constraint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "quantity", "value", "unit", "applicability", "source_path", "source_location"],
+      "properties": {
+        "status": {"type": "string", "enum": ["none", "explicit", "ambiguous", "conflicting"]},
+        "quantity": {"type": ["string", "null"], "enum": ["deltaT", "maxCo", null]},
+        "value": {"type": ["number", "null"], "exclusiveMinimum": 0},
+        "unit": {"type": ["string", "null"]},
+        "applicability": {"type": "string", "enum": ["applicable", "not_applicable", "uncertain"]},
+        "source_path": {"type": ["string", "null"]},
+        "source_location": {"type": ["string", "null"]}
+      }
+    }
   }
 }

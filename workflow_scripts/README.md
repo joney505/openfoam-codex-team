@@ -236,6 +236,19 @@ TIMESTEP_AUTO_ROLLBACK=true
 只分析修改后的日志。出现 fatal/NaN、残差明显恶化、连续性误差过高或 Courant 数明显超调时，
 analyzer 会提议回滚，coder 审核后恢复快照。
 
+快照名称为 `<review-id>.before.controlDict`，记录字段为 `rollback_snapshot`；它只保存修改前状态，
+从不作为求解器输入，OpenFOAM 始终读取 `system/controlDict`。旧记录中的 `snapshot` 仍可用于回滚。
+reader 的机器证据若给出明确且适用的 `deltaT`/`maxCo`，自动调优不得偏离；证据冲突、单位或适用性
+不明确时也会停止自动调整。确需强制绕过时，只在 `workflow.local.conf` 设置：
+
+```bash
+TIMESTEP_FORCE_REFERENCE_OVERRIDE=true
+TIMESTEP_FIXED_DELTA_T="0.0001" # 或只填写 TIMESTEP_FIXED_MAX_CO
+```
+
+强制绕过不跳过求解器能力、数值硬边界和语法校验。自定义求解器源码没有 `setDeltaT.H`、
+`runTime.setDeltaT()` 或等效调用时，`set_max_co` 会被拒绝；有效步长由连续 `Time =` 差值复核。
+
 终态计算结束后，编排器会先生成 `task/evidence/run-<run_id>-analysis.json`，目标读取求解日志
 最近 200 个完整时间步，而不是最后 200 个结果文件。Python 按低容量批次自动反向续扫；不足
 目标时证据包显式标记覆盖受限和停止原因。analyzer 默认只读该证据包，禁止对超过
@@ -261,6 +274,12 @@ Agent 辅助日志固定进入 `log/workflow/`。辅助日志按上述双上限�
 `log/run-<run_id>.log`。人工在算例根目录执行 `./run_case.sh` 时，整个生产流程同时显示并写入
 `log/run-direct.log`；续算追加，全新计算将旧文件固定轮换为 `log/run-direct.previous.log`。
 脚本不得对单个主求解器另做重定向，否则会破坏完整生产记录。
+
+主日志使用固定阶段标记，托管索引为 `log/workflow/run-<run_id>-stages.json`；人工日志被
+`analyze_log.sh` 处理时生成 `log/workflow/run-direct-stages.json`。索引只含行号、字节偏移和状态。
+`RECONSTRUCT_POLICY="latest"` 为默认值，可改为 `all` 或 `none`。重构只发生在完整生产计算确认
+到达 `endTime`、所有 processor 最新时间一致、求解成功并准备转交人类之后。测试、smoke、失败、
+中断或仅交 analyzer 判断的运行不重构；默认命令为 `reconstructPar -latestTime -newTimes`。
 
 人工运行前必须加载 OpenFOAM 环境。脚本把除 `0/` 外的根数值目录视为串行/已重构时间记录：
 没有时间和 processor 目录时全新运行；只有根时间时从最新完整时间继续；存在 processor 时检查

@@ -25,7 +25,7 @@ from .log_policy import workflow_log_dir
 from .prompts import CHINESE_OUTPUT_REQUIREMENT
 from .run_store import RunStore
 from .solver_evidence import collect_solver_evidence, find_solver_log
-from .storage import append_event, append_history, case_paths, now_iso
+from .storage import append_event, append_history, case_paths, load_config, now_iso
 
 SCALAR_KEYS = ("deltaT", "adjustTimeStep", "maxCo", "maxDeltaT")
 def review_timestep(
@@ -64,6 +64,7 @@ def _review_timestep(
     backend: Optional[CodexCliBackend] = None,
     spawn_verifier: bool = True,
     force_coeffs_options: Optional[Dict[str, Any]] = None,
+    force_reference_override: bool = False,
 ) -> Dict[str, Any]:
     _validate_options(
         fixed_max_co,
@@ -74,6 +75,7 @@ def _review_timestep(
         max_increase_factor,
         verify_steps,
         verify_timeout,
+        force_reference_override,
     )
     store = RunStore(case_dir)
     run = _select_active_run(store, run_id)
@@ -85,12 +87,14 @@ def _review_timestep(
     start_offset = int(pending["log_offset"]) if pending else None
     metrics = parse_solver_log(log_path, window_steps, start_offset=start_offset)
     metrics["flow_model"] = _detect_flow_model(case_dir)
+    metrics["solver_timestep_capability"] = detect_timestep_capability(case_dir)
     if force_state.get("metrics"):
         metrics["force_coeffs"] = force_state["metrics"]
     control_path = case_dir / "system" / "controlDict"
     current = read_timestep_controls(control_path)
     mode = "verify" if pending else "review"
     human = _human_directive(fixed_max_co, fixed_delta_t)
+    reference_evidence = collect_timestep_reference_evidence(case_dir)
     deterministic_risks = assess_risks(metrics, pending)
     review_id = str(uuid.uuid4())
     schema = Path(__file__).resolve().parents[2] / "schemas" / "timestep_result.schema.json"
@@ -106,6 +110,8 @@ def _review_timestep(
         "previous_adjustment": pending,
         "deterministic_risks": deterministic_risks,
         "human_directive": human,
+        "reference_evidence": reference_evidence,
+        "force_reference_override": force_reference_override,
         "force_coeffs": force_state,
         "limits": {
             "min_max_co": min_max_co,
@@ -157,6 +163,9 @@ def _review_timestep(
         min_max_co,
         max_max_co,
         max_increase_factor,
+        force_reference_override,
+        metrics["solver_timestep_capability"],
+        reference_evidence,
     )
     _record_agent_result(case_dir, review_id, run["run_id"], "analyzer", analyzer)
     result: Dict[str, Any] = {
@@ -218,7 +227,7 @@ def _review_timestep(
         {
             "coder": coder,
             "applied": True,
-            "snapshot": snapshot,
+            "rollback_snapshot": snapshot,
             "log_offset": log_path.stat().st_size,
             "controls_before": current,
             "controls_after": read_timestep_controls(control_path),
@@ -365,6 +374,150 @@ def parse_solver_log(
     return metrics
 
 
+def collect_timestep_reference_evidence(
+    case_dir: Path, *, max_files: int = 40, max_total_chars: int = 131072
+) -> List[Dict[str, Any]]:
+    """Load bounded, machine-readable reader evidence relevant to timestep settings."""
+    records: List[Dict[str, Any]] = []
+    remaining = max_total_chars
+    evidence_dir = case_paths(case_dir)["evidence"]
+    if not evidence_dir.is_dir():
+        return records
+    paths = sorted(
+        evidence_dir.glob("*.json"),
+        key=lambda item: item.stat().st_mtime_ns,
+        reverse=True,
+    )[:max_files]
+    pattern = re.compile(
+        r"(?:delta\s*t|deltaT|time\s*step|时间步|maxCo|Courant|库朗)", re.I
+    )
+    for path in paths:
+        if path.is_symlink() or path.stat().st_size > 2 * 1024 * 1024:
+            continue
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if payload.get("schema") != "openfoam-reader-evidence/v1":
+            continue
+        entries: List[str] = []
+        for key in ("request_or_discovery", "data_or_evidence", "source_analysis"):
+            entries.extend(
+                str(item)
+                for item in payload.get(key, [])
+                if pattern.search(str(item))
+            )
+        if not entries:
+            continue
+        record = {
+            "evidence_file": str(path.relative_to(case_dir)),
+            "summary": str(payload.get("summary", "")),
+            "entries": entries,
+            "candidate_values": _extract_timestep_candidates(entries),
+        }
+        encoded = json.dumps(record, ensure_ascii=False)
+        if len(encoded) > remaining:
+            break
+        records.append(record)
+        remaining -= len(encoded)
+    return records
+
+
+def _extract_timestep_candidates(entries: List[str]) -> List[Dict[str, Any]]:
+    candidates: List[Dict[str, Any]] = []
+    patterns = (
+        (
+            "deltaT",
+            re.compile(
+                r"(?:delta\s*t|deltaT|time\s*step|时间步)[^0-9+\-]{0,32}"
+                r"([0-9.]+(?:[eE][+\-]?\d+)?)\s*(s|秒)?",
+                re.I,
+            ),
+        ),
+        (
+            "maxCo",
+            re.compile(
+                r"(?:maxCo|Courant|库朗)[^0-9+\-]{0,32}"
+                r"([0-9.]+(?:[eE][+\-]?\d+)?)",
+                re.I,
+            ),
+        ),
+    )
+    for entry in entries:
+        for quantity, pattern in patterns:
+            for match in pattern.finditer(entry):
+                try:
+                    value = float(match.group(1))
+                except ValueError:
+                    continue
+                if value > 0:
+                    candidates.append(
+                        {
+                            "quantity": quantity,
+                            "value": value,
+                            "unit": "s" if quantity == "deltaT" else None,
+                        }
+                    )
+    return candidates
+
+
+def detect_timestep_capability(case_dir: Path) -> Dict[str, Any]:
+    """Determine whether a custom solver actually applies maxCo to deltaT."""
+    control = case_dir / "system" / "controlDict"
+    application = ""
+    if control.is_file() and not control.is_symlink():
+        values = _top_level_values(control.read_text(encoding="utf-8", errors="replace"), "application")
+        if len(values) == 1:
+            application = values[0]
+    try:
+        solver_workspace = load_config(case_dir).get("solver_workspace", "localSolver")
+    except (OSError, ValueError, json.JSONDecodeError):
+        solver_workspace = "localSolver"
+    source_root = case_dir / solver_workspace / "src"
+    candidates: List[Path] = []
+    if source_root.is_dir() and not source_root.is_symlink():
+        for path in source_root.rglob("*.C"):
+            if path.is_symlink() or path.stat().st_size > 2 * 1024 * 1024:
+                continue
+            if application and application.lower() in path.name.lower():
+                candidates.insert(0, path)
+            else:
+                candidates.append(path)
+            if len(candidates) >= 200:
+                break
+    matched_source = None
+    source_text = ""
+    scanned_bytes = 0
+    for path in candidates:
+        if scanned_bytes + path.stat().st_size > 16 * 1024 * 1024:
+            break
+        text = path.read_text(encoding="utf-8", errors="replace")
+        scanned_bytes += path.stat().st_size
+        if not application or application in text or application.lower() in path.name.lower():
+            matched_source = path
+            source_text = text
+            break
+    patterns = (r"setDeltaT\.H", r"runTime\s*\.\s*setDeltaT\s*\(", r"setDeltaT\s*\(")
+    adaptive = any(re.search(pattern, source_text) for pattern in patterns)
+    if matched_source is not None:
+        return {
+            "application": application or None,
+            "set_max_co": "supported" if adaptive else "unsupported",
+            "source": str(matched_source.relative_to(case_dir)),
+            "reason": (
+                "custom solver source applies adaptive deltaT"
+                if adaptive
+                else "custom solver source has no setDeltaT call/include"
+            ),
+        }
+    return {
+        "application": application or None,
+        "set_max_co": "unknown",
+        "source": None,
+        "reason": "matching custom solver source was not available for static inspection",
+    }
+
+
 def assess_risks(metrics: Dict[str, Any], pending: Optional[Dict[str, Any]]) -> List[str]:
     risks: List[str] = []
     if metrics["fatal_markers"]:
@@ -379,6 +532,16 @@ def assess_risks(metrics: Dict[str, Any], pending: Optional[Dict[str, Any]]) -> 
     if target and (metrics.get("max_co_peak") or 0) > float(target) * 1.2:
         risks.append("courant_overshoot")
     before = (pending or {}).get("metrics", {})
+    if pending and pending.get("recommendation", {}).get("action") in {
+        "set_max_co",
+        "set_delta_t",
+    }:
+        old_dt = before.get("delta_t_median")
+        new_dt = metrics.get("delta_t_median")
+        if old_dt and new_dt and abs(float(new_dt) - float(old_dt)) <= max(
+            abs(float(old_dt)) * 1e-9, 1e-15
+        ):
+            risks.append("effective_timestep_unchanged")
     old_residual = before.get("residual_median")
     new_residual = metrics.get("residual_median")
     if old_residual and new_residual and new_residual > old_residual * 5:
@@ -485,16 +648,19 @@ def apply_recommendation(
     snapshots = case_paths(case_dir)["task"] / "timestep-snapshots"
     snapshots.mkdir(exist_ok=True)
     if recommendation["action"] == "rollback":
-        if not pending or not pending.get("snapshot"):
+        rollback_source = (pending or {}).get("rollback_snapshot") or (pending or {}).get(
+            "snapshot"
+        )
+        if not rollback_source:
             raise ValueError("没有可用于回滚的时间步快照。")
-        source = case_dir / pending["snapshot"]
+        source = case_dir / rollback_source
         if not source.is_file() or source.is_symlink():
             raise ValueError("时间步回滚快照不存在或不安全。")
-        snapshot = snapshots / f"{review_id}-before-rollback.controlDict"
+        snapshot = snapshots / f"{review_id}.before.controlDict"
         shutil.copy2(control, snapshot)
         _replace_control_dict(case_dir, source.read_text(encoding="utf-8"), review_id)
         return str(snapshot.relative_to(case_dir))
-    snapshot = snapshots / f"{review_id}.controlDict"
+    snapshot = snapshots / f"{review_id}.before.controlDict"
     shutil.copy2(control, snapshot)
     text = control.read_text(encoding="utf-8")
     if recommendation["action"] == "set_max_co":
@@ -522,6 +688,9 @@ def validate_recommendation(
     min_max_co: float,
     max_max_co: float,
     max_increase_factor: float,
+    force_reference_override: bool = False,
+    solver_capability: Optional[Dict[str, Any]] = None,
+    reference_evidence: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     action = result.get("action")
     if human:
@@ -533,6 +702,74 @@ def validate_recommendation(
         result["evidence"] = list(result.get("evidence") or []) + [
             "采用人类固定时间步指令；其优先级高于效率建议。"
         ]
+    reference = result.get("reference_constraint") or {
+        "status": "none",
+        "quantity": None,
+        "value": None,
+        "unit": None,
+        "applicability": "uncertain",
+        "source_path": None,
+        "source_location": None,
+    }
+    result["reference_constraint"] = reference
+    deterministic_candidates = [
+        candidate
+        for record in (reference_evidence or [])
+        for candidate in record.get("candidate_values", [])
+    ]
+    unique_candidates = {
+        (item.get("quantity"), float(item.get("value")))
+        for item in deterministic_candidates
+        if item.get("quantity") in {"deltaT", "maxCo"} and item.get("value")
+    }
+    if unique_candidates and reference.get("status") == "none":
+        reference.update(
+            status="conflicting" if len(unique_candidates) > 1 else "ambiguous",
+            applicability="uncertain",
+        )
+        result["evidence"] = list(result.get("evidence") or []) + [
+            "reader 证据含时间步数值候选，但 analyzer 未完成适用性判定；按不确定约束处理。"
+        ]
+    reference_blocks = reference.get("status") in {"ambiguous", "conflicting"} or (
+        reference.get("status") == "explicit"
+        and reference.get("applicability") == "applicable"
+    )
+    if (
+        reference_blocks
+        and action not in {"keep", "rollback"}
+        and not force_reference_override
+    ):
+        quantity = reference.get("quantity")
+        value = reference.get("value")
+        matches_reference = (
+            reference.get("status") == "explicit"
+            and (
+                (
+                    action == "set_delta_t"
+                    and quantity == "deltaT"
+                    and result.get("delta_t") == value
+                )
+                or (
+                    action == "set_max_co"
+                    and quantity == "maxCo"
+                    and result.get("max_co") == value
+                )
+            )
+        )
+        if not matches_reference:
+            result.update(
+                {
+                    "status": "blocked",
+                    "action": "keep",
+                    "max_co": None,
+                    "delta_t": None,
+                    "risk_level": "high",
+                }
+            )
+            result["evidence"] = list(result.get("evidence") or []) + [
+                "文献时间步约束明确、存在冲突或适用性不确定；未获得强制绕过授权，拒绝调整。"
+            ]
+            return result
     if pending and risks and action != "rollback":
         result.update(
             {
@@ -563,6 +800,14 @@ def validate_recommendation(
         if value is None or not min_max_co <= float(value) <= max_max_co:
             raise ValueError("analyzer 建议的 maxCo 超出允许范围。")
         current_value = float(current["maxCo"])
+        if (solver_capability or {}).get("set_max_co") == "unsupported":
+            result.update(
+                status="blocked", action="keep", max_co=None, delta_t=None, risk_level="high"
+            )
+            result["evidence"] = list(result.get("evidence") or []) + [
+                "求解器源码未调用自适应时间步更新；修改 maxCo 不会改变有效时间步，请固定 deltaT。"
+            ]
+            return result
         if float(value) > current_value * max_increase_factor and not human:
             result["max_co"] = current_value * max_increase_factor
             result["evidence"] = list(result.get("evidence") or []) + [
@@ -585,6 +830,21 @@ def validate_recommendation(
         result["status"] = "keep"
     else:
         raise ValueError(f"analyzer 返回未知动作：{action}")
+    adaptive = str(current["adjustTimeStep"]).lower() in {"yes", "true"}
+    if (
+        action == "set_max_co"
+        and adaptive
+        and abs(float(result["max_co"]) - float(current["maxCo"])) <= 1e-15
+    ):
+        result.update(status="keep", action="keep", max_co=None, delta_t=None)
+        result["evidence"] = list(result.get("evidence") or []) + ["目标 maxCo 与当前有效设置相同，未创建快照。"]
+    elif (
+        action == "set_delta_t"
+        and not adaptive
+        and abs(float(result["delta_t"]) - float(current["deltaT"])) <= 1e-15
+    ):
+        result.update(status="keep", action="keep", max_co=None, delta_t=None)
+        result["evidence"] = list(result.get("evidence") or []) + ["目标 deltaT 与当前有效设置相同，未创建快照。"]
     return result
 
 
@@ -766,6 +1026,10 @@ LES 不得逐点比较相位，也不得声称单个窗口已经证明时间步�
    parcel 数量/质量收支、丢失颗粒、跟踪失败和双向耦合导致的残差尖峰。出口逸出、壁面捕集和
    注入可能是物理边界行为，不得仅凭 parcel 数量变化判为错误。
 4. 未输出某项指标时明确标记证据不足，不得虚构该指标或以其他模型的经验阈值替代。
+5. reference_evidence 来自 reader 的机器可读证据。必须在 reference_constraint 中判断其数值、
+   单位和当前算例适用性；明确且适用的值视为硬约束，冲突或不确定时不得自动调优。
+6. solver_timestep_capability.set_max_co=unsupported 时不得建议 set_max_co，应改为固定 deltaT
+   候选；unknown 必须明确能力证据不足。实际时间步以连续 Time 记录的差值为准。
 {json.dumps(request, ensure_ascii=False, indent=2)}
 """.strip()
     try:
@@ -779,6 +1043,15 @@ LES 不得逐点比较相位，也不得声称单个窗口已经证明时间步�
             "delta_t": None,
             "risk_level": "medium",
             "evidence": [],
+            "reference_constraint": {
+                "status": "none",
+                "quantity": None,
+                "value": None,
+                "unit": None,
+                "applicability": "uncertain",
+                "source_path": None,
+                "source_location": None,
+            },
         }
 
 
@@ -810,6 +1083,7 @@ def _invoke_coder_approval(
             "delta_t": recommendation.get("delta_t"),
             "risk_level": recommendation["risk_level"],
             "evidence": [],
+            "reference_constraint": recommendation["reference_constraint"],
         }
     violations = guard.restore_violations()
     if violations:
@@ -875,7 +1149,7 @@ def _record_application(
         if rolled_back
         else "coder 审核通过，编排器已应用受限的 controlDict 时间步设置。"
     )
-    files = ["system/controlDict", result["snapshot"]]
+    files = ["system/controlDict", result["rollback_snapshot"]]
     payload = {
         "status": "rolled_back" if rolled_back else "applied",
         "summary": summary,
@@ -883,6 +1157,7 @@ def _record_application(
             f"action={recommendation['action']}",
             f"controls_before={json.dumps(result['controls_before'], ensure_ascii=False)}",
             f"controls_after={json.dumps(result['controls_after'], ensure_ascii=False)}",
+            "rollback_snapshot 仅为修改前回滚备份，求解器始终读取 system/controlDict。",
         ],
         "files_changed": files,
         "commands": [],
@@ -1030,6 +1305,7 @@ def _validate_options(
     max_increase_factor: float,
     verify_steps: int,
     verify_timeout: int,
+    force_reference_override: bool = False,
 ) -> None:
     if fixed_max_co is not None and fixed_delta_t is not None:
         raise ValueError("固定 maxCo 与固定 deltaT 互斥。")
@@ -1037,6 +1313,8 @@ def _validate_options(
         raise ValueError("固定 maxCo 必须大于 0。")
     if fixed_delta_t is not None and fixed_delta_t <= 0:
         raise ValueError("固定 deltaT 必须大于 0。")
+    if force_reference_override and (fixed_max_co is None) == (fixed_delta_t is None):
+        raise ValueError("强制绕过文献约束时必须且只能提供一个固定 maxCo 或 deltaT。")
     if window_steps < 10 or verify_steps < 3 or verify_timeout < 0:
         raise ValueError("时间步窗口、验证步数或验证超时无效。")
     if not 0 < min_max_co <= max_max_co or max_increase_factor < 1:

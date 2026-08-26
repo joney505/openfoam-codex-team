@@ -664,6 +664,12 @@ def _summarize(records: list[dict[str, Any]]) -> dict[str, Any]:
     continuity = values("max_abs_global_continuity")
     max_co = values("max_co")
     delta_t = values("delta_t")
+    if not delta_t and len(records) > 1:
+        delta_t = [
+            records[index]["time"] - records[index - 1]["time"]
+            for index in range(1, len(records))
+            if records[index]["time"] > records[index - 1]["time"]
+        ]
     fields: dict[str, list[float]] = {}
     for record in records:
         for field, value in record["residuals"].items():

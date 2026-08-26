@@ -82,6 +82,7 @@ def initialize_case(
     mineru_allow_url: bool = False,
     mineru_max_file_mb: int = 512,
     mineru_max_batch_files: int = 20,
+    reconstruct_policy: str = "latest",
 ) -> Dict[str, Path]:
     if not case_dir.is_dir():
         raise ValueError(f"Case directory does not exist: {case_dir}")
@@ -122,6 +123,8 @@ def initialize_case(
         raise ValueError("MinerU limits must be valid positive values")
     if mineru_retry_max_delay < mineru_retry_initial_delay:
         raise ValueError("MinerU retry max delay must cover the initial delay")
+    if reconstruct_policy not in {"latest", "all", "none"}:
+        raise ValueError("reconstruct policy must be one of: latest, all, none")
     output_relative = validate_case_relative(mineru_output_dir, "MinerU output directory")
     if output_relative.parts[0] in PROTECTED_CASE_DIRECTORIES:
         raise ValueError("MinerU output directory must not overlap protected directories")
@@ -217,6 +220,7 @@ def initialize_case(
         "mineru_allow_url": mineru_allow_url,
         "mineru_max_file_mb": mineru_max_file_mb,
         "mineru_max_batch_files": mineru_max_batch_files,
+        "reconstruct_policy": reconstruct_policy,
         "run_events": "task/runs.jsonl",
         "state_database": "task/workflow.sqlite3",
         "runs_database": "task/runs.sqlite3",
@@ -280,6 +284,9 @@ def load_config(case_dir: Path) -> Dict[str, Any]:
     config.setdefault("mineru_allow_url", False)
     config.setdefault("mineru_max_file_mb", 512)
     config.setdefault("mineru_max_batch_files", 20)
+    config.setdefault("reconstruct_policy", "latest")
+    if config["reconstruct_policy"] not in {"latest", "all", "none"}:
+        raise ValueError("reconstruct policy must be one of: latest, all, none")
     output_relative = validate_case_relative(config["mineru_output_dir"], "MinerU output directory")
     if output_relative.parts[0] in PROTECTED_CASE_DIRECTORIES:
         raise ValueError("MinerU output directory must not overlap protected directories")

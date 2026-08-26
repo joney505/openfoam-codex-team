@@ -33,6 +33,7 @@ from openfoam_team.log_analysis import analyze_existing_log, resolve_log_file
 from openfoam_team.lifecycle import resume_workflow, shutdown_workflow
 from openfoam_team.mineru import prepare_reader_materials
 from openfoam_team.solver_evidence import collect_solver_evidence, write_run_evidence
+from openfoam_team.stage_index import write_stage_index
 from openfoam_team.postprocessing_evidence import collect_postprocessing_evidence
 from openfoam_team.prompts import CHINESE_OUTPUT_REQUIREMENT, build_prompt
 from openfoam_team.service import make_service_files
@@ -47,10 +48,13 @@ from openfoam_team.storage import (
 )
 from openfoam_team.submission import list_submissions, queue_submission, run_job
 from openfoam_team.timestep import (
+    collect_timestep_reference_evidence,
+    detect_timestep_capability,
     latest_pending_adjustment,
     parse_solver_log,
     read_timestep_controls,
     review_timestep,
+    validate_recommendation,
     verify_timestep,
 )
 from openfoam_team.watcher import monitor_run, validate_run_command
@@ -90,8 +94,19 @@ def write_contract_scripts(case_dir, run_body="pimpleFoam"):
         "exec 9>log/run_case.lock\nflock -n 9\n"
         "start_from=$(foamDictionary system/controlDict -entry startFrom -value)\n"
         "[[ $start_from == latestTime ]]\nprocessor_pattern='processor[0-9]*'\n"
+        "endTime=$(foamDictionary system/controlDict -entry endTime -value)\n"
+        "purpose=${OPENFOAM_TEAM_RUN_PURPOSE:-production}\n"
+        "policy=${OPENFOAM_TEAM_RECONSTRUCT_POLICY:-latest}\n"
         "main() {\n"
+        "echo 'OPENFOAM_TEAM_STAGE stage=mesh status=skipped reason=already_validated'\n"
+        "echo 'OPENFOAM_TEAM_STAGE stage=decompose status=skipped reason=serial_fixture'\n"
+        "echo 'OPENFOAM_TEAM_STAGE stage=solve status=start'\n"
         f"{run_body}\n"
+        "echo 'OPENFOAM_TEAM_STAGE stage=solve status=completed'\n"
+        "echo 'OPENFOAM_TEAM_STAGE stage=reconstruct status=start'\n"
+        "if [[ $purpose == production && $policy == latest ]]; then reconstructPar -latestTime -newTimes; fi\n"
+        "echo 'OPENFOAM_TEAM_STAGE stage=reconstruct status=completed'\n"
+        "echo 'OPENFOAM_TEAM_HANDOFF target=human status=ready'\n"
         "}\n"
         "if [[ ${OPENFOAM_TEAM_MANAGED:-0} == 1 ]]; then\n"
         "    main\n"
@@ -212,6 +227,15 @@ class FakeTimestepBackend:
                 "delta_t": None,
                 "risk_level": "low",
                 "evidence": ["stable recent window"],
+                "reference_constraint": {
+                    "status": "none",
+                    "quantity": None,
+                    "value": None,
+                    "unit": None,
+                    "applicability": "uncertain",
+                    "source_path": None,
+                    "source_location": None,
+                },
             }
             self.recommendation = value
             return dict(value)
@@ -1867,6 +1891,88 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(metrics["steps"], 10)
             self.assertAlmostEqual(metrics["max_co_peak"], 0.48)
             self.assertEqual(metrics["fatal_markers"], [])
+
+    def test_timestep_parser_derives_effective_delta_t_from_time_records(self):
+        with tempfile.TemporaryDirectory() as temp:
+            log = Path(temp) / "solver.log"
+            log.write_text(
+                "\n".join(
+                    f"Time = {value}\nExecutionTime = {index + 1} s  ClockTime = {index + 1} s"
+                    for index, value in enumerate((0.1, 0.2, 0.3, 0.4))
+                )
+                + "\nEnd\n"
+            )
+            metrics = parse_solver_log(log, 10)
+            self.assertAlmostEqual(metrics["delta_t_median"], 0.1)
+
+    def test_custom_solver_without_set_delta_t_rejects_max_co(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            (case / "system").mkdir()
+            (case / "system" / "controlDict").write_text(
+                "application activeNematicFoam;\n"
+                "deltaT 5e-5;\nadjustTimeStep yes;\nmaxCo 0.5;\nmaxDeltaT 5e-5;\n"
+            )
+            source = case / "localSolver" / "src" / "activeNematicFoam"
+            source.mkdir(parents=True)
+            (source / "activeNematicFoam.C").write_text('#include "CourantNo.H"\n')
+            capability = detect_timestep_capability(case)
+            self.assertEqual(capability["set_max_co"], "unsupported")
+            recommendation = {
+                "status": "proposal_ready",
+                "summary": "提高 maxCo",
+                "action": "set_max_co",
+                "max_co": 0.6,
+                "delta_t": None,
+                "risk_level": "low",
+                "evidence": [],
+                "reference_constraint": {
+                    "status": "none", "quantity": None, "value": None,
+                    "unit": None, "applicability": "uncertain",
+                    "source_path": None, "source_location": None,
+                },
+            }
+            checked = validate_recommendation(
+                recommendation,
+                read_timestep_controls(case / "system" / "controlDict"),
+                None, None, [], 0.05, 0.8, 1.2, False, capability,
+            )
+            self.assertEqual(checked["status"], "blocked")
+            self.assertEqual(checked["action"], "keep")
+
+    def test_explicit_reader_timestep_blocks_deviation_without_override(self):
+        recommendation = {
+            "status": "proposal_ready", "summary": "调整", "action": "set_delta_t",
+            "max_co": None, "delta_t": 1e-4, "risk_level": "low", "evidence": [],
+            "reference_constraint": {
+                "status": "explicit", "quantity": "deltaT", "value": 5e-5,
+                "unit": "s", "applicability": "applicable",
+                "source_path": "papers/source.pdf", "source_location": "page 4 Table I",
+            },
+        }
+        current = {"deltaT": 5e-5, "adjustTimeStep": "no", "maxCo": 0.5, "maxDeltaT": 5e-5}
+        checked = validate_recommendation(
+            recommendation, current, None, None, [], 0.05, 0.8, 1.2, False,
+            {"set_max_co": "unknown"},
+        )
+        self.assertEqual(checked["status"], "blocked")
+        self.assertEqual(checked["action"], "keep")
+
+    def test_stage_index_references_single_log_offsets(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            log = case / "log" / "run-direct.log"
+            log.write_text(
+                "OPENFOAM_TEAM_STAGE stage=solve status=start\nsolver output\n"
+                "OPENFOAM_TEAM_STAGE stage=solve status=completed\n"
+                "OPENFOAM_TEAM_STAGE stage=reconstruct status=skipped reason=serial\n"
+            )
+            index = write_stage_index(case, log)
+            payload = json.loads(index.read_text())
+            self.assertEqual(payload["schema"], "openfoam-run-stage-index/v1")
+            self.assertEqual(payload["latest_status"]["solve"], "completed")
+            self.assertNotIn("solver output", index.read_text())
 
     def test_solver_evidence_is_bounded_and_targets_complete_steps(self):
         with tempfile.TemporaryDirectory() as temp:

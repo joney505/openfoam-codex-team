@@ -32,6 +32,7 @@ reader 获准读取的目录：{reader_directories}
 当前 reader 证据需求：{reader_request}
 本轮 MinerU/回退解析结果：{reader_parsed_files}
 本轮原始材料与解析结果映射：{reader_source_map}
+完整生产计算重构策略：{reconstruct_policy}
 本任务已有机器事件：
 {events}
 """.strip()
@@ -59,6 +60,9 @@ ROLE_PROMPTS = {
 18. 只有三个脚本均为算例内普通文件、具有执行权限且 `bash -n` 通过，生产脚本包含实际求解命令、双模式日志、单实例锁和 latestTime 续算检查，网格脚本包含实际网格生成命令和 checkMesh 时，才能返回 status=ready_for_run。files_changed 必须列出本轮实际修改的脚本；复用时在 details 中明确说明。
 19. reader 启用时，如缺少参考材料中的决定性数据或证据，可返回 status=need_evidence，并在 next_request 中写明所需变量、单位、适用范围和证据类型；reader 未启用时不得返回 need_evidence。
 20. 重复执行的网格、后处理和辅助检查使用稳定的类别日志名并覆盖同类旧日志，不得为每次检查任意追加 task ID 或时间戳文件；生产日志仅允许 watcher 的 run ID 日志、`log/run-direct.log` 和固定上一份 `log/run-direct.previous.log` 使用上述命名。
+21. 生产日志必须在 mesh、decompose、solve、reconstruct 各阶段输出固定单行标记：`OPENFOAM_TEAM_STAGE stage=<阶段> status=<start|completed|skipped|failed>`。标记只进入同一个生产日志，不得为阶段复制命令输出；编排器据此生成 `openfoam-run-stage-index/v1` 小型索引。
+22. 并行重构仅在完整生产计算已由 endTime、所有 processor 最新时间一致且求解正常结束共同确认后执行，并在最后输出 `OPENFOAM_TEAM_HANDOFF target=human status=ready`。测试、smoke test、失败/中断计算、转交 analyzer 的验证流程均跳过重构。人工直接运行视为 production；托管运行仅当 `OPENFOAM_TEAM_RUN_PURPOSE=production` 时允许重构。
+23. 当前重构策略为 `{reconstruct_policy}`。latest 使用 `reconstructPar -latestTime -newTimes`，all 使用 `reconstructPar -newTimes`，none 明确记录 skipped。串行计算明确记录 skipped。processor 已到 endTime 而根目录尚未重构时跳过求解并执行重构；根目录最新完整时间已存在时跳过，若同名根时间不完整或与 processor 冲突则拒绝覆盖。求解成功但重构失败必须非零退出并标记 reconstruct failed。
 """.strip(),
     "runner": """
 职责边界：
@@ -120,6 +124,7 @@ def build_prompt(
     reader_request: str,
     reader_parsed_files: list[str] | None = None,
     reader_source_map: list[dict[str, str]] | None = None,
+    reconstruct_policy: str = "latest",
 ) -> str:
     compact_events = json.dumps(events[-12:], ensure_ascii=False, indent=2)
     common = COMMON.format(
@@ -137,6 +142,7 @@ def build_prompt(
         reader_request=reader_request or "无",
         reader_parsed_files=json.dumps(reader_parsed_files or [], ensure_ascii=False),
         reader_source_map=json.dumps(reader_source_map or [], ensure_ascii=False),
+        reconstruct_policy=reconstruct_policy,
         chinese_output_requirement=CHINESE_OUTPUT_REQUIREMENT,
     )
     role_text = ROLE_PROMPTS[role].format(
@@ -150,5 +156,6 @@ def build_prompt(
         reader_request=reader_request or "无",
         reader_parsed_files=json.dumps(reader_parsed_files or [], ensure_ascii=False),
         reader_source_map=json.dumps(reader_source_map or [], ensure_ascii=False),
+        reconstruct_policy=reconstruct_policy,
     )
     return f"{common}\n\n{role_text}\n\n算例绝对路径：{case_dir.resolve()}"

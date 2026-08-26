@@ -67,6 +67,8 @@ fi
 : "${TIMESTEP_APPLY:=false}"
 : "${TIMESTEP_FIXED_MAX_CO:=}"
 : "${TIMESTEP_FIXED_DELTA_T:=}"
+: "${TIMESTEP_FORCE_REFERENCE_OVERRIDE:=false}"
+: "${RECONSTRUCT_POLICY:=latest}"
 : "${TIMESTEP_WINDOW_STEPS:=200}"
 : "${TIMESTEP_MIN_MAX_CO:=0.05}"
 : "${TIMESTEP_MAX_MAX_CO:=0.8}"
@@ -158,6 +160,12 @@ validate_config() {
     validate_boolean TIMESTEP_APPLY "$TIMESTEP_APPLY"
     validate_boolean TIMESTEP_AUTO_VERIFY "$TIMESTEP_AUTO_VERIFY"
     validate_boolean TIMESTEP_AUTO_ROLLBACK "$TIMESTEP_AUTO_ROLLBACK"
+    validate_boolean TIMESTEP_FORCE_REFERENCE_OVERRIDE \
+        "$TIMESTEP_FORCE_REFERENCE_OVERRIDE"
+    case "$RECONSTRUCT_POLICY" in
+        latest|all|none) ;;
+        *) die "RECONSTRUCT_POLICY 只能是 latest、all 或 none。" ;;
+    esac
     validate_boolean FORCE_COEFFS_REVIEW "$FORCE_COEFFS_REVIEW"
     validate_boolean FORCE_COEFFS_AUTO_DISCOVER "$FORCE_COEFFS_AUTO_DISCOVER"
     validate_boolean FORCE_COEFFS_CONFIGURE "$FORCE_COEFFS_CONFIGURE"
@@ -181,6 +189,10 @@ validate_config() {
         die "TIMESTEP_VERIFY_TIMEOUT 必须是非负整数。"
     if [[ -n "$TIMESTEP_FIXED_MAX_CO" && -n "$TIMESTEP_FIXED_DELTA_T" ]]; then
         die "TIMESTEP_FIXED_MAX_CO 与 TIMESTEP_FIXED_DELTA_T 只能填写一个。"
+    fi
+    if [[ "$TIMESTEP_FORCE_REFERENCE_OVERRIDE" == "true" ]]; then
+        [[ -n "$TIMESTEP_FIXED_MAX_CO" || -n "$TIMESTEP_FIXED_DELTA_T" ]] || \
+            die "强制绕过文献约束时必须填写一个固定 maxCo 或 deltaT。"
     fi
     [[ "$FORCE_COEFFS_WRITE_INTERVAL" =~ ^[1-9][0-9]*$ ]] || \
         die "FORCE_COEFFS_WRITE_INTERVAL 必须是正整数。"
@@ -314,6 +326,7 @@ initialize_workflow() {
         --mineru-allow-url "$MINERU_ALLOW_URL"
         --mineru-max-file-mb "$MINERU_MAX_FILE_MB"
         --mineru-max-batch-files "$MINERU_MAX_BATCH_FILES"
+        --reconstruct-policy "$RECONSTRUCT_POLICY"
     )
     local runner_script
     for runner_script in "${RUNNER_SCRIPTS[@]}"; do
@@ -345,10 +358,10 @@ require_workflow_contract() {
     configured_scripts=$(
         openfoam-team status --case "$CASE_DIR" | \
             "$PYTHON_COMMAND" -c \
-            'import json,sys; c=json.load(sys.stdin); print("\t".join((c["primary_run_script"], c["mesh_validation_script"], c["clean_script"])))'
+            'import json,sys; c=json.load(sys.stdin); print("\t".join((c["primary_run_script"], c["mesh_validation_script"], c["clean_script"], c["reconstruct_policy"])))'
     )
-    [[ "$configured_scripts" == "$RUN_SCRIPT"$'\t'"$MESH_SCRIPT"$'\t'"$CLEAN_SCRIPT" ]] || \
-        die "三个脚本契约与 workflow.json 不一致；请执行 ./initialize.sh 同步。"
+    [[ "$configured_scripts" == "$RUN_SCRIPT"$'\t'"$MESH_SCRIPT"$'\t'"$CLEAN_SCRIPT"$'\t'"$RECONSTRUCT_POLICY" ]] || \
+        die "脚本/重构契约与 workflow.json 不一致；请执行 ./initialize.sh 同步。"
 }
 
 submit_request_file() {

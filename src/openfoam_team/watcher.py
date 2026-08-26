@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import shlex
 import signal
@@ -17,7 +18,8 @@ from .run_store import (
     same_pid,
     same_process,
 )
-from .storage import case_paths, now_iso
+from .stage_index import write_stage_index
+from .storage import case_paths, load_config, now_iso
 
 
 def validate_run_command(command: str, required_script: str = "") -> str:
@@ -200,6 +202,7 @@ def monitor_run(
             break
         store.update(run_id, heartbeat_at=now_iso())
         time.sleep(poll_seconds)
+    _write_managed_stage_index(case_dir, run_id)
     return _handle(case_dir, run_id, invoke_handler)
 
 
@@ -299,6 +302,10 @@ def _start_child(
             "OPENFOAM_TEAM_MANAGED": "1",
             "OPENFOAM_TEAM_RUN_ID": run["run_id"],
             "OPENFOAM_TEAM_LOG_PATH": str(log_path.resolve()),
+            "OPENFOAM_TEAM_RUN_PURPOSE": "production",
+            "OPENFOAM_TEAM_RECONSTRUCT_POLICY": load_config(case_dir)[
+                "reconstruct_policy"
+            ],
         }
     )
     child = subprocess.Popen(
@@ -322,6 +329,23 @@ def _start_child(
         heartbeat_at=now_iso(),
     )
     return child
+
+
+def _write_managed_stage_index(case_dir: Path, run_id: str) -> None:
+    run = RunStore(case_dir).get(run_id)
+    log_path = case_dir / run["log_path"]
+    try:
+        index = write_stage_index(case_dir, log_path, run_id=run_id)
+        payload = json.loads(index.read_text(encoding="utf-8"))
+        if payload.get("latest_status", {}).get("reconstruct") == "failed":
+            RunStore(case_dir).update(
+                run_id,
+                termination_reason="求解阶段已结束，但 reconstructPar 重构失败。",
+            )
+    except (OSError, ValueError) as exc:
+        RunStore(case_dir).append_event(
+            run_id, "stage_index_failed", {"error": str(exc)}
+        )
 
 
 def _terminate_process_group(

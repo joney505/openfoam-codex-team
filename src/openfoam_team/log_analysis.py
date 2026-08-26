@@ -22,6 +22,7 @@ from .log_policy import log_usage
 from .postprocessing_evidence import collect_postprocessing_evidence
 from .prompts import CHINESE_OUTPUT_REQUIREMENT
 from .storage import append_event, append_history, case_paths, load_config
+from .stage_index import write_stage_index
 
 
 DEFAULT_REQUEST = (
@@ -104,6 +105,8 @@ def _analyze_existing_log(
             "日志目标步数和时间必须为正，单批至少 4 MB，累计容量不得小于单批容量。"
         )
     log_path = resolve_log_file(case_dir, log_file)
+    if log_path.name == "run-direct.log":
+        write_stage_index(case_dir, log_path)
     analysis_id = str(uuid.uuid4())
     evidence_path = _write_evidence(
         case_dir,

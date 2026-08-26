@@ -151,6 +151,12 @@ coder 交付的生产脚本同时支持 watcher 和人工运行。目标电脑�
 processor 数量/编号和各 rank 最新时间，证据不完整时拒绝运行。由 workflow 启动时仍只生成
 `log/run-<run_id>.log`，不会重复写 `run-direct.log`。
 
+生产脚本以固定 `OPENFOAM_TEAM_STAGE` 标记 mesh、decompose、solve、reconstruct；托管运行结束后
+生成 `log/workflow/run-<run_id>-stages.json`，分析 `run-direct.log` 时生成
+`log/workflow/run-direct-stages.json`。索引只保存主日志位置和阶段状态，不复制命令输出。
+`RECONSTRUCT_POLICY=latest|all|none` 控制重构，默认 `latest`。只有完整生产计算确认到达
+`endTime`、并行时间一致并准备转交人类时才重构；测试、smoke、失败/中断或交 analyzer 的验证不重构。
+
 人工运行不会登记 watcher 状态或自动唤醒 analyzer。计算结束后可将日志拉回，再显式设置：
 
 ```bash
@@ -260,7 +266,10 @@ TIMESTEP_APPLY=false
 
 明确允许应用后，coder 审核修改，verifier 读取新增日志并在风险升高时提出回滚。人类可在
 `workflow.local.conf` 中固定 `TIMESTEP_FIXED_MAX_CO` 或 `TIMESTEP_FIXED_DELTA_T`，两者不能
-同时填写。审查原则覆盖 laminar、RAS、LES，并在日志存在时检查拉格朗日颗粒稳定性。
+同时填写。reader 证据若明确给出适用的时间步，该值默认锁定；强制偏离时必须设置
+`TIMESTEP_FORCE_REFERENCE_OVERRIDE=true` 并且只填写一个固定值。自定义求解器若没有
+`setDeltaT` 调用，修改 `maxCo` 会被拒绝并建议固定 `deltaT`。实际步长按连续 `Time =` 差值复核；
+无效修改自动提出回滚。审查原则覆盖 laminar、RAS、LES，并在日志存在时检查拉格朗日颗粒稳定性。
 
 `FORCE_COEFFS_REVIEW=true` 时先探测 Foundation/ESI 能力，不支持则自动跳过。需要 Agent 从算例
 提取参数时，先设置 `FORCE_COEFFS_AUTO_DISCOVER=true`、保持

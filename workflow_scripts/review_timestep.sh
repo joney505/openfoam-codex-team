@@ -11,6 +11,8 @@ require_initialized
 #   TIMESTEP_FIXED_MAX_CO="0.5"      # 固定最大 Courant 数，同时保持 DELTA_T 为空
 #   TIMESTEP_FIXED_DELTA_T="0.0001" # 固定 deltaT，同时保持 MAX_CO 为空
 # 两项不能同时填写；全部留空时由 analyzer 根据日志提出建议。
+# 文献明确给出时间步时默认锁定；只有明确强制绕过时才将
+# TIMESTEP_FORCE_REFERENCE_OVERRIDE=true，并且仍只填写上面一个固定值。
 
 args=(
     timestep-review
@@ -31,6 +33,8 @@ args=(
     args+=(--fixed-delta-t "$TIMESTEP_FIXED_DELTA_T")
 [[ "$TIMESTEP_AUTO_VERIFY" == "true" ]] || args+=(--no-auto-verify)
 [[ "$TIMESTEP_AUTO_ROLLBACK" == "true" ]] || args+=(--no-auto-rollback)
+[[ "$TIMESTEP_FORCE_REFERENCE_OVERRIDE" != "true" ]] || \
+    args+=(--force-reference-override)
 [[ -z "$MODEL" ]] || args+=(--model "$MODEL")
 if [[ "$FORCE_COEFFS_REVIEW" == "true" ]]; then
     args+=(--review-force-coeffs)

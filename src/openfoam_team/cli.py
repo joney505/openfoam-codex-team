@@ -77,6 +77,11 @@ def parser() -> argparse.ArgumentParser:
     init.add_argument("--mineru-allow-url", choices=("true", "false"), default="false")
     init.add_argument("--mineru-max-file-mb", type=int, default=512)
     init.add_argument("--mineru-max-batch-files", type=int, default=20)
+    init.add_argument(
+        "--reconstruct-policy",
+        choices=("latest", "all", "none"),
+        default="latest",
+    )
     run = commands.add_parser("submit", help="submit a condition and requirement")
     run.add_argument("--case", required=True, type=Path)
     request_group = run.add_mutually_exclusive_group(required=True)
@@ -171,6 +176,7 @@ def parser() -> argparse.ArgumentParser:
     timestep.add_argument("--verify-timeout", type=int, default=600)
     timestep.add_argument("--no-auto-verify", action="store_true")
     timestep.add_argument("--no-auto-rollback", action="store_true")
+    timestep.add_argument("--force-reference-override", action="store_true")
     timestep.add_argument("--model")
     timestep.add_argument("--review-force-coeffs", action="store_true")
     timestep.add_argument("--configure-force-coeffs", action="store_true")
@@ -283,6 +289,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                 args.mineru_allow_url == "true",
                 args.mineru_max_file_mb,
                 args.mineru_max_batch_files,
+                args.reconstruct_policy,
             )
         except ValueError as exc:
             raise SystemExit(str(exc)) from exc
@@ -423,6 +430,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                 verify_timeout=args.verify_timeout,
                 auto_verify=not args.no_auto_verify,
                 auto_rollback=not args.no_auto_rollback,
+                force_reference_override=args.force_reference_override,
                 model=args.model,
                 force_coeffs_options=force_coeffs_options,
             )

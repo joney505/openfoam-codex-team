@@ -192,6 +192,7 @@ def enforce_script_contracts(
     solver_workspace: str,
     result: Dict[str, Any],
     role: str,
+    reconstruct_policy: str = "latest",
 ) -> Dict[str, Any]:
     expected_status = "ready_for_run" if role == "coder" else "launch_requested"
     if result.get("status") != expected_status:
@@ -259,12 +260,33 @@ def enforce_script_contracts(
             and _contains_command(run_text, ("tee",))
         )
         restart_contract = (
-            "startFrom" in run_code
-            and "latestTime" in run_code
+            bool(
+                re.search(
+                    r"(?:startFrom[^\n]*latestTime|start_from[^\n]*latestTime)",
+                    run_code,
+                )
+            )
             and "processor" in run_code
             and _contains_command(run_text, ("flock",))
             and _contains_command(run_text, ("foamDictionary",))
         )
+        stage_contract = all(
+            f"stage={stage}" in run_code
+            for stage in ("mesh", "decompose", "solve", "reconstruct")
+        ) and "OPENFOAM_TEAM_HANDOFF" in run_code
+        reconstruction_contract = (
+            "OPENFOAM_TEAM_RUN_PURPOSE" in run_code
+            and "endTime" in run_code
+            and "OPENFOAM_TEAM_RECONSTRUCT_POLICY" in run_code
+        )
+        if reconstruct_policy == "latest":
+            reconstruction_contract = reconstruction_contract and bool(
+                re.search(r"reconstructPar\b[^\n]*-latestTime\b[^\n]*-newTimes\b", run_code)
+            )
+        elif reconstruct_policy == "all":
+            reconstruction_contract = reconstruction_contract and bool(
+                re.search(r"reconstructPar\b[^\n]*-newTimes\b", run_code)
+            )
         solver_redirected = False
         for raw_line in run_text.splitlines():
             if raw_line.lstrip().startswith("#"):
@@ -307,6 +329,15 @@ def enforce_script_contracts(
             failure = (
                 "主运行脚本缺少单实例锁或 latestTime 续算检查；必须核对根时间目录、"
                 "processor 编号和各 rank 最新时间。"
+            )
+        elif not stage_contract:
+            failure = (
+                "主运行脚本缺少固定阶段标记或最终 human handoff 标记；"
+                "无法生成可靠的生产日志阶段索引。"
+            )
+        elif not reconstruction_contract:
+            failure = (
+                f"主运行脚本不满足 {reconstruct_policy} 重构策略或缺少生产完成门控。"
             )
         elif solver_redirected:
             failure = (
@@ -482,6 +513,7 @@ def build_workflow(
             state.get("reader_request", ""),
             parsed_files,
             reader_source_map,
+            config["reconstruct_policy"],
         )
         guard: Optional[RunnerGuard] = None
         solver_guard: Optional[SolverSourceGuard] = None
@@ -565,6 +597,7 @@ def build_workflow(
                 config["solver_workspace"],
                 result,
                 role,
+                config["reconstruct_policy"],
             )
         else:
             result.pop("_trace_commands", None)
@@ -608,6 +641,7 @@ def build_workflow(
                 config["solver_workspace"],
                 result,
                 role,
+                config["reconstruct_policy"],
             )
 
         run_id = state.get("run_id", "")
