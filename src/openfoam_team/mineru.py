@@ -58,6 +58,7 @@ def prepare_reader_materials(
             "status": "no_supported_sources",
             "sources": [],
             "parsed_files": [],
+            "source_map": [],
             "details": [],
         }
     manifest_path = case_paths(case_dir)["mineru_manifest"]
@@ -80,13 +81,28 @@ def prepare_reader_materials(
         for item in results
         if item.get("output_file")
     ]
-    status = "success" if all(item.get("status") == "success" for item in results) else "fallback"
+    source_map = [
+        {
+            "source": item["source"],
+            "parsed_file": item["output_file"],
+            "parser": item.get("parser", ""),
+            "status": item.get("status", ""),
+        }
+        for item in results
+        if item.get("output_file")
+    ]
+    status = (
+        "success"
+        if all(item.get("status") == "success" for item in results)
+        else "fallback"
+    )
     if any(item.get("status") == "blocked" for item in results):
         status = "blocked" if not parsed_files else "fallback"
     return {
         "status": status,
         "sources": results,
         "parsed_files": parsed_files,
+        "source_map": source_map,
         "details": details,
     }
 

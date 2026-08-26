@@ -59,6 +59,7 @@ from openfoam_team.workflow import (
     _invoke_persistent,
     build_workflow,
     continue_after_run,
+    enforce_reader_result,
     enforce_script_contracts,
     plan_reader_entry,
     resolve_entry_agent,
@@ -357,6 +358,12 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(first["status"], "fallback")
             self.assertTrue(first["parsed_files"])
             self.assertTrue((case / first["parsed_files"][0]).is_file())
+            self.assertEqual(
+                first["source_map"][0]["source"], "references/paper.docx"
+            )
+            self.assertEqual(
+                first["source_map"][0]["parsed_file"], first["parsed_files"][0]
+            )
             manifest = reader_materials_manifest(case, ["references"])
             self.assertEqual(len(manifest["files"]), 1)
             second = prepare_reader_materials(case, ["references"], "")
@@ -547,6 +554,70 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn(CHINESE_OUTPUT_REQUIREMENT, prompt)
         self.assertIn("summary、details、next_request", prompt)
         self.assertIn("命令、文件路径、配置键", prompt)
+
+    def test_reader_prompt_uses_parsed_text_as_primary_input(self):
+        prompt = build_prompt(
+            role="reader",
+            case_dir=Path("/tmp/example-case"),
+            task_id="reader-input-policy",
+            request="提取参考参数",
+            events=[],
+            primary_run_script="run_case.sh",
+            mesh_validation_script="validate_mesh.sh",
+            clean_script="clean_case.sh",
+            runner_scripts=["run_case.sh"],
+            solver_workspace="localSolver",
+            compile_allowed=False,
+            reader_directories=["references"],
+            reader_request="查找速度依据",
+            reader_parsed_files=["papers/mineru_output/hash/paper.md"],
+            reader_source_map=[
+                {
+                    "source": "references/paper.pdf",
+                    "parsed_file": "papers/mineru_output/hash/paper.md",
+                    "parser": "mineru",
+                    "status": "success",
+                }
+            ],
+        )
+
+        self.assertIn("解析文本是唯一的全文检索和通读主输入", prompt)
+        self.assertIn("不得再对对应原始 PDF", prompt)
+        self.assertIn('"source": "references/paper.pdf"', prompt)
+        self.assertIn("最小必要范围", prompt)
+
+    def test_reader_evidence_requires_original_source_location(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            references = case / "references"
+            references.mkdir()
+            (references / "paper.pdf").write_bytes(b"pdf")
+            parsed = case / "papers" / "mineru_output" / "hash" / "paper.md"
+            parsed.parent.mkdir(parents=True)
+            parsed.write_text("Velocity 5 m/s", encoding="utf-8")
+            value = result("evidence_ready", "找到入口速度")
+            value["request_or_discovery"] = ["查找入口速度。"]
+            value["data_or_evidence"] = ["入口速度为 5 m/s。"]
+            value["source_analysis"] = [
+                "`papers/mineru_output/hash/paper.md` 第 2 行。"
+            ]
+
+            checked = enforce_reader_result(
+                case,
+                value,
+                "查找入口速度",
+                ["references"],
+                [
+                    {
+                        "source": "references/paper.pdf",
+                        "parsed_file": "papers/mineru_output/hash/paper.md",
+                    }
+                ],
+            )
+
+            self.assertEqual(checked["status"], "blocked")
+            self.assertIn("原始获准材料", checked["summary"])
 
     def test_trace_audit_reads_only_executed_command(self):
         with tempfile.TemporaryDirectory() as temp:

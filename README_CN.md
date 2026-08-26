@@ -205,6 +205,9 @@ reader 获准运行时，编排器会优先调用 WSL 本地 MinerU MCP 解析 P
 `papers/mineru_output/`，MinerU 不可用时有限重试后回退到本地解析器。详细配置和数据外传说明见
 `workflow_scripts/README.md`。
 
+解析文本是 reader 的主要工作输入；原始文件只在解析结果已经定位出候选证据后，按页、节、图、表、
+公式、幻灯片或单元格做最小范围复核，不再整篇重复读取。无解析结果的数据集或解析失败材料除外。
+
 reader 通过 `task/evidence/*.json` 向其他 Agent 提供证据，并将高可读记录追加到
 `task/reader_report.md`。每项结论必须指出材料相对路径及页、节、图、表、公式、行、列或键。
 

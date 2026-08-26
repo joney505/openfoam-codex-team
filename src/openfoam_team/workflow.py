@@ -352,6 +352,7 @@ def enforce_reader_result(
     result: Dict[str, Any],
     reader_request: str,
     reader_directories: list[str],
+    reader_source_map: list[dict[str, str]] | None = None,
 ) -> Dict[str, Any]:
     allowed_statuses = {"evidence_ready", "insufficient", "blocked"}
     failure = ""
@@ -371,8 +372,9 @@ def enforce_reader_result(
     ) < len(result["data_or_evidence"]):
         failure = "reader 没有为每项数据或证据提供对应的文档位置/分析。"
     elif result.get("status") == "evidence_ready" and any(
-        not _source_has_allowed_file(case_dir, source, reader_directories)
-        and not _source_has_generated_file(case_dir, source)
+        not _source_has_original_reference(
+            case_dir, source, reader_directories, reader_source_map or []
+        )
         or not re.search(
             r"(?:第\s*\d+|页|page|section|章节|第?\s*\d*\s*节|图|figure|表|table|"
             r"公式|equation|行|row|列|column|记录|record|键|key|sheet|单元格|cell)",
@@ -381,7 +383,7 @@ def enforce_reader_result(
         )
         for source in result["source_analysis"]
     ):
-        failure = "reader 的证据来源缺少获准文件路径或页/节/图/表/行/列等精确定位。"
+        failure = "reader 的证据来源缺少原始获准材料及页/节/图/表/行/列等精确定位。"
     if not failure:
         return result
     blocked = empty_result("blocked", failure)
@@ -414,18 +416,19 @@ def _source_has_allowed_file(
     return False
 
 
-def _source_has_generated_file(case_dir: Path, source: str) -> bool:
-    config = load_config(case_dir)
-    output_root = Path(config.get("mineru_output_dir", "papers/mineru_output"))
-    for raw_path in re.findall(r"`([^`]+)`", source):
-        relative = Path(raw_path.strip("`'\"。"))
-        if relative.is_absolute() or ".." in relative.parts:
-            continue
-        if output_root in relative.parents or relative == output_root:
-            candidate = case_dir / relative
-            if candidate.is_file() and not candidate.is_symlink():
-                return True
-    return False
+def _source_has_original_reference(
+    case_dir: Path,
+    source_analysis: str,
+    reader_directories: list[str],
+    reader_source_map: list[dict[str, str]],
+) -> bool:
+    if _source_has_allowed_file(case_dir, source_analysis, reader_directories):
+        return True
+    return any(
+        re.match(r"https?://", item.get("source", ""), re.IGNORECASE)
+        and item["source"] in source_analysis
+        for item in reader_source_map
+    )
 
 
 def build_workflow(
@@ -437,6 +440,7 @@ def build_workflow(
         case_dir = Path(state["case_dir"])
         config = load_config(case_dir)
         parsed_files: list[str] = list(state.get("reader_parsed_files", []))
+        reader_source_map: list[dict[str, str]] = []
         mineru_details: list[str] = []
         if role == "reader":
             try:
@@ -446,6 +450,7 @@ def build_workflow(
                     state.get("request", "") + "\n" + state.get("reader_request", ""),
                 )
                 parsed_files = prepared.get("parsed_files", [])
+                reader_source_map = prepared.get("source_map", [])
                 mineru_details = prepared.get("details", [])
             except (OSError, ValueError, RuntimeError) as exc:
                 mineru_details = [f"MinerU 预处理未完成：{exc}。reader 将按原有权限继续分析。"]
@@ -476,6 +481,7 @@ def build_workflow(
             state.get("reader_directories", []),
             state.get("reader_request", ""),
             parsed_files,
+            reader_source_map,
         )
         guard: Optional[RunnerGuard] = None
         solver_guard: Optional[SolverSourceGuard] = None
@@ -570,6 +576,7 @@ def build_workflow(
                 result,
                 state.get("reader_request", ""),
                 state.get("reader_directories", []),
+                reader_source_map,
             )
         elif result.get("status") == "need_evidence" and not state.get(
             "reader_directories", []
