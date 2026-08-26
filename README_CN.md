@@ -200,6 +200,11 @@ READER_DIRECTORIES=("references/papers" "references/datasets")
 `SOLVER_WORKSPACE` 重叠。同时在 `request.md` 或 `adjustment.md` 写明分析目标；任务结束后建议
 恢复 `READER_ENABLED=false`。
 
+reader 获准运行时，编排器会优先调用 WSL 本地 MinerU MCP 解析 PDF、Word、PPT、Excel、图片、HTML
+和显式允许的网页 URL，再把解析结果交给 reader。输出固定放在算例内的
+`papers/mineru_output/`，MinerU 不可用时有限重试后回退到本地解析器。详细配置和数据外传说明见
+`workflow_scripts/README.md`。
+
 reader 通过 `task/evidence/*.json` 向其他 Agent 提供证据，并将高可读记录追加到
 `task/reader_report.md`。每项结论必须指出材料相对路径及页、节、图、表、公式、行、列或键。
 

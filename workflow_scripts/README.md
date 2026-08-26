@@ -35,6 +35,30 @@ READER_ENABLED=true
 READER_DIRECTORIES=("references/papers" "references/datasets")
 ```
 
+启用 reader 后，工作流会先对获准目录中的 PDF、DOCX、PPTX、XLS/XLSX、图片和 HTML 文件调用
+MinerU MCP，再把解析结果交给 reader 分析。MinerU 输出固定保存在算例内
+`papers/mineru_output/`，不会改变 MinerU 服务端默认输出目录，也不会参与资料指纹。当前默认
+使用 WSL 本地 `http://127.0.0.1:8001/mcp`；不可连接时按有限次数重试，之后回退到本地解析器。
+网页 URL 默认关闭，只有在 `workflow.local.conf` 中设置 `MINERU_ALLOW_URL=true` 才会访问。
+
+相关配置：
+
+```bash
+MINERU_ENABLED=true
+MINERU_MCP_URL="http://127.0.0.1:8001/mcp"
+MINERU_OUTPUT_DIR="papers/mineru_output"
+MINERU_RETRY_MAX_ATTEMPTS=3
+MINERU_RETRY_INITIAL_DELAY=5
+MINERU_RETRY_MAX_DELAY=30
+MINERU_RETRY_MAX_TOTAL_SECONDS=90
+MINERU_FALLBACK_ENABLED=true
+MINERU_ALLOW_URL=false
+```
+
+解析诊断写入 `log/workflow/mineru-<source_hash>.log`，原始材料不覆盖，解析结果按内容 hash
+缓存。MinerU 服务端可能上传本地文件进行处理；需要严格离线时应关闭 `MINERU_ENABLED` 或
+使用本地回退解析。
+
 目录必须位于算例内、真实存在且不含符号链接，不能是 `task/`、`log/`、`.git/` 或
 `SOLVER_WORKSPACE`。同时在 `request.md`/`adjustment.md` 写明分析目标。任务结束后建议恢复
 `READER_ENABLED=false`；关闭时目录配置保持休眠，不会唤醒 reader。

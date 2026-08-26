@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -30,6 +31,7 @@ from openfoam_team.run_store import RunStore
 from openfoam_team.log_policy import prune_workflow_logs
 from openfoam_team.log_analysis import analyze_existing_log, resolve_log_file
 from openfoam_team.lifecycle import resume_workflow, shutdown_workflow
+from openfoam_team.mineru import prepare_reader_materials
 from openfoam_team.solver_evidence import collect_solver_evidence, write_run_evidence
 from openfoam_team.postprocessing_evidence import collect_postprocessing_evidence
 from openfoam_team.prompts import CHINESE_OUTPUT_REQUIREMENT, build_prompt
@@ -339,6 +341,51 @@ class WorkflowTests(unittest.TestCase):
                     worker.terminate()
                     worker.wait(timeout=3)
 
+    def test_mineru_preprocessor_uses_cached_output_and_original_source(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [], mineru_retry_initial_delay=0, mineru_retry_max_delay=0)
+            references = case / "references"
+            references.mkdir()
+            source = references / "paper.docx"
+            with zipfile.ZipFile(source, "w") as archive:
+                archive.writestr(
+                    "word/document.xml",
+                    "<document><p>Velocity 5 m/s</p></document>",
+                )
+            first = prepare_reader_materials(case, ["references"], "")
+            self.assertEqual(first["status"], "fallback")
+            self.assertTrue(first["parsed_files"])
+            self.assertTrue((case / first["parsed_files"][0]).is_file())
+            manifest = reader_materials_manifest(case, ["references"])
+            self.assertEqual(len(manifest["files"]), 1)
+            second = prepare_reader_materials(case, ["references"], "")
+            self.assertEqual(second["parsed_files"], first["parsed_files"])
+
+    def test_mineru_preprocessor_retries_then_falls_back(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(
+                case,
+                [],
+                mineru_retry_max_attempts=3,
+                mineru_retry_initial_delay=0,
+                mineru_retry_max_delay=0,
+            )
+            references = case / "references"
+            references.mkdir()
+            (references / "notes.html").write_text(
+                "<html><body>Reynolds number 100</body></html>", encoding="utf-8"
+            )
+            with patch("openfoam_team.mineru._call_mineru", side_effect=OSError("offline")) as call, patch(
+                "openfoam_team.mineru.time.sleep"
+            ) as sleep:
+                prepared = prepare_reader_materials(case, ["references"], "")
+            self.assertEqual(call.call_count, 3)
+            self.assertEqual(sleep.call_count, 2)
+            self.assertEqual(prepared["status"], "fallback")
+            self.assertIn("fallback", prepared["sources"][0]["parser"])
+
     def test_codex_transient_model_error_retries_before_tools_run(self):
         with tempfile.TemporaryDirectory() as temp:
             case = Path(temp)
@@ -587,6 +634,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("CODEX_RETRY_INITIAL_DELAY=15", workflow_config)
         self.assertIn("CODEX_RETRY_MAX_DELAY=60", workflow_config)
         self.assertIn("CODEX_RETRY_MAX_TOTAL_SECONDS=180", workflow_config)
+        self.assertIn("MINERU_ENABLED=true", workflow_config)
+        self.assertIn('MINERU_OUTPUT_DIR="papers/mineru_output"', workflow_config)
+        self.assertIn("MINERU_RETRY_MAX_ATTEMPTS=3", workflow_config)
+        self.assertIn("MINERU_FALLBACK_ENABLED=true", workflow_config)
         self.assertNotIn("ANALYZER_EVIDENCE_MAX_SCAN_MB", workflow_config)
         self.assertIn('ADJUSTMENT_TARGET_AGENT="auto"', workflow_config)
         self.assertIn("auto、coder、analyzer、reader", workflow_config)
@@ -641,7 +692,8 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(config["primary_run_script"], "run_case.sh")
             self.assertEqual(config["mesh_validation_script"], "validate_mesh.sh")
             self.assertEqual(config["clean_script"], "clean_case.sh")
-            self.assertEqual(config["schema"], "openfoam-codex-team/v9")
+            self.assertEqual(config["schema"], "openfoam-codex-team/v10")
+            self.assertEqual(config["mineru_output_dir"], "papers/mineru_output")
             self.assertEqual(config["codex_retry_max_attempts"], 3)
             self.assertEqual(config["codex_retry_initial_delay"], 15)
             self.assertEqual(config["codex_retry_max_delay"], 60)

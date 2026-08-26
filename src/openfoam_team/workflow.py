@@ -18,6 +18,7 @@ from .compile_policy import SolverSourceGuard, enforce_coder_policy
 from .guard import RunnerGuard
 from .prompts import build_prompt
 from .run_store import RunStore
+from .mineru import prepare_reader_materials
 from .solver_evidence import write_run_evidence
 from .storage import (
     append_event,
@@ -54,6 +55,7 @@ class WorkflowState(TypedDict):
     reader_return_to: str
     reader_requester: str
     reader_calls: int
+    reader_parsed_files: list[str]
 
 
 MESH_COMMANDS = (
@@ -370,6 +372,7 @@ def enforce_reader_result(
         failure = "reader 没有为每项数据或证据提供对应的文档位置/分析。"
     elif result.get("status") == "evidence_ready" and any(
         not _source_has_allowed_file(case_dir, source, reader_directories)
+        and not _source_has_generated_file(case_dir, source)
         or not re.search(
             r"(?:第\s*\d+|页|page|section|章节|第?\s*\d*\s*节|图|figure|表|table|"
             r"公式|equation|行|row|列|column|记录|record|键|key|sheet|单元格|cell)",
@@ -411,6 +414,20 @@ def _source_has_allowed_file(
     return False
 
 
+def _source_has_generated_file(case_dir: Path, source: str) -> bool:
+    config = load_config(case_dir)
+    output_root = Path(config.get("mineru_output_dir", "papers/mineru_output"))
+    for raw_path in re.findall(r"`([^`]+)`", source):
+        relative = Path(raw_path.strip("`'\"。"))
+        if relative.is_absolute() or ".." in relative.parts:
+            continue
+        if output_root in relative.parents or relative == output_root:
+            candidate = case_dir / relative
+            if candidate.is_file() and not candidate.is_symlink():
+                return True
+    return False
+
+
 def build_workflow(
     backend: CodexCliBackend,
     entry_point: str = "coder",
@@ -418,6 +435,20 @@ def build_workflow(
 ):
     def run_role(state: WorkflowState, role: str) -> Dict[str, Any]:
         case_dir = Path(state["case_dir"])
+        config = load_config(case_dir)
+        parsed_files: list[str] = list(state.get("reader_parsed_files", []))
+        mineru_details: list[str] = []
+        if role == "reader":
+            try:
+                prepared = prepare_reader_materials(
+                    case_dir,
+                    state.get("reader_directories", []),
+                    state.get("request", "") + "\n" + state.get("reader_request", ""),
+                )
+                parsed_files = prepared.get("parsed_files", [])
+                mineru_details = prepared.get("details", [])
+            except (OSError, ValueError, RuntimeError) as exc:
+                mineru_details = [f"MinerU 预处理未完成：{exc}。reader 将按原有权限继续分析。"]
         write_agent_status(
             case_dir,
             task_id=state["task_id"],
@@ -429,7 +460,6 @@ def build_workflow(
             summary=f"编排器正在准备 {role} 的调用上下文。",
             worker_pid=os.getpid(),
         )
-        config = load_config(case_dir)
         events = read_events(case_dir, state["task_id"])
         prompt = build_prompt(
             role,
@@ -445,6 +475,7 @@ def build_workflow(
             state["compile_allowed"],
             state.get("reader_directories", []),
             state.get("reader_request", ""),
+            parsed_files,
         )
         guard: Optional[RunnerGuard] = None
         solver_guard: Optional[SolverSourceGuard] = None
@@ -532,6 +563,8 @@ def build_workflow(
         else:
             result.pop("_trace_commands", None)
         if role == "reader":
+            if mineru_details:
+                result.setdefault("details", []).extend(mineru_details)
             result = enforce_reader_result(
                 case_dir,
                 result,
@@ -684,6 +717,7 @@ def build_workflow(
             "result_summary": result["summary"],
             "run_id": run_id,
             "reader_calls": reader_calls,
+            "reader_parsed_files": parsed_files,
             "reader_request": (
                 result.get("next_request", "")
                 if role in {"coder", "analyzer"}
@@ -832,6 +866,7 @@ def submit(
         "reader_return_to": "coder",
         "reader_requester": "human",
         "reader_calls": 0,
+        "reader_parsed_files": [],
     }
     backend = CodexCliBackend(schema_path=schema_path, model=model)
     solver_workspace = config["solver_workspace"]
@@ -991,6 +1026,7 @@ def continue_after_run(
             "reader_return_to": "analyzer",
             "reader_requester": "analyzer",
             "reader_calls": 0,
+            "reader_parsed_files": [],
         }
         schema = (
             Path(__file__).resolve().parents[2] / "schemas" / "agent_result.schema.json"

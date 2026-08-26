@@ -58,6 +58,19 @@ READER_DIRECTORIES=()
 # 只有在确实需要自动重试时才增加该数值。
 MAX_CYCLES=3
 
+# Reader 文档优先使用 WSL 本地 MinerU MCP；失败后有限重试并回退。
+MINERU_ENABLED=true
+MINERU_MCP_URL="http://127.0.0.1:8001/mcp"
+MINERU_OUTPUT_DIR="papers/mineru_output"
+MINERU_RETRY_MAX_ATTEMPTS=3
+MINERU_RETRY_INITIAL_DELAY=5
+MINERU_RETRY_MAX_DELAY=30
+MINERU_RETRY_MAX_TOTAL_SECONDS=90
+MINERU_FALLBACK_ENABLED=true
+MINERU_ALLOW_URL=false
+MINERU_MAX_FILE_MB=512
+MINERU_MAX_BATCH_FILES=20
+
 # Codex CLI 模型列表刷新/解析瞬时故障的安全重试。
 # 仅在失败 trace 完全没有命令执行时生效，不占用 MAX_CYCLES。
 CODEX_RETRY_MAX_ATTEMPTS=3
@@ -210,6 +223,18 @@ if (( CODEX_RETRY_MAX_DELAY < CODEX_RETRY_INITIAL_DELAY )); then
     printf 'CODEX_RETRY_MAX_DELAY 不得小于 CODEX_RETRY_INITIAL_DELAY。\n' >&2
     exit 2
 fi
+if [[ "$MINERU_ENABLED" != "true" && "$MINERU_ENABLED" != "false" ||
+      "$MINERU_FALLBACK_ENABLED" != "true" && "$MINERU_FALLBACK_ENABLED" != "false" ||
+      "$MINERU_ALLOW_URL" != "true" && "$MINERU_ALLOW_URL" != "false" ]]; then
+    printf 'MinerU 布尔配置必须是 true 或 false。\n' >&2
+    exit 2
+fi
+if [[ ! "$MINERU_MCP_URL" =~ ^https?:// || ! "$MINERU_OUTPUT_DIR" =~ ^[^/].* ||
+      "$MINERU_OUTPUT_DIR" == task/* || "$MINERU_OUTPUT_DIR" == log/* ||
+      "$MINERU_OUTPUT_DIR" == localSolver/* ]]; then
+    printf 'MinerU URL 或输出目录配置无效。\n' >&2
+    exit 2
+fi
 
 if [[ -z "$SOLVER_WORKSPACE" || "$SOLVER_WORKSPACE" == /* ||
       "$SOLVER_WORKSPACE" == ".." || "$SOLVER_WORKSPACE" == ../* ||
@@ -349,6 +374,17 @@ if [[ ! -f "$workflow_config" || "$INITIALIZE_ONLY" == "true" ]]; then
         --clean-script "$CLEAN_SCRIPT"
         --solver-workspace "$SOLVER_WORKSPACE"
         --openfoam-bashrc "$OPENFOAM_BASHRC"
+        --mineru-enabled "$MINERU_ENABLED"
+        --mineru-mcp-url "$MINERU_MCP_URL"
+        --mineru-output-dir "$MINERU_OUTPUT_DIR"
+        --mineru-retry-max-attempts "$MINERU_RETRY_MAX_ATTEMPTS"
+        --mineru-retry-initial-delay "$MINERU_RETRY_INITIAL_DELAY"
+        --mineru-retry-max-delay "$MINERU_RETRY_MAX_DELAY"
+        --mineru-retry-max-total-seconds "$MINERU_RETRY_MAX_TOTAL_SECONDS"
+        --mineru-fallback-enabled "$MINERU_FALLBACK_ENABLED"
+        --mineru-allow-url "$MINERU_ALLOW_URL"
+        --mineru-max-file-mb "$MINERU_MAX_FILE_MB"
+        --mineru-max-batch-files "$MINERU_MAX_BATCH_FILES"
         --codex-retry-max-attempts "$CODEX_RETRY_MAX_ATTEMPTS"
         --codex-retry-initial-delay "$CODEX_RETRY_INITIAL_DELAY"
         --codex-retry-max-delay "$CODEX_RETRY_MAX_DELAY"

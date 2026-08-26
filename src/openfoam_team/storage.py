@@ -49,6 +49,7 @@ def case_paths(case_dir: Path) -> Dict[str, Path]:
         "shutdown": task_dir / ".runtime" / "workflow-shutdown.json",
         "config": task_dir / "workflow.json",
         "submit_script": task_dir / "submit_task.sh",
+        "mineru_manifest": task_dir / ".runtime" / "mineru-manifest.json",
     }
 
 
@@ -70,6 +71,17 @@ def initialize_case(
     codex_retry_initial_delay: int = 15,
     codex_retry_max_delay: int = 60,
     codex_retry_max_total_seconds: int = 180,
+    mineru_enabled: bool = True,
+    mineru_mcp_url: str = "http://127.0.0.1:8001/mcp",
+    mineru_output_dir: str = "papers/mineru_output",
+    mineru_retry_max_attempts: int = 3,
+    mineru_retry_initial_delay: int = 5,
+    mineru_retry_max_delay: int = 30,
+    mineru_retry_max_total_seconds: int = 90,
+    mineru_fallback_enabled: bool = True,
+    mineru_allow_url: bool = False,
+    mineru_max_file_mb: int = 512,
+    mineru_max_batch_files: int = 20,
 ) -> Dict[str, Path]:
     if not case_dir.is_dir():
         raise ValueError(f"Case directory does not exist: {case_dir}")
@@ -99,6 +111,20 @@ def initialize_case(
         raise ValueError("Codex retry delays and total time must be non-negative")
     if codex_retry_max_delay < codex_retry_initial_delay:
         raise ValueError("Codex retry max delay must cover the initial delay")
+    if min(
+        mineru_retry_max_attempts,
+        mineru_retry_initial_delay,
+        mineru_retry_max_delay,
+        mineru_retry_max_total_seconds,
+        mineru_max_file_mb,
+        mineru_max_batch_files,
+    ) < 0 or mineru_retry_max_attempts < 1 or mineru_max_file_mb < 1 or mineru_max_batch_files < 1:
+        raise ValueError("MinerU limits must be valid positive values")
+    if mineru_retry_max_delay < mineru_retry_initial_delay:
+        raise ValueError("MinerU retry max delay must cover the initial delay")
+    output_relative = validate_case_relative(mineru_output_dir, "MinerU output directory")
+    if output_relative.parts[0] in PROTECTED_CASE_DIRECTORIES:
+        raise ValueError("MinerU output directory must not overlap protected directories")
     paths = case_paths(case_dir)
     paths["task"].mkdir(exist_ok=True)
     paths["log"].mkdir(exist_ok=True)
@@ -108,6 +134,7 @@ def initialize_case(
     paths["history"].touch(exist_ok=True)
     paths["reader_report"].touch(exist_ok=True)
     paths["evidence"].mkdir(exist_ok=True)
+    (case_dir / output_relative).mkdir(parents=True, exist_ok=True)
     paths["runs"].touch(exist_ok=True)
     run_script_relative = validate_case_script(primary_run_script, "primary run script")
     mesh_script_relative = validate_case_script(
@@ -157,7 +184,7 @@ def initialize_case(
         if candidate and candidate.is_file():
             openfoam_bashrc = str(candidate)
     config = {
-        "schema": "openfoam-codex-team/v9",
+        "schema": "openfoam-codex-team/v10",
         "case_dir": str(case_dir.resolve()),
         "primary_run_script": run_script_relative.as_posix(),
         "mesh_validation_script": mesh_script_relative.as_posix(),
@@ -179,6 +206,17 @@ def initialize_case(
         "codex_retry_initial_delay": codex_retry_initial_delay,
         "codex_retry_max_delay": codex_retry_max_delay,
         "codex_retry_max_total_seconds": codex_retry_max_total_seconds,
+        "mineru_enabled": mineru_enabled,
+        "mineru_mcp_url": mineru_mcp_url,
+        "mineru_output_dir": output_relative.as_posix(),
+        "mineru_retry_max_attempts": mineru_retry_max_attempts,
+        "mineru_retry_initial_delay": mineru_retry_initial_delay,
+        "mineru_retry_max_delay": mineru_retry_max_delay,
+        "mineru_retry_max_total_seconds": mineru_retry_max_total_seconds,
+        "mineru_fallback_enabled": mineru_fallback_enabled,
+        "mineru_allow_url": mineru_allow_url,
+        "mineru_max_file_mb": mineru_max_file_mb,
+        "mineru_max_batch_files": mineru_max_batch_files,
         "run_events": "task/runs.jsonl",
         "state_database": "task/workflow.sqlite3",
         "runs_database": "task/runs.sqlite3",
@@ -231,6 +269,21 @@ def load_config(case_dir: Path) -> Dict[str, Any]:
     config.setdefault("codex_retry_initial_delay", 15)
     config.setdefault("codex_retry_max_delay", 60)
     config.setdefault("codex_retry_max_total_seconds", 180)
+    config.setdefault("mineru_enabled", True)
+    config.setdefault("mineru_mcp_url", "http://127.0.0.1:8001/mcp")
+    config.setdefault("mineru_output_dir", "papers/mineru_output")
+    config.setdefault("mineru_retry_max_attempts", 3)
+    config.setdefault("mineru_retry_initial_delay", 5)
+    config.setdefault("mineru_retry_max_delay", 30)
+    config.setdefault("mineru_retry_max_total_seconds", 90)
+    config.setdefault("mineru_fallback_enabled", True)
+    config.setdefault("mineru_allow_url", False)
+    config.setdefault("mineru_max_file_mb", 512)
+    config.setdefault("mineru_max_batch_files", 20)
+    output_relative = validate_case_relative(config["mineru_output_dir"], "MinerU output directory")
+    if output_relative.parts[0] in PROTECTED_CASE_DIRECTORIES:
+        raise ValueError("MinerU output directory must not overlap protected directories")
+    config["mineru_output_dir"] = output_relative.as_posix()
     config["runner_editable_scripts"] = sorted(
         set(editable + [primary]) - {mesh_script, clean_script}
     )
@@ -244,6 +297,7 @@ def reader_materials_manifest(
 ) -> Dict[str, Any]:
     """Build a content-addressed manifest for the authorized reader directories."""
     case_dir = case_dir.resolve()
+    generated_root = (case_dir / load_config(case_dir).get("mineru_output_dir", "papers/mineru_output")).resolve()
     directories = sorted(set(reader_directories))
     files: List[Dict[str, Any]] = []
     digest = hashlib.sha256()
@@ -256,6 +310,8 @@ def reader_materials_manifest(
         root = case_dir / directory
         for path in sorted(root.rglob("*"), key=lambda item: item.as_posix()):
             if not path.is_file():
+                continue
+            if path == generated_root or generated_root in path.parents:
                 continue
             relative = path.relative_to(case_dir).as_posix()
             stat = path.stat()
@@ -476,6 +532,7 @@ def validate_reader_directories(
     case_dir: Path, values: Iterable[str], solver_workspace: str
 ) -> List[str]:
     case_root = case_dir.resolve()
+    generated_root = (case_root / load_config(case_dir).get("mineru_output_dir", "papers/mineru_output")).resolve()
     forbidden = {"task", "log", ".git", solver_workspace.split("/", 1)[0]}
     validated: List[str] = []
     for value in values:
@@ -490,6 +547,8 @@ def validate_reader_directories(
         resolved = candidate.resolve()
         if case_root not in resolved.parents:
             raise ValueError(f"reader directory resolves outside the case: {value}")
+        if resolved == generated_root or generated_root in resolved.parents:
+            raise ValueError(f"reader directory must not include MinerU generated output: {value}")
         for root, directories, files in os.walk(candidate, followlinks=False):
             for name in [*directories, *files]:
                 if (Path(root) / name).is_symlink():

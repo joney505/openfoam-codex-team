@@ -66,6 +66,17 @@ def parser() -> argparse.ArgumentParser:
     init.add_argument("--codex-retry-initial-delay", type=int, default=15)
     init.add_argument("--codex-retry-max-delay", type=int, default=60)
     init.add_argument("--codex-retry-max-total-seconds", type=int, default=180)
+    init.add_argument("--mineru-enabled", choices=("true", "false"), default="true")
+    init.add_argument("--mineru-mcp-url", default="http://127.0.0.1:8001/mcp")
+    init.add_argument("--mineru-output-dir", default="papers/mineru_output")
+    init.add_argument("--mineru-retry-max-attempts", type=int, default=3)
+    init.add_argument("--mineru-retry-initial-delay", type=int, default=5)
+    init.add_argument("--mineru-retry-max-delay", type=int, default=30)
+    init.add_argument("--mineru-retry-max-total-seconds", type=int, default=90)
+    init.add_argument("--mineru-fallback-enabled", choices=("true", "false"), default="true")
+    init.add_argument("--mineru-allow-url", choices=("true", "false"), default="false")
+    init.add_argument("--mineru-max-file-mb", type=int, default=512)
+    init.add_argument("--mineru-max-batch-files", type=int, default=20)
     run = commands.add_parser("submit", help="submit a condition and requirement")
     run.add_argument("--case", required=True, type=Path)
     request_group = run.add_mutually_exclusive_group(required=True)
@@ -261,6 +272,17 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                 args.codex_retry_initial_delay,
                 args.codex_retry_max_delay,
                 args.codex_retry_max_total_seconds,
+                args.mineru_enabled == "true",
+                args.mineru_mcp_url,
+                args.mineru_output_dir,
+                args.mineru_retry_max_attempts,
+                args.mineru_retry_initial_delay,
+                args.mineru_retry_max_delay,
+                args.mineru_retry_max_total_seconds,
+                args.mineru_fallback_enabled == "true",
+                args.mineru_allow_url == "true",
+                args.mineru_max_file_mb,
+                args.mineru_max_batch_files,
             )
         except ValueError as exc:
             raise SystemExit(str(exc)) from exc
