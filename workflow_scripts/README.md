@@ -16,7 +16,9 @@ cp workflow.conf workflow.local.conf
 nano workflow.local.conf
 ```
 
-`workflow.local.conf` 被 Git 忽略且由脚本优先读取，避免把本机路径提交到仓库。模板中的
+`workflow.local.conf` 被 Git 忽略，避免把本机路径提交到仓库。脚本始终先加载受 Git 管理的
+`workflow.conf`，再用 local 的同名设置覆盖；因此项目新增配置项会自动继承，而 local 中已有的
+路径、权限和功能选择不会被更新覆盖。完整复制的旧 local 文件仍可继续使用。模板中的
 `PROJECT_DIR` 会从脚本位置自动推导。默认 `PYTHON_ENV_MODE="venv"`；使用系统 Python 时改为
 `PYTHON_ENV_MODE="system"`、`PYTHON_COMMAND="python3"`、`EXPECTED_VIRTUAL_ENV=""`，并先
 `deactivate`。必须把

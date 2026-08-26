@@ -745,6 +745,41 @@ class WorkflowTests(unittest.TestCase):
         for path in checked_files:
             self.assertNotIn(misspelled_runner, path.read_text(), str(path))
 
+    def test_local_workflow_config_overrides_defaults_and_inherits_new_keys(self):
+        root = Path(__file__).resolve().parents[1]
+        common = root / "workflow_scripts" / "_common.sh"
+        defaults = root / "workflow_scripts" / "workflow.conf"
+        with tempfile.TemporaryDirectory() as temp:
+            local = Path(temp) / "workflow.local.conf"
+            local.write_text(
+                'CASE_DIR="/local/case"\nREADER_ENABLED=true\n',
+                encoding="utf-8",
+            )
+            completed = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    'source "$1"; printf "%s\\n" "$CASE_DIR" "$READER_ENABLED" '
+                    '"$MINERU_ENABLED" "$RUN_SCRIPT"',
+                    "_",
+                    str(common),
+                ],
+                env={
+                    **os.environ,
+                    "WORKFLOW_DEFAULT_CONFIG": str(defaults),
+                    "WORKFLOW_CONFIG": str(local),
+                },
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(
+            completed.stdout.splitlines(),
+            ["/local/case", "true", "true", "run_case.sh"],
+        )
+
     def test_routes(self):
         self.assertEqual(_destination("coder", "ready_for_run"), "runner")
         self.assertEqual(_destination("runner", "issue"), "analyzer")

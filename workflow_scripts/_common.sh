@@ -2,23 +2,33 @@
 set -Eeuo pipefail
 
 WORKFLOW_SCRIPTS_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+WORKFLOW_DEFAULT_CONFIG="${WORKFLOW_DEFAULT_CONFIG:-$WORKFLOW_SCRIPTS_DIR/workflow.conf}"
 if [[ -z "${WORKFLOW_CONFIG:-}" ]]; then
     if [[ -f "$WORKFLOW_SCRIPTS_DIR/workflow.local.conf" ]]; then
         WORKFLOW_CONFIG="$WORKFLOW_SCRIPTS_DIR/workflow.local.conf"
     else
-        WORKFLOW_CONFIG="$WORKFLOW_SCRIPTS_DIR/workflow.conf"
+        WORKFLOW_CONFIG="$WORKFLOW_DEFAULT_CONFIG"
     fi
 fi
 
+if [[ ! -f "$WORKFLOW_DEFAULT_CONFIG" ]]; then
+    printf '找不到默认配置: %s\n' "$WORKFLOW_DEFAULT_CONFIG" >&2
+    exit 2
+fi
 if [[ ! -f "$WORKFLOW_CONFIG" ]]; then
-    printf '找不到共享配置: %s\n' "$WORKFLOW_CONFIG" >&2
+    printf '找不到本机/指定配置: %s\n' "$WORKFLOW_CONFIG" >&2
     exit 2
 fi
 
+# 默认配置提供完整键集合；本机或显式配置只覆盖需要定制的值。
 # shellcheck disable=SC1090
-source "$WORKFLOW_CONFIG"
+source "$WORKFLOW_DEFAULT_CONFIG"
+if [[ "$WORKFLOW_CONFIG" != "$WORKFLOW_DEFAULT_CONFIG" ]]; then
+    # shellcheck disable=SC1090
+    source "$WORKFLOW_CONFIG"
+fi
 
-# Backward-compatible defaults for workflow.conf files created before newer options.
+# Backward-compatible defaults for explicitly supplied legacy configurations.
 : "${PYTHON_ENV_MODE:=venv}"
 : "${PYTHON_COMMAND:=python3}"
 : "${EXPECTED_VIRTUAL_ENV:=}"

@@ -64,6 +64,9 @@ cp workflow.conf workflow.local.conf
 nano workflow.local.conf
 ```
 
+脚本按 `workflow.conf -> workflow.local.conf` 顺序分层加载。仓库更新新增的配置会从模板自动继承，
+local 中已经设置的本机路径、权限和功能开关保持优先，不需要在每次更新后重新复制整个配置文件。
+
 至少填写：
 
 ```bash
