@@ -27,9 +27,10 @@ RELOCATION_COMMAND = re.compile(r"(?<![\w.-])(cp|mv|install|ln)(?![\w.-])")
 
 
 class SolverSourceGuard:
-    def __init__(self, case_dir: Path, solver_workspace: str) -> None:
+    """Protect solver-like files inside a case from the case writer role."""
+
+    def __init__(self, case_dir: Path) -> None:
         self.case_dir = case_dir.resolve()
-        self.workspace = (self.case_dir / solver_workspace).resolve()
         self.backup = (
             self.case_dir / "task" / ".runtime" / f"solver-guard-{uuid.uuid4()}"
         )
@@ -37,7 +38,7 @@ class SolverSourceGuard:
 
     def capture(self) -> None:
         self.backup.mkdir(parents=True)
-        for path in self._outside_protected_files():
+        for path in self._protected_files():
             relative = path.relative_to(self.case_dir).as_posix()
             self.before[relative] = path.read_bytes()
 
@@ -45,7 +46,7 @@ class SolverSourceGuard:
         violations: List[str] = []
         current = {
             path.relative_to(self.case_dir).as_posix(): path
-            for path in self._outside_protected_files()
+            for path in self._protected_files()
         }
         for relative, content in self.before.items():
             path = self.case_dir / relative
@@ -60,41 +61,46 @@ class SolverSourceGuard:
         shutil.rmtree(self.backup)
         return sorted(set(violations))
 
-    def _outside_protected_files(self) -> List[Path]:
-        return [
-            path
-            for path in self.case_dir.rglob("*")
-            if path.is_file()
-            and (_is_solver_source(path) or _is_compiled_artifact(path))
-            and not _inside(path.resolve(), self.workspace)
-            and "task/.runtime" not in path.relative_to(self.case_dir).as_posix()
-        ]
+    def _protected_files(self) -> List[Path]:
+        protected: List[Path] = []
+        for path in self.case_dir.rglob("*"):
+            if not path.is_file():
+                continue
+            relative = path.relative_to(self.case_dir)
+            if "task/.runtime" in relative.as_posix():
+                continue
+            legacy_solver_file = relative.parts[0] == "localSolver"
+            if (
+                _is_solver_source(path)
+                or path.suffix in BUILD_SUFFIXES
+                or ".so." in path.name
+                or (legacy_solver_file and _is_elf(path))
+            ):
+                protected.append(path)
+        return protected
 
 
 def enforce_coder_policy(
     case_dir: Path,
     result: Dict[str, Any],
-    solver_workspace: str,
+    solver_library: str,
     compile_allowed: bool,
-    restored_outside_sources: Iterable[str] = (),
 ) -> Dict[str, Any]:
-    workspace = (case_dir / solver_workspace).resolve()
-    solver_bin = (workspace / "bin").resolve()
+    workspace = Path(solver_library).resolve()
+    solver_artifacts = (workspace / "artifacts").resolve()
     traces = result.pop("_trace_commands", [])
     commands = list(result.get("commands") or []) + list(traces)
     violations: List[str] = []
     active_projects: set[Path] = set()
     built_projects: set[Path] = set()
-    for relative in restored_outside_sources:
-        violations.append(f"已回滚本地求解器工作区之外的源码/编译产物改动：{relative}")
-    configured_workspace = case_dir / solver_workspace
+    configured_workspace = Path(solver_library)
     for directory in (
         configured_workspace,
         configured_workspace / "src",
-        configured_workspace / "bin",
+        configured_workspace / "artifacts",
     ):
         if directory.is_symlink() or not _inside(
-            directory.resolve(), case_dir.resolve()
+            directory.resolve(), workspace
         ):
             violations.append(f"本地求解器目录是越界符号链接：{directory}")
 
@@ -113,11 +119,11 @@ def enforce_coder_policy(
                 )
             elif not (
                 project := _local_wmake_project(
-                    command, solver_workspace, workspace, tool
+                    command, workspace, tool
                 )
             ):
                 violations.append(
-                    f"{tool} 必须在 {solver_workspace}/src/<project> 中执行："
+                    f"{tool} 必须在共享 localSolver/src/<project> 中执行："
                     f"{_short(command)}"
                 )
             else:
@@ -137,11 +143,11 @@ def enforce_coder_policy(
     for relative_text in result.get("files_changed") or []:
         relative = Path(relative_text)
         if relative.is_absolute() or ".." in relative.parts:
-            violations.append(f"改动文件不是安全的算例相对路径：{relative_text}")
+            violations.append(f"改动文件不是安全的共享库相对路径：{relative_text}")
             continue
-        path = (case_dir / relative).resolve()
+        path = (workspace / relative).resolve()
         if _is_solver_source(path) and not _inside(path, workspace):
-            violations.append(f"求解器源码位于本地工作区之外：{relative_text}")
+            violations.append(f"求解器源码位于共享库之外：{relative_text}")
         elif project := _build_project_for_path(path, workspace):
             active_projects.add(project)
 
@@ -150,7 +156,7 @@ def enforce_coder_policy(
         if not make_files.is_file():
             violations.append(f"本轮构建工程缺少 Make/files：{project}")
             continue
-        target_violations = list(_validate_make_files(make_files, solver_bin))
+        target_violations = list(_validate_make_files(make_files, solver_artifacts))
         violations.extend(target_violations)
         if project in built_projects and not target_violations:
             violations.extend(_validate_built_target(make_files))
@@ -170,7 +176,7 @@ def enforce_coder_policy(
     return result
 
 
-def _validate_make_files(make_files: Path, solver_bin: Path) -> Iterable[str]:
+def _validate_make_files(make_files: Path, solver_artifacts: Path) -> Iterable[str]:
     violations: List[str] = []
     text = make_files.read_text(encoding="utf-8", errors="replace")
     targets = re.findall(
@@ -195,10 +201,10 @@ def _validate_make_files(make_files: Path, solver_bin: Path) -> Iterable[str]:
     else:
         candidate = Path(target)
         if not candidate.is_absolute() or not _inside(
-            candidate.resolve(), solver_bin
+            candidate.resolve(), solver_artifacts
         ):
             violations.append(
-                f"{kind} 必须是 {solver_bin}/ 下的绝对路径：{target}"
+                f"{kind} 必须是 {solver_artifacts}/ 下的绝对路径：{target}"
             )
     return violations
 
@@ -224,12 +230,10 @@ def _validate_built_target(make_files: Path) -> Iterable[str]:
     return []
 
 
-def _local_wmake_project(
-    command: str, relative: str, absolute: Path, tool: str
-) -> Path | None:
+def _local_wmake_project(command: str, absolute: Path, tool: str) -> Path | None:
     normalized = command.replace("\\", "/")
     roots = [
-        re.escape(relative.rstrip("/") + "/src"),
+        re.escape("src"),
         re.escape(str(absolute / "src")),
     ]
     pattern = (
@@ -244,7 +248,7 @@ def _local_wmake_project(
         return None
     project = Path(match.group("project"))
     if not project.is_absolute():
-        project = absolute.parent / project
+        project = absolute / project
     project = project.resolve()
     source_root = (absolute / "src").resolve()
     return project if project != source_root and _inside(project, source_root) else None

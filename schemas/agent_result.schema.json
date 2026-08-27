@@ -7,6 +7,10 @@
       "type": "string",
       "enum": [
         "ready_for_run",
+        "need_solver",
+        "solver_ready",
+        "solver_not_required",
+        "compile_authorization_required",
         "need_analysis",
         "need_evidence",
         "completed",
@@ -29,7 +33,24 @@
     "timeout_seconds": {"type": "integer", "minimum": 0},
     "request_or_discovery": {"type": "array", "items": {"type": "string"}},
     "data_or_evidence": {"type": "array", "items": {"type": "string"}},
-    "source_analysis": {"type": "array", "items": {"type": "string"}}
+    "source_analysis": {"type": "array", "items": {"type": "string"}},
+    "solver_manifest": {
+      "type": "object",
+      "properties": {
+        "artifact_id": {"type": "string"},
+        "solver_name": {"type": "string"},
+        "kind": {"enum": ["application", "library"]},
+        "artifact_path": {"type": "string"},
+        "capabilities": {"type": "array", "items": {"type": "string"}},
+        "algorithms": {"type": "array", "items": {"type": "string"}},
+        "implementation": {"type": "string"},
+        "applicability": {"type": "array", "items": {"type": "string"}},
+        "references": {"type": "array", "items": {"type": "string"}},
+        "validation_status": {"type": "string"}
+      },
+      "required": ["artifact_id", "solver_name", "kind", "artifact_path", "capabilities", "algorithms", "implementation", "applicability", "references"],
+      "additionalProperties": false
+    }
   },
   "required": [
     "status",

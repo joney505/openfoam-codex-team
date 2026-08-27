@@ -60,7 +60,7 @@ def queue_and_spawn(
     cycle: int,
     model: Optional[str],
     compile_allowed: bool,
-    solver_workspace: str,
+    solver_library: str,
     primary_run_script: str = "",
 ) -> Dict[str, Any]:
     command = validate_run_command(command, primary_run_script)
@@ -74,7 +74,7 @@ def queue_and_spawn(
         cycle,
         model,
         compile_allowed,
-        solver_workspace,
+        solver_library,
     )
     try:
         spawn_watcher(case_dir, run["run_id"])

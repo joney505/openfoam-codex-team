@@ -195,37 +195,37 @@ def _review_timestep(
         task_id=review_id,
         run_id=run["run_id"],
         phase="waiting_for_agent",
-        current_agent="coder",
+        current_agent="writer",
         previous_agent="analyzer",
-        waiting_for="coder 审核时间步修改建议",
+        waiting_for="writer 审核时间步修改建议",
         summary=analyzer["summary"],
         worker_pid=os.getpid(),
     )
-    coder = _invoke_coder_approval(backend, case_dir, request, analyzer)
+    writer = _invoke_writer_approval(backend, case_dir, request, analyzer)
     write_agent_status(
         case_dir,
         task_id=review_id,
         run_id=run["run_id"],
         phase="processing_result",
-        current_agent="coder",
+        current_agent="writer",
         previous_agent="analyzer",
-        waiting_for="编排器校验 coder 审核结果",
-        summary="已收到 coder 的时间步修改审核结果。",
+        waiting_for="编排器校验 writer 审核结果",
+        summary="已收到 writer 的时间步修改审核结果。",
         worker_pid=os.getpid(),
     )
-    coder.pop("_trace_commands", None)
-    coder = validate_coder_approval(coder, analyzer)
-    _record_agent_result(case_dir, review_id, run["run_id"], "coder", coder)
-    if coder["status"] not in {"apply_approved", "rollback_approved"}:
-        result["coder"] = coder
+    writer.pop("_trace_commands", None)
+    writer = validate_writer_approval(writer, analyzer)
+    _record_agent_result(case_dir, review_id, run["run_id"], "writer", writer)
+    if writer["status"] not in {"apply_approved", "rollback_approved"}:
+        result["writer"] = writer
         append_timestep_record(case_dir, {**result, "timestamp": now_iso()})
-        _publish_timestep_wait(case_dir, review_id, run["run_id"], "coder", coder)
+        _publish_timestep_wait(case_dir, review_id, run["run_id"], "writer", writer)
         return result
 
     snapshot = apply_recommendation(case_dir, review_id, analyzer, pending)
     result.update(
         {
-            "coder": coder,
+            "writer": writer,
             "applied": True,
             "rollback_snapshot": snapshot,
             "log_offset": log_path.stat().st_size,
@@ -257,7 +257,7 @@ def _review_timestep(
             force_coeffs_options,
         )
         append_timestep_record(case_dir, {**result, "timestamp": now_iso()})
-    _publish_timestep_wait(case_dir, review_id, run["run_id"], "coder", coder)
+    _publish_timestep_wait(case_dir, review_id, run["run_id"], "writer", writer)
     return result
 
 
@@ -470,18 +470,16 @@ def detect_timestep_capability(case_dir: Path) -> Dict[str, Any]:
         if len(values) == 1:
             application = values[0]
     try:
-        solver_workspace = load_config(case_dir).get("solver_workspace", "localSolver")
+        solver_library = Path(load_config(case_dir)["solver_library"])
     except (OSError, ValueError, json.JSONDecodeError):
-        solver_workspace = "localSolver"
-    source_root = case_dir / solver_workspace / "src"
+        solver_library = case_dir.parent / "localSolver"
+    source_root = solver_library / "src"
     candidates: List[Path] = []
     if source_root.is_dir() and not source_root.is_symlink():
         for path in source_root.rglob("*.C"):
             if path.is_symlink() or path.stat().st_size > 2 * 1024 * 1024:
                 continue
             if application and application.lower() in path.name.lower():
-                candidates.insert(0, path)
-            else:
                 candidates.append(path)
             if len(candidates) >= 200:
                 break
@@ -505,7 +503,7 @@ def detect_timestep_capability(case_dir: Path) -> Dict[str, Any]:
             "set_max_co": "supported",
             "adaptive_update_detected": adaptive,
             "support_basis": "static_source" if adaptive else "custom_solver_default",
-            "source": str(matched_source.relative_to(case_dir)),
+            "source": "localSolver/" + str(matched_source.relative_to(solver_library)),
             "reason": (
                 "custom solver source applies adaptive deltaT"
                 if adaptive
@@ -850,20 +848,20 @@ def validate_recommendation(
     return result
 
 
-def validate_coder_approval(
-    coder: Dict[str, Any], recommendation: Dict[str, Any]
+def validate_writer_approval(
+    writer: Dict[str, Any], recommendation: Dict[str, Any]
 ) -> Dict[str, Any]:
     expected = "rollback_approved" if recommendation["action"] == "rollback" else "apply_approved"
-    if coder.get("status") != expected or coder.get("action") != recommendation["action"]:
-        coder["status"] = "blocked"
-        coder["summary"] = "coder 未确认 analyzer 的精确时间步动作，未修改 controlDict。"
-        return coder
+    if writer.get("status") != expected or writer.get("action") != recommendation["action"]:
+        writer["status"] = "blocked"
+        writer["summary"] = "writer 未确认 analyzer 的精确时间步动作，未修改 controlDict。"
+        return writer
     for key in ("max_co", "delta_t"):
-        if coder.get(key) != recommendation.get(key):
-            coder["status"] = "blocked"
-            coder["summary"] = "coder 返回值与 analyzer 建议不一致，未修改 controlDict。"
-            return coder
-    return coder
+        if writer.get(key) != recommendation.get(key):
+            writer["status"] = "blocked"
+            writer["summary"] = "writer 返回值与 analyzer 建议不一致，未修改 controlDict。"
+            return writer
+    return writer
 
 
 def latest_pending_adjustment(case_dir: Path, run_id: str) -> Optional[Dict[str, Any]]:
@@ -1057,7 +1055,7 @@ LES 不得逐点比较相位，也不得声称单个窗口已经证明时间步�
         }
 
 
-def _invoke_coder_approval(
+def _invoke_writer_approval(
     backend: CodexCliBackend,
     case_dir: Path,
     request: Dict[str, Any],
@@ -1066,7 +1064,7 @@ def _invoke_coder_approval(
     prompt = f"""
 {CHINESE_OUTPUT_REQUIREMENT}
 
-你是 OpenFOAM 工作流中的 coder。本轮只审核 analyzer 的时间步动作，禁止自行编辑任何文件、禁止运行求解器。
+你是 OpenFOAM 工作流中的 writer。本轮只审核 analyzer 的时间步动作，禁止自行编辑任何文件、禁止运行求解器。
 若动作及数值与限制一致，原样返回，并使用 status=apply_approved；回滚使用 rollback_approved。
 不得改变 action、max_co 或 delta_t。输出严格匹配 schema。
 请求：{json.dumps(request, ensure_ascii=False)}
@@ -1075,7 +1073,7 @@ def _invoke_coder_approval(
     guard = RunnerGuard(case_dir, [])
     guard.capture()
     try:
-        result = backend.invoke("coder", case_dir, prompt)
+        result = backend.invoke("writer", case_dir, prompt)
     except (CodexInvocationError, OSError) as exc:
         return {
             "status": "blocked",
@@ -1090,7 +1088,7 @@ def _invoke_coder_approval(
     violations = guard.restore_violations()
     if violations:
         result["status"] = "blocked"
-        result["summary"] = "coder 越权修改文件，编排器已回滚：" + ", ".join(violations)
+        result["summary"] = "writer 越权修改文件，编排器已回滚：" + ", ".join(violations)
     return result
 
 
@@ -1101,7 +1099,7 @@ def _record_agent_result(
     role: str,
     result: Dict[str, Any],
 ) -> None:
-    destination = "coder" if role == "analyzer" and result["action"] != "keep" else "human"
+    destination = "writer" if role == "analyzer" and result["action"] != "keep" else "human"
     append_event(
         case_dir,
         {
@@ -1147,9 +1145,9 @@ def _record_application(
 ) -> None:
     rolled_back = recommendation["action"] == "rollback"
     summary = (
-        "coder 已按 analyzer 的风险意见回滚 controlDict 时间步设置。"
+        "writer 已按 analyzer 的风险意见回滚 controlDict 时间步设置。"
         if rolled_back
-        else "coder 审核通过，编排器已应用受限的 controlDict 时间步设置。"
+        else "writer 审核通过，编排器已应用受限的 controlDict 时间步设置。"
     )
     files = ["system/controlDict", result["rollback_snapshot"]]
     payload = {
@@ -1173,13 +1171,13 @@ def _record_application(
         {
             "task_id": task_id,
             "run_id": run_id,
-            "from": "coder",
+            "from": "writer",
             "to": "timestep_verifier" if not rolled_back else "human",
             "kind": "timestep_rolled_back" if rolled_back else "timestep_applied",
             **payload,
         },
     )
-    append_history(case_dir, "coder", payload)
+    append_history(case_dir, "writer", payload)
 
 
 def _record_verification_blocked(case_dir: Path, result: Dict[str, Any]) -> None:

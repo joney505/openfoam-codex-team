@@ -33,6 +33,7 @@ from openfoam_team.log_analysis import analyze_existing_log, resolve_log_file
 from openfoam_team.lifecycle import resume_workflow, shutdown_workflow
 from openfoam_team.mineru import prepare_reader_materials
 from openfoam_team.solver_evidence import collect_solver_evidence, write_run_evidence
+from openfoam_team.solver_registry import catalog_summary, register_solver_result
 from openfoam_team.stage_index import write_stage_index
 from openfoam_team.postprocessing_evidence import collect_postprocessing_evidence
 from openfoam_team.prompts import CHINESE_OUTPUT_REQUIREMENT, build_prompt
@@ -132,7 +133,7 @@ def write_contract_scripts(case_dir, run_body="pimpleFoam"):
 
 class FakeBackend:
     def invoke(self, role, case_dir, prompt):
-        if role == "coder":
+        if role == "writer":
             write_contract_scripts(case_dir)
             return result("ready_for_run", "case ready")
         if role == "runner":
@@ -172,13 +173,13 @@ class FakeReaderBackend(FakeBackend):
 class FakeOnDemandReaderBackend:
     def __init__(self):
         self.roles = []
-        self.coder_calls = 0
+        self.writer_calls = 0
 
     def invoke(self, role, case_dir, prompt):
         self.roles.append(role)
-        if role == "coder":
-            self.coder_calls += 1
-            if self.coder_calls == 1:
+        if role == "writer":
+            self.writer_calls += 1
+            if self.writer_calls == 1:
                 value = result("need_evidence", "need benchmark data")
                 value["next_request"] = (
                     "查找 Re=100 时的 Strouhal 数、数据不确定性和原始表格位置。"
@@ -189,7 +190,7 @@ class FakeOnDemandReaderBackend:
         if role == "reader":
             value = result("evidence_ready", "benchmark located")
             value["request_or_discovery"] = [
-                "coder 请求 Re=100 的 Strouhal 数和不确定性。"
+                "writer 请求 Re=100 的 Strouhal 数和不确定性。"
             ]
             value["data_or_evidence"] = ["St=0.164，报告不确定性 +/-0.003。"]
             value["source_analysis"] = [
@@ -203,7 +204,7 @@ class FakeOnDemandReaderBackend:
 
 class FakeLaunchBackend:
     def invoke(self, role, case_dir, prompt):
-        if role == "coder":
+        if role == "writer":
             write_contract_scripts(case_dir)
             return result("ready_for_run", "case ready")
         if role == "runner":
@@ -240,7 +241,7 @@ class FakeTimestepBackend:
             }
             self.recommendation = value
             return dict(value)
-        if role == "coder":
+        if role == "writer":
             value = json.loads(prompt.rsplit("建议：", 1)[1])
             value["status"] = (
                 "rollback_approved"
@@ -274,14 +275,14 @@ def force_discovery_result(status="ready"):
 
 
 class FakeForceDiscoveryBackend:
-    def __init__(self, analyzer=None, coder=None):
+    def __init__(self, analyzer=None, writer=None):
         self.analyzer = analyzer or force_discovery_result()
-        self.coder = coder or {**force_discovery_result(), "status": "approved"}
+        self.writer = writer or {**force_discovery_result(), "status": "approved"}
         self.roles = []
 
     def invoke(self, role, case_dir, prompt):
         self.roles.append(role)
-        return dict(self.analyzer if role == "analyzer" else self.coder)
+        return dict(self.analyzer if role == "analyzer" else self.writer)
 
     def invoke_read_only(self, role, case_dir, prompt):
         return self.invoke(role, case_dir, prompt)
@@ -570,7 +571,7 @@ class WorkflowTests(unittest.TestCase):
             mesh_validation_script="validate_mesh.sh",
             clean_script="clean_case.sh",
             runner_scripts=["run_case.sh"],
-            solver_workspace="localSolver",
+            solver_library="/tmp/localSolver",
             compile_allowed=False,
             reader_directories=[],
             reader_request="",
@@ -591,7 +592,7 @@ class WorkflowTests(unittest.TestCase):
             mesh_validation_script="validate_mesh.sh",
             clean_script="clean_case.sh",
             runner_scripts=["run_case.sh"],
-            solver_workspace="localSolver",
+            solver_library="/tmp/localSolver",
             compile_allowed=False,
             reader_directories=["references"],
             reader_request="查找速度依据",
@@ -736,7 +737,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("MINERU_FALLBACK_ENABLED=true", workflow_config)
         self.assertNotIn("ANALYZER_EVIDENCE_MAX_SCAN_MB", workflow_config)
         self.assertIn('ADJUSTMENT_TARGET_AGENT="auto"', workflow_config)
-        self.assertIn("auto、coder、analyzer、reader", workflow_config)
+        self.assertIn("auto、writer、coder、analyzer、reader", workflow_config)
         self.assertIn("--detach", (scripts / "_common.sh").read_text())
         build_requirements = (root / "requirements-build.txt").read_text()
         self.assertIn("setuptools>=68", build_requirements)
@@ -806,10 +807,12 @@ class WorkflowTests(unittest.TestCase):
         )
 
     def test_routes(self):
-        self.assertEqual(_destination("coder", "ready_for_run"), "runner")
+        self.assertEqual(_destination("writer", "ready_for_run"), "runner")
+        self.assertEqual(_destination("writer", "need_solver"), "coder")
+        self.assertEqual(_destination("coder", "solver_ready"), "writer")
         self.assertEqual(_destination("runner", "issue"), "analyzer")
         self.assertEqual(_destination("runner", "launch_requested"), "watcher")
-        self.assertEqual(_destination("analyzer", "proposal_ready"), "coder")
+        self.assertEqual(_destination("analyzer", "proposal_ready"), "writer")
         self.assertEqual(_destination("analyzer", "validated"), "human")
         self.assertEqual(_destination("analyzer", "blocked"), "human")
         self.assertEqual(_destination("coder", "need_evidence"), "reader")
@@ -823,7 +826,8 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(config["primary_run_script"], "run_case.sh")
             self.assertEqual(config["mesh_validation_script"], "validate_mesh.sh")
             self.assertEqual(config["clean_script"], "clean_case.sh")
-            self.assertEqual(config["schema"], "openfoam-codex-team/v10")
+            self.assertEqual(config["schema"], "openfoam-codex-team/v11")
+            self.assertEqual(Path(config["solver_library"]), case.parent / "localSolver")
             self.assertEqual(config["mineru_output_dir"], "papers/mineru_output")
             self.assertEqual(config["codex_retry_max_attempts"], 3)
             self.assertEqual(config["codex_retry_initial_delay"], 15)
@@ -921,15 +925,15 @@ class WorkflowTests(unittest.TestCase):
                 "model": None,
                 "run_timeout": -1,
                 "compile_allowed": False,
-                "solver_workspace": "localSolver",
+                "solver_library": str(case.parent / "localSolver"),
                 "reader_directories": ["references"],
                 "reader_request": "extract relevant evidence",
-                "reader_return_to": "coder",
+                "reader_return_to": "writer",
                 "reader_requester": "human",
                 "reader_calls": 0,
             }
             final = build_workflow(backend, entry_point="reader").invoke(state)
-            self.assertEqual(backend.roles, ["reader", "coder", "runner"])
+            self.assertEqual(backend.roles, ["reader", "writer", "runner"])
             self.assertEqual(final["last_status"], "completed")
             report = (case / "task" / "reader_report.md").read_text()
             self.assertIn("## ", report)
@@ -1019,9 +1023,9 @@ class WorkflowTests(unittest.TestCase):
             references.mkdir()
             (references / "outside").symlink_to(Path(temp).parent)
             with self.assertRaisesRegex(ValueError, "must not contain symlinks"):
-                validate_reader_directories(case, ["references"], "localSolver")
+                validate_reader_directories(case, ["references"])
             with self.assertRaisesRegex(ValueError, "protected data"):
-                validate_reader_directories(case, ["task"], "localSolver")
+                validate_reader_directories(case, ["task"])
 
     def test_reader_is_not_invoked_without_explicit_directories(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -1042,10 +1046,10 @@ class WorkflowTests(unittest.TestCase):
                 "model": None,
                 "run_timeout": -1,
                 "compile_allowed": False,
-                "solver_workspace": "localSolver",
+                "solver_library": str(case.parent / "localSolver"),
             }
             build_workflow(backend).invoke(state)
-            self.assertEqual(backend.roles, ["coder", "runner"])
+            self.assertEqual(backend.roles, ["writer", "runner"])
 
             class UnauthorizedRequestBackend:
                 def __init__(self):
@@ -1061,11 +1065,11 @@ class WorkflowTests(unittest.TestCase):
             final = build_workflow(unauthorized).invoke(
                 {**state, "task_id": "reader-unauthorized"}
             )
-            self.assertEqual(unauthorized.roles, ["coder"])
+            self.assertEqual(unauthorized.roles, ["writer"])
             self.assertEqual(final["last_status"], "blocked")
             self.assertIn("未由人类显式启用", final["result_summary"])
 
-    def test_coder_can_request_reader_only_after_human_enablement(self):
+    def test_writer_can_request_reader_only_after_human_enablement(self):
         with tempfile.TemporaryDirectory() as temp:
             case = Path(temp)
             initialize_case(case, [])
@@ -1089,21 +1093,21 @@ class WorkflowTests(unittest.TestCase):
                 "model": None,
                 "run_timeout": -1,
                 "compile_allowed": False,
-                "solver_workspace": "localSolver",
+                "solver_library": str(case.parent / "localSolver"),
                 "reader_directories": ["references"],
                 "reader_request": "",
-                "reader_return_to": "coder",
+                "reader_return_to": "writer",
                 "reader_requester": "human",
                 "reader_calls": 0,
             }
             final = build_workflow(backend).invoke(state)
             self.assertEqual(
-                backend.roles, ["coder", "reader", "coder", "runner"]
+                backend.roles, ["writer", "reader", "writer", "runner"]
             )
             self.assertEqual(final["last_status"], "completed")
             evidence_path = next((case / "task" / "evidence").glob("*.json"))
             evidence = json.loads(evidence_path.read_text())
-            self.assertEqual(evidence["requester"], "coder")
+            self.assertEqual(evidence["requester"], "writer")
             self.assertIn("第 12 行", (case / "task" / "reader_report.md").read_text())
             self.assertTrue((case / "task" / "reader-materials.json").is_file())
 
@@ -1132,10 +1136,10 @@ class WorkflowTests(unittest.TestCase):
                 "model": None,
                 "run_timeout": -1,
                 "compile_allowed": False,
-                "solver_workspace": "localSolver",
+                "solver_library": str(case.parent / "localSolver"),
                 "reader_directories": ["references"],
                 "reader_request": "find the value and its source",
-                "reader_return_to": "coder",
+                "reader_return_to": "writer",
                 "reader_requester": "human",
                 "reader_calls": 0,
             }
@@ -1216,7 +1220,7 @@ class WorkflowTests(unittest.TestCase):
             adjusted_event = json.loads(
                 (case / "task" / "events.jsonl").read_text().splitlines()[-1]
             )
-            self.assertEqual(adjusted_event["to"], "coder")
+            self.assertEqual(adjusted_event["to"], "writer")
 
             with patch("openfoam_team.submission.subprocess.Popen", return_value=process):
                 targeted = queue_submission(
@@ -1297,7 +1301,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(control.read_text(), "original")
             self.assertEqual(script.read_text(), "allowed")
 
-    def test_graph_runs_coder_then_runner(self):
+    def test_graph_runs_writer_then_runner(self):
         with tempfile.TemporaryDirectory() as temp:
             case = Path(temp)
             initialize_case(case, [])
@@ -1315,7 +1319,7 @@ class WorkflowTests(unittest.TestCase):
                 "model": None,
                 "run_timeout": -1,
                 "compile_allowed": False,
-                "solver_workspace": "localSolver",
+                "solver_library": str(case.parent / "localSolver"),
             }
             final = build_workflow(FakeBackend()).invoke(state)
             self.assertEqual(final["last_agent"], "runner")
@@ -1327,7 +1331,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn("当前 Agent：无", display)
             self.assertIn("本轮工作流已完成", display)
             history = (case / "task" / "history.md").read_text()
-            self.assertRegex(history, r"## .* coder\n### case ready")
+            self.assertRegex(history, r"## .* writer\n### case ready")
             self.assertRegex(history, r"## .* runner\n### run complete")
 
     def test_human_status_names_running_agent_and_wait_target(self):
@@ -1404,13 +1408,13 @@ class WorkflowTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "read-only for runner"):
                 initialize_case(case, ["validate_mesh.sh"])
 
-    def test_placeholder_scripts_block_coder_handoff(self):
+    def test_placeholder_scripts_block_writer_handoff(self):
         class PlaceholderBackend:
             def __init__(self, mode):
                 self.mode = mode
 
             def invoke(self, role, case_dir, prompt):
-                if role != "coder":
+                if role != "writer":
                     raise AssertionError(f"unexpected role: {role}")
                 write_contract_scripts(case_dir)
                 if self.mode == "run":
@@ -1440,7 +1444,6 @@ class WorkflowTests(unittest.TestCase):
             "model": None,
             "run_timeout": -1,
             "compile_allowed": False,
-            "solver_workspace": "localSolver",
         }
         for mode, expected in (
             ("run", "实际求解命令"),
@@ -1451,7 +1454,11 @@ class WorkflowTests(unittest.TestCase):
                 case = Path(temp)
                 initialize_case(case, [])
                 final = build_workflow(PlaceholderBackend(mode)).invoke(
-                    {**state_template, "case_dir": str(case)}
+                    {
+                        **state_template,
+                        "case_dir": str(case),
+                        "solver_library": str(case.parent / "localSolver"),
+                    }
                 )
                 self.assertEqual(final["last_status"], "blocked")
                 self.assertIn(expected, final["result_summary"])
@@ -1475,7 +1482,7 @@ class WorkflowTests(unittest.TestCase):
                 "clean_case.sh",
                 "localSolver",
                 result("ready_for_run", "case ready"),
-                "coder",
+                "writer",
             )
 
             self.assertEqual(checked["status"], "ready_for_run")
@@ -1497,7 +1504,7 @@ class WorkflowTests(unittest.TestCase):
                 "clean_case.sh",
                 "localSolver",
                 result("ready_for_run", "case ready"),
-                "coder",
+                "writer",
             )
 
             self.assertEqual(checked["status"], "ready_for_run")
@@ -1519,7 +1526,7 @@ class WorkflowTests(unittest.TestCase):
                 "clean_case.sh",
                 "localSolver",
                 ready,
-                "coder",
+                "writer",
             )
             self.assertEqual(checked["status"], "blocked")
             self.assertIn("人工日志模式", checked["summary"])
@@ -1537,7 +1544,7 @@ class WorkflowTests(unittest.TestCase):
                 "clean_case.sh",
                 "localSolver",
                 ready,
-                "coder",
+                "writer",
             )
             self.assertEqual(checked["status"], "blocked")
             self.assertIn("latestTime", checked["summary"])
@@ -1559,15 +1566,15 @@ class WorkflowTests(unittest.TestCase):
                 "clean_case.sh",
                 "localSolver",
                 result("ready_for_run", "case ready"),
-                "coder",
+                "writer",
             )
 
             self.assertEqual(checked["status"], "ready_for_run")
 
-    def test_missing_primary_run_script_blocks_coder_handoff(self):
+    def test_missing_primary_run_script_blocks_writer_handoff(self):
         class MissingScriptBackend:
             def invoke(self, role, case_dir, prompt):
-                if role == "coder":
+                if role == "writer":
                     self.prompt = prompt
                     return result("ready_for_run", "claimed ready")
                 raise AssertionError(f"unexpected role: {role}")
@@ -1590,7 +1597,7 @@ class WorkflowTests(unittest.TestCase):
                 "model": None,
                 "run_timeout": -1,
                 "compile_allowed": False,
-                "solver_workspace": "localSolver",
+                "solver_library": str(case.parent / "localSolver"),
             }
             final = build_workflow(backend).invoke(state)
             self.assertEqual(final["last_status"], "blocked")
@@ -1626,7 +1633,7 @@ class WorkflowTests(unittest.TestCase):
                 "model": None,
                 "run_timeout": -1,
                 "compile_allowed": False,
-                "solver_workspace": "localSolver",
+                "solver_library": str(case.parent / "localSolver"),
             }
             final = build_workflow(BrokenRunnerBackend()).invoke(state)
             self.assertEqual(final["last_status"], "blocked")
@@ -1657,7 +1664,7 @@ class WorkflowTests(unittest.TestCase):
                 "model": None,
                 "run_timeout": 99,
                 "compile_allowed": False,
-                "solver_workspace": "localSolver",
+                "solver_library": str(case.parent / "localSolver"),
             }
             queued = {
                 "run_id": "run-1",
@@ -1688,9 +1695,9 @@ class WorkflowTests(unittest.TestCase):
                 "model": None,
                 "run_timeout": -1,
                 "compile_allowed": False,
-                "solver_workspace": "localSolver",
+                "solver_library": str(case.parent / "localSolver"),
             }
-            _invoke_persistent(case, "thread-1", state, FakeBackend(), "coder", 12)
+            _invoke_persistent(case, "thread-1", state, FakeBackend(), "writer", 12)
             database = case / "task" / "workflow.sqlite3"
             with sqlite3.connect(database) as connection:
                 count = connection.execute(
@@ -1723,6 +1730,24 @@ class WorkflowTests(unittest.TestCase):
             with sqlite3.connect(migrated.database) as connection:
                 self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 1)
 
+    def test_legacy_solver_workspace_column_is_migrated_and_hidden(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            store = RunStore(case)
+            with sqlite3.connect(store.database) as connection:
+                connection.execute(
+                    "ALTER TABLE runs RENAME COLUMN solver_library TO solver_workspace"
+                )
+            migrated = RunStore(case)
+            library = str(case.parent / "localSolver")
+            run = migrated.create(
+                "solver-library", "test", "true", 0, 2, 0, None, False, library
+            )
+            self.assertEqual(run["solver_library"], library)
+            self.assertNotIn("solver_workspace", run)
+            self.assertNotIn("solver_workspace", migrated.list()[0])
+
     def test_launch_can_register_run_while_checkpoint_connection_is_open(self):
         with tempfile.TemporaryDirectory() as temp:
             case = Path(temp)
@@ -1742,7 +1767,7 @@ class WorkflowTests(unittest.TestCase):
                 "model": None,
                 "run_timeout": 5,
                 "compile_allowed": False,
-                "solver_workspace": "localSolver",
+                "solver_library": str(case.parent / "localSolver"),
             }
             with patch("openfoam_team.watcher.spawn_watcher", return_value=12345):
                 final = _invoke_persistent(
@@ -1750,7 +1775,7 @@ class WorkflowTests(unittest.TestCase):
                     "concurrent-sqlite-thread",
                     state,
                     FakeLaunchBackend(),
-                    "coder",
+                    "writer",
                     12,
                 )
             self.assertEqual(final["last_status"], "launch_requested")
@@ -1864,7 +1889,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertIsNotNone(latest_pending_adjustment(case, run["run_id"]))
             live = read_agent_status(case)
             self.assertEqual(live["phase"], "waiting_for_run")
-            self.assertEqual(live["previous_agent"], "coder")
+            self.assertEqual(live["previous_agent"], "writer")
             self.assertEqual(live["next_agent"], "analyzer")
 
             with solver_log.open("a") as stream:
@@ -1914,8 +1939,13 @@ class WorkflowTests(unittest.TestCase):
                 "application activeNematicFoam;\n"
                 "deltaT 5e-5;\nadjustTimeStep yes;\nmaxCo 0.5;\nmaxDeltaT 5e-5;\n"
             )
-            source = case / "localSolver" / "src" / "activeNematicFoam"
-            source.mkdir(parents=True)
+            initialize_case(case, [])
+            source = (
+                Path(load_config(case)["solver_library"])
+                / "src"
+                / "activeNematicFoam"
+            )
+            source.mkdir(parents=True, exist_ok=True)
             (source / "activeNematicFoam.C").write_text('#include "CourantNo.H"\n')
             capability = detect_timestep_capability(case)
             self.assertEqual(capability["set_max_co"], "supported")
@@ -2217,7 +2247,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(esi["family"], "openfoam-com")
             self.assertFalse(unknown["supported"])
 
-    def test_force_coeffs_discovery_requires_unambiguous_coder_approval(self):
+    def test_force_coeffs_discovery_requires_unambiguous_writer_approval(self):
         with tempfile.TemporaryDirectory() as temp:
             case = Path(temp)
             initialize_case(case, [])
@@ -2247,7 +2277,7 @@ class WorkflowTests(unittest.TestCase):
                 result_value = discover_force_coeffs(
                     case, configure=True, backend=backend
                 )
-            self.assertEqual(backend.roles, ["analyzer", "coder"])
+            self.assertEqual(backend.roles, ["analyzer", "writer"])
             self.assertTrue(result_value["configured"])
             self.assertEqual(ensure.call_args.kwargs["patches"], ["cylinder"])
             self.assertEqual(ensure.call_args.kwargs["area_ref"], 0.02)
@@ -2403,26 +2433,147 @@ class WorkflowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             case = Path(temp)
             initialize_case(case, [])
+            library = load_config(case)["solver_library"]
             denied = result("ready_for_run", "compile")
-            denied["commands"] = ["cd localSolver/src/demo && wmake"]
-            enforce_coder_policy(case, denied, "localSolver", False)
+            denied["commands"] = ["cd src/demo && wmake"]
+            enforce_coder_policy(case, denied, library, False)
             self.assertEqual(denied["status"], "blocked")
             self.assertIn("明确设置编译授权", denied["next_request"])
 
             denied_clean = result("ready_for_run", "clean build")
-            denied_clean["commands"] = ["cd localSolver/src/demo && wclean"]
-            enforce_coder_policy(case, denied_clean, "localSolver", False)
+            denied_clean["commands"] = ["cd src/demo && wclean"]
+            enforce_coder_policy(case, denied_clean, library, False)
             self.assertEqual(denied_clean["status"], "blocked")
 
             upload = result("ready_for_run", "upload")
             upload["commands"] = ["git push origin main"]
-            enforce_coder_policy(case, upload, "localSolver", True)
+            enforce_coder_policy(case, upload, library, True)
             self.assertEqual(upload["status"], "blocked")
+
+    def test_shared_solver_registry_records_identity_and_human_document(self):
+        with tempfile.TemporaryDirectory() as temp:
+            collection = Path(temp)
+            case = collection / "case-a"
+            case.mkdir()
+            initialize_case(case, [], case_collection_dir=str(collection))
+            library = Path(load_config(case)["solver_library"])
+            artifact = library / "artifacts" / "demo-v1" / "demoFoam"
+            artifact.parent.mkdir(parents=True)
+            artifact.write_bytes(b"\x7fELFdemo")
+            artifact.chmod(0o755)
+            value = result("solver_ready", "共享求解器构建验证完成。")
+            value["solver_manifest"] = {
+                "artifact_id": "demo-v1",
+                "solver_name": "demoFoam",
+                "kind": "application",
+                "artifact_path": "artifacts/demo-v1/demoFoam",
+                "capabilities": ["不可压缩瞬态流动"],
+                "algorithms": ["PIMPLE"],
+                "implementation": "基于已安装版本源码扩展一个输运方程。",
+                "applicability": ["Foundation 10，当前 WM_OPTIONS"],
+                "references": ["reader evidence：paper.pdf 第 3 节"],
+                "validation_status": "build_verified",
+            }
+            identity = {
+                "WM_PROJECT": "OpenFOAM",
+                "WM_PROJECT_VERSION": "10",
+                "WM_OPTIONS": "linux64GccDPInt32Opt",
+                "WM_COMPILER": "Gcc",
+            }
+            with patch.dict(os.environ, identity, clear=False):
+                manifest_path = register_solver_result(library, value)
+                catalog = catalog_summary(library, "demo-v1")
+            self.assertEqual(manifest_path, "registry/solvers/demo-v1.json")
+            self.assertTrue(catalog[0]["environment_match"])
+            self.assertTrue((library / "docs" / "solvers" / "demo-v1.md").is_file())
+
+    def test_disabled_coder_routes_solver_gap_to_human(self):
+        class SolverGapBackend:
+            def invoke(self, role, case_dir, prompt):
+                self.role = role
+                value = result("need_solver", "需要新增求解器能力。")
+                value["next_request"] = "需要自定义输运模型。"
+                return value
+
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            backend = SolverGapBackend()
+            state = {
+                "case_dir": str(case),
+                "task_id": "coder-disabled",
+                "request": "prepare",
+                "cycle": 0,
+                "max_cycles": 2,
+                "last_agent": "human",
+                "last_status": "submitted",
+                "finished": False,
+                "result_summary": "",
+                "run_id": "",
+                "model": None,
+                "run_timeout": -1,
+                "compile_allowed": False,
+                "coder_mode": "disabled",
+                "solver_artifact_id": "",
+            }
+            final = build_workflow(backend).invoke(state)
+            self.assertEqual(backend.role, "writer")
+            self.assertEqual(final["last_status"], "blocked")
+            self.assertIn("CODER_MODE=disabled", final["result_summary"])
+
+    def test_coder_calls_stop_at_max_cycles(self):
+        class SolverLoopBackend:
+            def __init__(self):
+                self.roles = []
+
+            def invoke(self, role, case_dir, prompt):
+                self.roles.append(role)
+                if role == "writer":
+                    return result("need_solver", "仍缺少自定义能力。")
+                return result("solver_not_required", "请重新核对原生求解器。")
+
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            backend = SolverLoopBackend()
+            final = build_workflow(backend).invoke(
+                {
+                    "case_dir": str(case),
+                    "task_id": "coder-limit",
+                    "request": "resolve solver capability",
+                    "cycle": 0,
+                    "max_cycles": 2,
+                    "last_agent": "human",
+                    "last_status": "submitted",
+                    "finished": False,
+                    "result_summary": "",
+                    "run_id": "",
+                    "model": None,
+                    "run_timeout": -1,
+                    "compile_allowed": False,
+                    "solver_library": str(case.parent / "localSolver"),
+                    "coder_mode": "auto",
+                    "solver_artifact_id": "",
+                    "coder_calls": 0,
+                    "reader_directories": [],
+                    "reader_request": "",
+                    "reader_return_to": "writer",
+                    "reader_requester": "human",
+                    "reader_calls": 0,
+                    "reader_parsed_files": [],
+                }
+            )
+            self.assertEqual(
+                backend.roles, ["writer", "coder", "writer", "coder", "writer"]
+            )
+            self.assertEqual(final["last_status"], "blocked")
+            self.assertIn("最大调用次数", final["result_summary"])
 
     def test_compile_policy_ignores_tool_discovery_and_plain_text(self):
         with tempfile.TemporaryDirectory() as temp:
             case = Path(temp)
             initialize_case(case, [])
+            library = load_config(case)["solver_library"]
             inspected = result("ready_for_run", "environment inspection")
             inspected["_trace_commands"] = [
                 "/bin/bash -lc \"mkdir -p log/workflow\n"
@@ -2435,7 +2586,7 @@ class WorkflowTests(unittest.TestCase):
                 "}\""
             ]
 
-            enforce_coder_policy(case, inspected, "localSolver", True)
+            enforce_coder_policy(case, inspected, library, True)
 
             self.assertEqual(inspected["status"], "ready_for_run")
             self.assertNotIn("_trace_commands", inspected)
@@ -2443,7 +2594,7 @@ class WorkflowTests(unittest.TestCase):
 
             wrapped_compile = result("ready_for_run", "wrapped compile")
             wrapped_compile["commands"] = ['/bin/bash -lc "wmake"']
-            enforce_coder_policy(case, wrapped_compile, "localSolver", False)
+            enforce_coder_policy(case, wrapped_compile, library, False)
             self.assertEqual(wrapped_compile["status"], "blocked")
             self.assertTrue(
                 any("本轮未授权编译" in item for item in wrapped_compile["details"])
@@ -2453,44 +2604,47 @@ class WorkflowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             case = Path(temp)
             initialize_case(case, [])
-            make_dir = case / "localSolver" / "src" / "demo" / "Make"
-            make_dir.mkdir(parents=True)
+            library = Path(load_config(case)["solver_library"])
+            make_dir = library / "src" / "demo" / "Make"
+            make_dir.mkdir(parents=True, exist_ok=True)
             make_files = make_dir / "files"
             make_files.write_text("demo.C\nEXE = $(FOAM_USER_APPBIN)/demo\n")
             denied = result("ready_for_run", "bad target")
             denied["files_changed"] = [
-                "localSolver/src/demo/Make/files"
+                "src/demo/Make/files"
             ]
-            enforce_coder_policy(case, denied, "localSolver", True)
+            enforce_coder_policy(case, denied, str(library), True)
             self.assertEqual(denied["status"], "blocked")
             self.assertIn("无需重复授权", denied["next_request"])
 
-            target = case / "localSolver" / "bin" / "demo"
+            target = library / "artifacts" / "demo-v1" / "demo"
+            target.parent.mkdir(parents=True, exist_ok=True)
             make_files.write_text(f"demo.C\nEXE = {target}\n")
             target.write_bytes(b"\x7fELF")
             target.chmod(0o755)
             allowed = result("ready_for_run", "local target")
-            allowed["commands"] = ["cd localSolver/src/demo && wmake"]
-            enforce_coder_policy(case, allowed, "localSolver", True)
+            allowed["commands"] = ["cd src/demo && wmake"]
+            enforce_coder_policy(case, allowed, str(library), True)
             self.assertEqual(allowed["status"], "ready_for_run")
 
-            library_target = case / "localSolver" / "bin" / "libDemo"
+            library_target = library / "artifacts" / "demo-lib-v1" / "libDemo"
+            library_target.parent.mkdir(parents=True, exist_ok=True)
             make_files.write_text(f"demo.C\nLIB = {library_target}\n")
             Path(str(library_target) + ".so").write_bytes(b"\x7fELF")
             library = result("ready_for_run", "local library")
             library["commands"] = [
-                "(cd localSolver/src/demo && wclean)",
-                "(cd localSolver/src/demo && wmake)",
+                "(cd src/demo && wclean)",
+                "(cd src/demo && wmake)",
             ]
-            enforce_coder_policy(case, library, "localSolver", True)
+            enforce_coder_policy(case, library, str(Path(load_config(case)["solver_library"])), True)
             self.assertEqual(library["status"], "ready_for_run")
 
             Path(str(library_target) + ".so").unlink()
             missing_library = result("ready_for_run", "missing library output")
             missing_library["commands"] = [
-                "(cd localSolver/src/demo && wmake)"
+                "(cd src/demo && wmake)"
             ]
-            enforce_coder_policy(case, missing_library, "localSolver", True)
+            enforce_coder_policy(case, missing_library, str(Path(load_config(case)["solver_library"])), True)
             self.assertEqual(missing_library["status"], "blocked")
             self.assertTrue(
                 any("未生成 ELF 共享库" in item for item in missing_library["details"])
@@ -2499,37 +2653,38 @@ class WorkflowTests(unittest.TestCase):
             make_files.write_text("demo.C\nLIB = $(FOAM_USER_LIBBIN)/libDemo\n")
             external_library = result("ready_for_run", "external library")
             external_library["files_changed"] = [
-                "localSolver/src/demo/Make/files"
+                "src/demo/Make/files"
             ]
-            enforce_coder_policy(case, external_library, "localSolver", True)
+            enforce_coder_policy(case, external_library, str(Path(load_config(case)["solver_library"])), True)
             self.assertEqual(external_library["status"], "blocked")
 
             make_files.write_text(
                 f"demo.C\nEXE = {target}\nLIB = {library_target}\n"
             )
             ambiguous = result("ready_for_run", "two targets")
-            ambiguous["files_changed"] = ["localSolver/src/demo/Make/files"]
-            enforce_coder_policy(case, ambiguous, "localSolver", True)
+            ambiguous["files_changed"] = ["src/demo/Make/files"]
+            enforce_coder_policy(case, ambiguous, str(Path(load_config(case)["solver_library"])), True)
             self.assertEqual(ambiguous["status"], "blocked")
             self.assertIn("必须且只能声明一个", ambiguous["details"][-1])
 
             compiler = result("ready_for_run", "direct compiler")
-            compiler["commands"] = ["cd localSolver/src/demo && gcc demo.C -o demo"]
-            enforce_coder_policy(case, compiler, "localSolver", True)
+            compiler["commands"] = ["cd src/demo && gcc demo.C -o demo"]
+            enforce_coder_policy(case, compiler, str(Path(load_config(case)["solver_library"])), True)
             self.assertEqual(compiler["status"], "blocked")
 
     def test_compile_policy_ignores_dormant_make_projects(self):
         with tempfile.TemporaryDirectory() as temp:
             case = Path(temp)
             initialize_case(case, [])
-            make_dir = case / "localSolver" / "src" / "dormant" / "Make"
-            make_dir.mkdir(parents=True)
+            library = Path(load_config(case)["solver_library"])
+            make_dir = library / "src" / "dormant" / "Make"
+            make_dir.mkdir(parents=True, exist_ok=True)
             (make_dir / "files").write_text(
                 "dormant.C\nLIB = $(FOAM_USER_LIBBIN)/libDormant\n"
             )
             unrelated = result("ready_for_run", "case-only change")
             unrelated["files_changed"] = ["system/controlDict"]
-            enforce_coder_policy(case, unrelated, "localSolver", True)
+            enforce_coder_policy(case, unrelated, str(library), True)
             self.assertEqual(unrelated["status"], "ready_for_run")
 
     def test_compile_policy_blocks_symlink_and_restores_external_artifact(self):
@@ -2539,16 +2694,12 @@ class WorkflowTests(unittest.TestCase):
         ):
             case = Path(temp)
             initialize_case(case, [])
-            solver_bin = case / "localSolver" / "bin"
-            solver_bin.rmdir()
-            solver_bin.symlink_to(Path(external), target_is_directory=True)
+            library = case / "solver-link"
+            library.symlink_to(Path(external), target_is_directory=True)
             symlinked = result("ready_for_run", "symlink")
-            enforce_coder_policy(case, symlinked, "localSolver", True)
+            enforce_coder_policy(case, symlinked, str(library), True)
             self.assertEqual(symlinked["status"], "blocked")
-
-            solver_bin.unlink()
-            solver_bin.mkdir()
-            guard = SolverSourceGuard(case, "localSolver")
+            guard = SolverSourceGuard(case)
             guard.capture()
             escaped_object = case / "escaped.o"
             escaped_object.write_bytes(b"compiled")
@@ -2562,14 +2713,18 @@ class WorkflowTests(unittest.TestCase):
             outside = case / "customSolver.C"
             outside.write_text("original")
             local = case / "localSolver" / "src" / "demo.C"
+            local.parent.mkdir(parents=True)
             local.write_text("local-original")
-            source_guard = SolverSourceGuard(case, "localSolver")
+            source_guard = SolverSourceGuard(case)
             source_guard.capture()
             outside.write_text("forbidden")
             local.write_text("local-allowed")
-            self.assertEqual(source_guard.restore_violations(), ["customSolver.C"])
+            self.assertEqual(
+                source_guard.restore_violations(),
+                ["customSolver.C", "localSolver/src/demo.C"],
+            )
             self.assertEqual(outside.read_text(), "original")
-            self.assertEqual(local.read_text(), "local-allowed")
+            self.assertEqual(local.read_text(), "local-original")
 
             runner_guard = RunnerGuard(case, [], ["localSolver"])
             runner_guard.capture()
@@ -2577,7 +2732,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(
                 runner_guard.restore_violations(), ["localSolver/src/demo.C"]
             )
-            self.assertEqual(local.read_text(), "local-allowed")
+            self.assertEqual(local.read_text(), "local-original")
 
 
 if __name__ == "__main__":

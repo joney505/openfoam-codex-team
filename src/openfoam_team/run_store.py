@@ -57,7 +57,7 @@ class RunStore:
                     cycle INTEGER NOT NULL,
                     model TEXT,
                     compile_allowed INTEGER NOT NULL DEFAULT 0,
-                    solver_workspace TEXT NOT NULL DEFAULT 'localSolver',
+                    solver_library TEXT NOT NULL DEFAULT '',
                     watcher_pid INTEGER,
                     watcher_start_ticks TEXT,
                     handler_claimed INTEGER NOT NULL DEFAULT 0,
@@ -78,10 +78,18 @@ class RunStore:
                 ("handler_start_ticks", "TEXT"),
                 ("handler_claimed_at", "TEXT"),
                 ("compile_allowed", "INTEGER NOT NULL DEFAULT 0"),
-                ("solver_workspace", "TEXT NOT NULL DEFAULT 'localSolver'"),
+                ("solver_library", "TEXT NOT NULL DEFAULT ''"),
             ):
                 if name not in columns:
                     connection.execute(f"ALTER TABLE runs ADD COLUMN {name} {sql_type}")
+            if "solver_workspace" in columns:
+                connection.execute(
+                    """
+                    UPDATE runs
+                    SET solver_library = solver_workspace
+                    WHERE solver_library = '' AND solver_workspace != ''
+                    """
+                )
             self._migrate_legacy_runs(connection)
 
     def _migrate_legacy_runs(self, connection: sqlite3.Connection) -> None:
@@ -129,7 +137,7 @@ class RunStore:
         cycle: int,
         model: Optional[str],
         compile_allowed: bool = False,
-        solver_workspace: str = "localSolver",
+        solver_library: str = "",
     ) -> Dict[str, Any]:
         run_id = str(uuid.uuid4())
         log_path = f"log/run-{run_id}.log"
@@ -140,7 +148,7 @@ class RunStore:
                 INSERT INTO runs (
                     run_id, task_id, case_dir, request, command, timeout_seconds,
                     status, created_at, log_path, max_cycles, cycle, model,
-                    compile_allowed, solver_workspace
+                    compile_allowed, solver_library
                 ) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
@@ -156,7 +164,7 @@ class RunStore:
                     cycle,
                     model,
                     int(compile_allowed),
-                    solver_workspace,
+                    solver_library,
                 ),
             )
         self.append_event(run_id, "queued", {"command": command})
@@ -169,7 +177,7 @@ class RunStore:
             ).fetchone()
         if row is None:
             raise KeyError(f"Unknown run_id: {run_id}")
-        return dict(row)
+        return self._public_row(row)
 
     def list(self, active_only: bool = False) -> List[Dict[str, Any]]:
         query = "SELECT * FROM runs"
@@ -180,7 +188,16 @@ class RunStore:
             values = tuple(sorted(ACTIVE_STATES))
         query += " ORDER BY created_at DESC"
         with self._connect() as connection:
-            return [dict(row) for row in connection.execute(query, values).fetchall()]
+            return [
+                self._public_row(row)
+                for row in connection.execute(query, values).fetchall()
+            ]
+
+    @staticmethod
+    def _public_row(row: sqlite3.Row) -> Dict[str, Any]:
+        value = dict(row)
+        value.pop("solver_workspace", None)
+        return value
 
     def update(self, run_id: str, status: Optional[str] = None, **fields: Any) -> None:
         allowed = {

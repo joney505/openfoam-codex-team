@@ -5,6 +5,7 @@ import re
 import sqlite3
 import subprocess
 import uuid
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -20,6 +21,7 @@ from .prompts import build_prompt
 from .run_store import RunStore
 from .mineru import prepare_reader_materials
 from .solver_evidence import write_run_evidence
+from .solver_registry import build_lock, catalog_summary, register_solver_result
 from .storage import (
     append_event,
     append_history,
@@ -49,7 +51,10 @@ class WorkflowState(TypedDict):
     model: Optional[str]
     run_timeout: int
     compile_allowed: bool
-    solver_workspace: str
+    solver_library: str
+    coder_mode: str
+    solver_artifact_id: str
+    coder_calls: int
     reader_directories: list[str]
     reader_request: str
     reader_return_to: str
@@ -87,7 +92,7 @@ MESH_COMMANDS = (
 READER_REQUEST_DIRECTIVE = re.compile(
     r"(?im)^\s*READER_REQUEST\s*:\s*(?:true|yes|1)\s*(?:#.*)?$"
 )
-ADJUSTMENT_ENTRY_AGENTS = {"auto", "coder", "analyzer", "reader"}
+ADJUSTMENT_ENTRY_AGENTS = {"auto", "writer", "coder", "analyzer", "reader"}
 
 
 def plan_reader_entry(
@@ -129,7 +134,7 @@ def resolve_entry_agent(
 ) -> tuple[str, bool, str]:
     if requested_entry_agent not in ADJUSTMENT_ENTRY_AGENTS:
         raise ValueError(
-            "entry agent must be one of: auto, coder, analyzer, reader"
+            "entry agent must be one of: auto, writer, coder, analyzer, reader"
         )
     if requested_entry_agent != "auto" and not is_adjustment:
         raise ValueError("explicit entry agent is only allowed for adjustments")
@@ -139,13 +144,13 @@ def resolve_entry_agent(
                 "entry agent reader requires at least one authorized --reader-dir"
             )
         return "reader", True, "explicit_entry_reader"
-    if requested_entry_agent in {"coder", "analyzer"}:
+    if requested_entry_agent in {"writer", "coder", "analyzer"}:
         return requested_entry_agent, False, f"explicit_entry_{requested_entry_agent}"
     reader_initial_call, reader_trigger = plan_reader_entry(
         case_dir, request, reader_directories, is_adjustment
     )
     return (
-        "reader" if reader_initial_call else "coder",
+        "reader" if reader_initial_call else "writer",
         reader_initial_call,
         reader_trigger,
     )
@@ -189,16 +194,16 @@ def enforce_script_contracts(
     primary_run_script: str,
     mesh_validation_script: str,
     clean_script: str,
-    solver_workspace: str,
+    solver_library: str,
     result: Dict[str, Any],
     role: str,
     reconstruct_policy: str = "latest",
 ) -> Dict[str, Any]:
-    expected_status = "ready_for_run" if role == "coder" else "launch_requested"
+    expected_status = "ready_for_run" if role == "writer" else "launch_requested"
     if result.get("status") != expected_status:
         return result
     required = [(primary_run_script, "主运行脚本")]
-    if role == "coder":
+    if role == "writer":
         required.extend(
             [
                 (mesh_validation_script, "网格验证脚本"),
@@ -213,7 +218,7 @@ def enforce_script_contracts(
         ),
         "",
     )
-    if not failure and role == "coder":
+    if not failure and role == "writer":
         run_text = (case_dir / primary_run_script).read_text(
             encoding="utf-8", errors="replace"
         )
@@ -223,7 +228,9 @@ def enforce_script_contracts(
         run_code = "\n".join(
             line.split("#", 1)[0] for line in run_text.splitlines()
         )
-        solver_bin_pattern = rf"{re.escape(solver_workspace)}/bin/[^\s;&|()]+"
+        solver_bin_pattern = (
+            rf"(?:{re.escape(solver_library)}|\.\./localSolver)/artifacts/[^\s;&|()]+"
+        )
         has_solver = _contains_command(run_text, ("foamRun",)) or bool(
             re.search(
                 r"(?:^|[;&|()]\s*)"
@@ -351,10 +358,10 @@ def enforce_script_contracts(
                 f"网格验证脚本未包含实际网格生成或导入命令：{mesh_validation_script}"
             )
     if failure:
-        failure_status = "blocked" if role == "coder" else "issue"
+        failure_status = "blocked" if role == "writer" else "issue"
         blocked = empty_result(failure_status, failure)
         blocked["next_request"] = (
-            "coder 必须修复三个固定脚本契约后重新提交："
+            "writer 必须修复三个固定脚本契约后重新提交："
             f"{primary_run_script}、{mesh_validation_script}、{clean_script}。"
         )
         return blocked
@@ -464,7 +471,7 @@ def _source_has_original_reference(
 
 def build_workflow(
     backend: CodexCliBackend,
-    entry_point: str = "coder",
+    entry_point: str = "writer",
     checkpointer: Optional[SqliteSaver] = None,
 ):
     def run_role(state: WorkflowState, role: str) -> Dict[str, Any]:
@@ -507,13 +514,17 @@ def build_workflow(
             config["mesh_validation_script"],
             config["clean_script"],
             config["runner_editable_scripts"],
-            config["solver_workspace"],
+            config["solver_library"],
             state["compile_allowed"],
             state.get("reader_directories", []),
             state.get("reader_request", ""),
             parsed_files,
             reader_source_map,
             config["reconstruct_policy"],
+            catalog_summary(
+                Path(config["solver_library"]), state.get("solver_artifact_id", "")
+            ),
+            state.get("solver_artifact_id", ""),
         )
         guard: Optional[RunnerGuard] = None
         solver_guard: Optional[SolverSourceGuard] = None
@@ -521,15 +532,18 @@ def build_workflow(
             guard = RunnerGuard(
                 case_dir,
                 config["runner_editable_scripts"],
-                [config["solver_workspace"]],
+                [],
             )
             guard.capture()
-        elif role == "coder":
-            solver_guard = SolverSourceGuard(case_dir, config["solver_workspace"])
+        elif role == "writer":
+            solver_guard = SolverSourceGuard(case_dir)
             solver_guard.capture()
         if role == "reader" and state.get("reader_calls", 0) >= state["max_cycles"]:
             result = empty_result("blocked", "reader 已达到本任务最大调用次数。")
             result["next_request"] = "需要人类检查证据需求后重新提交任务。"
+        elif role == "coder" and state.get("coder_calls", 0) >= state["max_cycles"]:
+            result = empty_result("blocked", "coder 已达到本任务最大调用次数。")
+            result["next_request"] = "需要人类检查求解器能力需求和产物选择后重新提交任务。"
         else:
             result = None
             if role == "reader":
@@ -563,7 +577,30 @@ def build_workflow(
                         summary=f"{role} 已启动，编排器正在等待 Codex CLI 返回。",
                         worker_pid=os.getpid(),
                     )
-                    result = backend.invoke(role, case_dir, prompt)
+                    coder_workspace = Path(config["solver_library"])
+                    lock = (
+                        build_lock(coder_workspace)
+                        if role == "coder" and state["compile_allowed"]
+                        else nullcontext()
+                    )
+                    with lock:
+                        if (
+                            role == "coder"
+                            and not state["compile_allowed"]
+                            and isinstance(backend, CodexCliBackend)
+                        ):
+                            result = backend.invoke_read_only(
+                                role, case_dir, prompt, workspace_dir=coder_workspace
+                            )
+                        elif role == "coder" and isinstance(backend, CodexCliBackend):
+                            result = backend.invoke(
+                                role,
+                                case_dir,
+                                prompt,
+                                workspace_dir=coder_workspace,
+                            )
+                        else:
+                            result = backend.invoke(role, case_dir, prompt)
             except (CodexInvocationError, OSError) as exc:
                 result = empty_result("blocked", str(exc))
                 result["next_request"] = "检查 Codex CLI 认证、权限和 trace 文件后重试。"
@@ -580,25 +617,56 @@ def build_workflow(
         )
         for key in ("request_or_discovery", "data_or_evidence", "source_analysis"):
             result.setdefault(key, [])
-        if role == "coder":
+        if role == "writer":
             restored_sources = solver_guard.restore_violations() if solver_guard else []
-            result = enforce_coder_policy(
-                case_dir,
-                result,
-                config["solver_workspace"],
-                state["compile_allowed"],
-                restored_sources,
-            )
+            if restored_sources:
+                result = empty_result(
+                    "blocked",
+                    "writer 越权修改了算例内的求解器源码或编译产物，编排器已回滚。",
+                )
+                result["details"] = restored_sources
             result = enforce_script_contracts(
                 case_dir,
                 config["primary_run_script"],
                 config["mesh_validation_script"],
                 config["clean_script"],
-                config["solver_workspace"],
+                config["solver_library"],
                 result,
                 role,
                 config["reconstruct_policy"],
             )
+        elif role == "coder":
+            result = enforce_coder_policy(
+                case_dir,
+                result,
+                config["solver_library"],
+                state["compile_allowed"],
+            )
+            manifest = result.get("solver_manifest") or {}
+            selected_id = state.get("solver_artifact_id", "")
+            if (
+                result.get("status") == "solver_ready"
+                and selected_id
+                and manifest.get("artifact_id") != selected_id
+            ):
+                result = empty_result(
+                    "blocked",
+                    "coder 返回的 artifact 与人类显式指定值不一致。",
+                )
+                result["next_request"] = (
+                    f"必须核对并使用 SOLVER_ARTIFACT_ID={selected_id}，不能静默替换。"
+                )
+            try:
+                manifest_path = register_solver_result(
+                    Path(config["solver_library"]), result
+                )
+                if manifest_path:
+                    result.setdefault("details", []).append(
+                        f"共享求解器 manifest：{manifest_path}"
+                    )
+            except (OSError, ValueError) as exc:
+                result = empty_result("blocked", f"共享求解器登记失败：{exc}")
+                result["next_request"] = "修正 artifact 或 manifest 后重新提交 coder。"
         else:
             result.pop("_trace_commands", None)
         if role == "reader":
@@ -638,7 +706,7 @@ def build_workflow(
                 config["primary_run_script"],
                 config["mesh_validation_script"],
                 config["clean_script"],
-                config["solver_workspace"],
+                config["solver_library"],
                 result,
                 role,
                 config["reconstruct_policy"],
@@ -661,7 +729,7 @@ def build_workflow(
                     cycle=state["cycle"],
                     model=state.get("model"),
                     compile_allowed=state["compile_allowed"],
-                    solver_workspace=state["solver_workspace"],
+                    solver_library=config["solver_library"],
                     primary_run_script=config["primary_run_script"],
                 )
                 run_id = run["run_id"]
@@ -673,15 +741,25 @@ def build_workflow(
                 result = empty_result("issue", f"后台运行启动失败：{exc}")
 
         cycle = state["cycle"] + (1 if role == "analyzer" else 0)
+        coder_calls = state.get("coder_calls", 0) + (1 if role == "coder" else 0)
         reader_calls = state.get("reader_calls", 0) + (1 if role == "reader" else 0)
         if role == "reader":
             destination = (
-                state.get("reader_return_to", "coder")
+                state.get("reader_return_to", "writer")
                 if result["status"] in {"evidence_ready", "insufficient"}
                 else "human"
             )
         else:
             destination = _destination(role, result["status"])
+        if (
+            role == "writer"
+            and result["status"] == "need_solver"
+            and state.get("coder_mode", "auto") == "disabled"
+        ):
+            destination = "human"
+            result["status"] = "blocked"
+            result["summary"] = "当前任务需要本地求解器，但 CODER_MODE=disabled。"
+            result["next_request"] = "启用 coder 后重新提交，或选择满足能力的原生求解器。"
         if cycle >= state["max_cycles"] and destination not in {"watcher", "human"}:
             destination = "human"
             result["next_request"] = "已达到最大分析循环次数，需要人类检查后重新提交。"
@@ -757,27 +835,31 @@ def build_workflow(
             "finished": finished,
             "result_summary": result["summary"],
             "run_id": run_id,
+            "coder_calls": coder_calls,
             "reader_calls": reader_calls,
             "reader_parsed_files": parsed_files,
             "reader_request": (
                 result.get("next_request", "")
-                if role in {"coder", "analyzer"}
+                if role in {"writer", "coder", "analyzer"}
                 and result.get("status") == "need_evidence"
                 else state.get("reader_request", "")
             ),
             "reader_return_to": (
                 role
-                if role in {"coder", "analyzer"}
+                if role in {"writer", "coder", "analyzer"}
                 and result.get("status") == "need_evidence"
-                else state.get("reader_return_to", "coder")
+                else state.get("reader_return_to", "writer")
             ),
             "reader_requester": (
                 role
-                if role in {"coder", "analyzer"}
+                if role in {"writer", "coder", "analyzer"}
                 and result.get("status") == "need_evidence"
                 else state.get("reader_requester", "human")
             ),
         }
+
+    def writer(state: WorkflowState) -> Dict[str, Any]:
+        return run_role(state, "writer")
 
     def coder(state: WorkflowState) -> Dict[str, Any]:
         return run_role(state, "coder")
@@ -791,15 +873,29 @@ def build_workflow(
     def reader(state: WorkflowState) -> Dict[str, Any]:
         return run_role(state, "reader")
 
-    def after_coder(state: WorkflowState) -> str:
+    def after_writer(state: WorkflowState) -> str:
         if state["finished"] or state["last_status"] == "blocked":
             return END
         if state["last_status"] == "need_analysis":
             return "analyzer"
         if state["last_status"] == "need_evidence":
             return "reader"
+        if state["last_status"] == "need_solver":
+            return "coder" if state.get("coder_mode", "auto") != "disabled" else END
         if state["last_status"] == "ready_for_run":
             return "runner"
+        return END
+
+    def after_coder(state: WorkflowState) -> str:
+        if state["finished"] or state["last_status"] in {
+            "blocked",
+            "compile_authorization_required",
+        }:
+            return END
+        if state["last_status"] == "need_evidence":
+            return "reader"
+        if state["last_status"] in {"solver_ready", "solver_not_required"}:
+            return "writer"
         return END
 
     def after_runner(state: WorkflowState) -> str:
@@ -816,27 +912,31 @@ def build_workflow(
             return END
         if state["last_status"] == "need_evidence":
             return "reader"
-        return "coder" if state["last_status"] == "proposal_ready" else END
+        return "writer" if state["last_status"] == "proposal_ready" else END
 
     def after_reader(state: WorkflowState) -> str:
         if state["finished"] or state["last_status"] == "blocked":
             return END
         if state["last_status"] in {"evidence_ready", "insufficient"}:
-            return state.get("reader_return_to", "coder")
+            return state.get("reader_return_to", "writer")
         return END
 
     graph = StateGraph(WorkflowState)
+    graph.add_node("writer", writer)
     graph.add_node("coder", coder)
     graph.add_node("runner", runner)
     graph.add_node("analyzer", analyzer)
     graph.add_node("reader", reader)
     graph.add_edge(START, entry_point)
     graph.add_conditional_edges(
-        "coder", after_coder, ["runner", "analyzer", "reader", END]
+        "writer", after_writer, ["coder", "runner", "analyzer", "reader", END]
     )
+    graph.add_conditional_edges("coder", after_coder, ["writer", "reader", END])
     graph.add_conditional_edges("runner", after_runner, ["analyzer", END])
-    graph.add_conditional_edges("analyzer", after_analyzer, ["coder", "reader", END])
-    graph.add_conditional_edges("reader", after_reader, ["coder", "analyzer", END])
+    graph.add_conditional_edges("analyzer", after_analyzer, ["writer", "reader", END])
+    graph.add_conditional_edges(
+        "reader", after_reader, ["writer", "coder", "analyzer", END]
+    )
     return graph.compile(checkpointer=checkpointer)
 
 
@@ -855,12 +955,16 @@ def submit(
     reader_initial_call: Optional[bool] = None,
     reader_trigger: str = "",
     entry_agent: str = "auto",
+    coder_mode: str = "auto",
+    solver_artifact_id: str = "",
 ) -> WorkflowState:
     task_id = task_id or str(uuid.uuid4())
     config = load_config(case_dir)
-    reader_directories = validate_reader_directories(
-        case_dir, reader_directories or [], config["solver_workspace"]
-    )
+    reader_directories = validate_reader_directories(case_dir, reader_directories or [])
+    if coder_mode not in {"auto", "always", "disabled"}:
+        raise ValueError("coder mode must be auto, always, or disabled")
+    if entry_agent == "coder" and coder_mode == "disabled":
+        raise ValueError("entry agent coder conflicts with coder mode disabled")
     if reader_initial_call is None:
         entry_agent, reader_initial_call, reader_trigger = resolve_entry_agent(
             case_dir,
@@ -870,11 +974,15 @@ def submit(
             entry_agent,
         )
     elif entry_agent == "auto":
-        entry_agent = "reader" if reader_initial_call else "coder"
+        entry_agent = "reader" if reader_initial_call else "writer"
     elif entry_agent not in ADJUSTMENT_ENTRY_AGENTS - {"auto"}:
-        raise ValueError("persisted entry agent must be coder, analyzer, or reader")
+        raise ValueError("persisted entry agent must be writer, coder, analyzer, or reader")
     elif not is_adjustment:
         raise ValueError("explicit entry agent is only allowed for adjustments")
+    if not reader_initial_call and entry_agent == "writer" and (
+        coder_mode == "always" or solver_artifact_id
+    ):
+        entry_agent = "coder"
     if record_request:
         append_request_event(
             case_dir,
@@ -904,15 +1012,19 @@ def submit(
             if reader_initial_call
             else ""
         ),
-        "reader_return_to": "coder",
+        "reader_return_to": (
+            "coder" if coder_mode == "always" or solver_artifact_id else "writer"
+        ),
         "reader_requester": "human",
+        "coder_calls": 0,
         "reader_calls": 0,
         "reader_parsed_files": [],
     }
     backend = CodexCliBackend(schema_path=schema_path, model=model)
-    solver_workspace = config["solver_workspace"]
     initial["compile_allowed"] = compile_allowed
-    initial["solver_workspace"] = solver_workspace
+    initial["solver_library"] = config["solver_library"]
+    initial["coder_mode"] = coder_mode
+    initial["solver_artifact_id"] = solver_artifact_id
     write_agent_status(
         case_dir,
         task_id=task_id,
@@ -945,7 +1057,7 @@ def append_request_event(
     if reader_initial_call is None:
         reader_initial_call = bool(reader_directories)
     if not entry_agent:
-        entry_agent = "reader" if reader_initial_call else "coder"
+        entry_agent = "reader" if reader_initial_call else "writer"
     append_event(
         case_dir,
         {
@@ -1061,7 +1173,10 @@ def continue_after_run(
             "model": run["model"],
             "run_timeout": run["timeout_seconds"],
             "compile_allowed": bool(run["compile_allowed"]),
-            "solver_workspace": run["solver_workspace"],
+            "solver_library": load_config(case_dir)["solver_library"],
+            "coder_mode": "auto",
+            "solver_artifact_id": "",
+            "coder_calls": 0,
             "reader_directories": reader_directories,
             "reader_request": "",
             "reader_return_to": "analyzer",
@@ -1120,16 +1235,20 @@ def _invoke_persistent(
 
 def _destination(role: str, status: str) -> str:
     routes = {
-        ("coder", "ready_for_run"): "runner",
-        ("coder", "need_analysis"): "analyzer",
+        ("writer", "ready_for_run"): "runner",
+        ("writer", "need_analysis"): "analyzer",
+        ("writer", "need_solver"): "coder",
+        ("writer", "need_evidence"): "reader",
+        ("coder", "solver_ready"): "writer",
+        ("coder", "solver_not_required"): "writer",
         ("coder", "need_evidence"): "reader",
         ("runner", "launch_requested"): "watcher",
         ("runner", "completed"): "human",
         ("runner", "issue"): "analyzer",
-        ("analyzer", "proposal_ready"): "coder",
+        ("analyzer", "proposal_ready"): "writer",
         ("analyzer", "need_evidence"): "reader",
         ("analyzer", "validated"): "human",
-        ("reader", "evidence_ready"): "coder",
-        ("reader", "insufficient"): "coder",
+        ("reader", "evidence_ready"): "writer",
+        ("reader", "insufficient"): "writer",
     }
     return routes.get((role, status), "human")

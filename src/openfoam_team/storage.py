@@ -57,7 +57,7 @@ def initialize_case(
     case_dir: Path,
     runner_scripts: Iterable[str],
     openfoam_bashrc: str = "",
-    solver_workspace: str = "localSolver",
+    case_collection_dir: str = "",
     primary_run_script: str = "run_case.sh",
     mesh_validation_script: str = "validate_mesh.sh",
     clean_script: str = "clean_case.sh",
@@ -165,18 +165,28 @@ def initialize_case(
             + ", ".join(sorted(forbidden_runner_scripts))
         )
     editable_scripts.add(run_script_relative.as_posix())
-    solver_relative = validate_case_relative(solver_workspace, "solver workspace")
-    if solver_relative.parts[0] in PROTECTED_CASE_DIRECTORIES:
+    collection_root = (
+        Path(case_collection_dir).expanduser().resolve()
+        if case_collection_dir
+        else case_dir.resolve().parent
+    )
+    if case_dir.resolve().parent != collection_root:
         raise ValueError(
-            "solver workspace must not overlap case inputs, logs, task metadata, or .git"
+            "case directory must be a direct child of the configured case collection"
         )
-    solver_root = case_dir / solver_relative
+    solver_root = collection_root / "localSolver"
     if solver_root.is_symlink():
-        raise ValueError("solver workspace must be a real directory, not a symlink")
-    (solver_root / "src").mkdir(parents=True, exist_ok=True)
-    (solver_root / "bin").mkdir(parents=True, exist_ok=True)
-    if case_dir.resolve() not in solver_root.resolve().parents:
-        raise ValueError("solver workspace resolves outside the case directory")
+        raise ValueError("shared solver library must be a real directory, not a symlink")
+    for relative in (
+        "src",
+        "artifacts",
+        "registry/solvers",
+        "docs/solvers",
+        "logs",
+        "validation",
+        ".locks",
+    ):
+        (solver_root / relative).mkdir(parents=True, exist_ok=True)
     template = Path(__file__).resolve().parents[2] / "submit_task.sh"
     if not paths["submit_script"].exists() and template.is_file():
         shutil.copy2(template, paths["submit_script"])
@@ -187,8 +197,9 @@ def initialize_case(
         if candidate and candidate.is_file():
             openfoam_bashrc = str(candidate)
     config = {
-        "schema": "openfoam-codex-team/v10",
+        "schema": "openfoam-codex-team/v11",
         "case_dir": str(case_dir.resolve()),
+        "case_collection_dir": str(collection_root),
         "primary_run_script": run_script_relative.as_posix(),
         "mesh_validation_script": mesh_script_relative.as_posix(),
         "clean_script": clean_script_relative.as_posix(),
@@ -225,10 +236,13 @@ def initialize_case(
         "state_database": "task/workflow.sqlite3",
         "runs_database": "task/runs.sqlite3",
         "openfoam_bashrc": openfoam_bashrc,
-        "solver_workspace": solver_relative.as_posix(),
-        "solver_source": (solver_relative / "src").as_posix(),
-        "solver_bin": (solver_relative / "bin").as_posix(),
-        "solver_compile_logs": "log/workflow/",
+        "solver_library": str(solver_root.resolve()),
+        "solver_source": str((solver_root / "src").resolve()),
+        "solver_artifacts": str((solver_root / "artifacts").resolve()),
+        "solver_registry": str((solver_root / "registry").resolve()),
+        "solver_docs": str((solver_root / "docs").resolve()),
+        "solver_compile_logs": str((solver_root / "logs").resolve()),
+        "legacy_case_solver_detected": (case_dir / "localSolver").is_dir(),
         "git_remote_upload_allowed": False,
     }
     _atomic_json(paths["config"], config)
@@ -240,6 +254,18 @@ def load_config(case_dir: Path) -> Dict[str, Any]:
     if not path.is_file():
         raise ValueError(f"Case is not initialized; missing {path}")
     config = json.loads(path.read_text(encoding="utf-8"))
+    if config.get("schema") != "openfoam-codex-team/v11":
+        raise ValueError(
+            "workflow configuration uses an older case-local solver contract; "
+            "run initialize again to adopt the shared parent localSolver library"
+        )
+    collection_root = Path(config.get("case_collection_dir", "")).resolve()
+    if case_dir.resolve().parent != collection_root:
+        raise ValueError("configured case collection is not the case parent directory")
+    solver_library = Path(config.get("solver_library", "")).resolve()
+    if solver_library != collection_root / "localSolver" or solver_library.is_symlink():
+        raise ValueError("shared solver library must be CASE_COLLECTION_DIR/localSolver")
+    config["solver_library"] = str(solver_library)
     editable = list(config.get("runner_editable_scripts", []))
     primary = config.get("primary_run_script")
     if not primary:
@@ -535,12 +561,10 @@ def validate_case_script(value: str, label: str) -> Path:
     return candidate
 
 
-def validate_reader_directories(
-    case_dir: Path, values: Iterable[str], solver_workspace: str
-) -> List[str]:
+def validate_reader_directories(case_dir: Path, values: Iterable[str]) -> List[str]:
     case_root = case_dir.resolve()
     generated_root = (case_root / load_config(case_dir).get("mineru_output_dir", "papers/mineru_output")).resolve()
-    forbidden = {"task", "log", ".git", solver_workspace.split("/", 1)[0]}
+    forbidden = {"task", "log", ".git", "localSolver"}
     validated: List[str] = []
     for value in values:
         relative = validate_case_relative(value, "reader directory")

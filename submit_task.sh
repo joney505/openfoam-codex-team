@@ -35,13 +35,13 @@ AUTO_INITIALIZE=true
 
 # 自定义求解器或运行时库的算例内工作区。必须是 CASE_DIR 内的安全相对路径。
 # 通常保持 localSolver；初始化后修改此参数不会改写已有 workflow.json。
-SOLVER_WORKSPACE="localSolver"
+CASE_COLLECTION_DIR=""
 
-# coder 必须创建的唯一生产运行入口；runner 只能前台启动该脚本。
+# writer 必须创建的唯一生产运行入口；runner 只能前台启动该脚本。
 RUN_SCRIPT="run_case.sh"
-# coder 必须按当前算例网格方案编写的网格生成与检查脚本。
+# writer 必须按当前算例网格方案编写的网格生成与检查脚本。
 MESH_SCRIPT="validate_mesh.sh"
-# coder 必须编写的运行结果清理脚本，保留经验证基础算例与网格。
+# writer 必须编写的运行结果清理脚本，保留经验证基础算例与网格。
 CLEAN_SCRIPT="clean_case.sh"
 # runner 另外允许修改的辅助脚本。RUN_SCRIPT 已自动授权，不要重复填写。
 RUNNER_SCRIPTS=()
@@ -96,12 +96,14 @@ MODEL=""
 #   编码器禁止执行 wmake/wclean/make/编译命令。
 #
 # true：
-#   编码器允许编译，但只能：
-#   1. 在 workflow.json 指定的 solver_workspace 目录内操作；
+#   coder 允许编译，但只能：
+#   1. 在 CASE_COLLECTION_DIR/localSolver/src/<project> 内操作；
 #   2. Make/files 必须且只能声明一个绝对 EXE 或 LIB 目标；
-#   3. 最终可执行文件或共享库必须输出到 solver_workspace/bin；
-#   4. 永远禁止上传代码到 git 或远程仓库。
+#   3. 最终产物必须输出到 localSolver/artifacts/<artifact_id>/；
+#   4. 永远禁止上传求解器源码或产物到 git 或远程仓库。
 ALLOW_SOLVER_COMPILE=false
+CODER_MODE="auto"
+SOLVER_ARTIFACT_ID=""
 
 
 # ======================== 输入 CFD 任务要求 ========================
@@ -236,12 +238,15 @@ if [[ ! "$MINERU_MCP_URL" =~ ^https?:// || ! "$MINERU_OUTPUT_DIR" =~ ^[^/].* ||
     exit 2
 fi
 
-if [[ -z "$SOLVER_WORKSPACE" || "$SOLVER_WORKSPACE" == /* ||
-      "$SOLVER_WORKSPACE" == ".." || "$SOLVER_WORKSPACE" == ../* ||
-      "$SOLVER_WORKSPACE" == */../* || "$SOLVER_WORKSPACE" == */.. ]]; then
-    printf 'SOLVER_WORKSPACE 必须是 CASE_DIR 内的安全非空相对路径。\n' >&2
+[[ -n "$CASE_COLLECTION_DIR" ]] || CASE_COLLECTION_DIR=$(dirname -- "$CASE_DIR")
+if [[ "$CASE_COLLECTION_DIR" != /* || "$(dirname -- "$CASE_DIR")" != "$CASE_COLLECTION_DIR" ]]; then
+    printf 'CASE_DIR 必须是绝对 CASE_COLLECTION_DIR 的直接子目录。\n' >&2
     exit 2
 fi
+case "$CODER_MODE" in
+    auto|always|disabled) ;;
+    *) printf 'CODER_MODE 只能是 auto、always 或 disabled。\n' >&2; exit 2 ;;
+esac
 
 if [[ -z "$RUN_SCRIPT" || "$RUN_SCRIPT" == /* ||
       "$RUN_SCRIPT" == ".." || "$RUN_SCRIPT" == ../* ||
@@ -295,9 +300,9 @@ for reader_directory in "${READER_DIRECTORIES[@]}"; do
     if [[ "$reader_directory" == task || "$reader_directory" == task/* ||
           "$reader_directory" == log || "$reader_directory" == log/* ||
           "$reader_directory" == .git || "$reader_directory" == .git/* ||
-          "$reader_directory" == "$SOLVER_WORKSPACE" ||
-          "$reader_directory" == "$SOLVER_WORKSPACE"/* ]]; then
-        printf 'reader 资料目录不能与 task、log、.git 或 SOLVER_WORKSPACE 重叠。\n' >&2
+          "$reader_directory" == localSolver ||
+          "$reader_directory" == localSolver/* ]]; then
+        printf 'reader 资料目录不能与 task、log、.git 或旧算例内 localSolver 重叠。\n' >&2
         exit 2
     fi
 done
@@ -372,7 +377,7 @@ if [[ ! -f "$workflow_config" || "$INITIALIZE_ONLY" == "true" ]]; then
         --run-script "$RUN_SCRIPT"
         --mesh-script "$MESH_SCRIPT"
         --clean-script "$CLEAN_SCRIPT"
-        --solver-workspace "$SOLVER_WORKSPACE"
+        --case-collection-dir "$CASE_COLLECTION_DIR"
         --openfoam-bashrc "$OPENFOAM_BASHRC"
         --mineru-enabled "$MINERU_ENABLED"
         --mineru-mcp-url "$MINERU_MCP_URL"
@@ -425,7 +430,9 @@ submit_args=(
     --max-cycles "$MAX_CYCLES"
     --run-timeout "$RUN_TIMEOUT"
     --detach
+    --coder-mode "$CODER_MODE"
 )
+[[ -z "$SOLVER_ARTIFACT_ID" ]] || submit_args+=(--solver-artifact-id "$SOLVER_ARTIFACT_ID")
 
 
 if [[ -n "$MODEL" ]]; then

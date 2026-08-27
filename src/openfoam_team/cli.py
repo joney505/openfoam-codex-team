@@ -28,17 +28,17 @@ def parser() -> argparse.ArgumentParser:
     init.add_argument(
         "--run-script",
         default="run_case.sh",
-        help="case-relative primary run script coder must create and runner must launch",
+        help="case-relative primary run script writer must create and runner must launch",
     )
     init.add_argument(
         "--mesh-script",
         default="validate_mesh.sh",
-        help="case-relative mesh generation and check script coder must create",
+        help="case-relative mesh generation and check script writer must create",
     )
     init.add_argument(
         "--clean-script",
         default="clean_case.sh",
-        help="case-relative runtime-result cleanup script coder must create",
+        help="case-relative runtime-result cleanup script writer must create",
     )
     init.add_argument(
         "--runner-script",
@@ -47,9 +47,9 @@ def parser() -> argparse.ArgumentParser:
         help="case-relative script runner may edit; repeat as needed",
     )
     init.add_argument(
-        "--solver-workspace",
-        default="localSolver",
-        help="case-relative directory reserved for custom solver source/build/bin",
+        "--case-collection-dir",
+        default="",
+        help="absolute parent containing cases and the fixed shared localSolver directory",
     )
     init.add_argument(
         "--openfoam-bashrc",
@@ -110,7 +110,7 @@ def parser() -> argparse.ArgumentParser:
     )
     run.add_argument(
         "--entry-agent",
-        choices=("auto", "coder", "analyzer", "reader"),
+        choices=("auto", "writer", "coder", "analyzer", "reader"),
         default="auto",
         help=(
             "first Agent for an adjustment; auto preserves reader change detection "
@@ -120,7 +120,18 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--allow-solver-compile",
         action="store_true",
-        help="explicitly authorize coder to compile only inside solver_workspace",
+        help="explicitly authorize coder to compile only inside the shared localSolver",
+    )
+    run.add_argument(
+        "--coder-mode",
+        choices=("auto", "always", "disabled"),
+        default="auto",
+        help="automatically route capability gaps, always review, or disable coder",
+    )
+    run.add_argument(
+        "--solver-artifact-id",
+        default="",
+        help="require coder to inspect and use this exact registered artifact",
     )
     run.add_argument(
         "--run-timeout",
@@ -221,7 +232,7 @@ def parser() -> argparse.ArgumentParser:
     log_analysis.add_argument("--model")
     force_discovery = commands.add_parser(
         "force-coeffs-discover",
-        help="have analyzer derive and coder review case-specific forceCoeffs inputs",
+        help="have analyzer derive and writer review case-specific forceCoeffs inputs",
     )
     force_discovery.add_argument("--case", required=True, type=Path)
     force_discovery.add_argument("--configure", action="store_true")
@@ -259,37 +270,36 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                 raise SystemExit(f"OpenFOAM bashrc does not exist: {bashrc_path}")
             bashrc = str(bashrc_path)
         try:
-            validate_case_relative(args.solver_workspace, "solver workspace")
             paths = initialize_case(
-                case_dir,
-                args.runner_script,
-                bashrc,
-                args.solver_workspace,
-                args.run_script,
-                args.mesh_script,
-                args.clean_script,
-                args.workflow_log_max_files,
-                args.workflow_log_max_mb * MB_BYTES,
-                args.solver_evidence_target_steps,
-                args.solver_evidence_batch_scan_mb * MB_BYTES,
-                args.solver_evidence_total_scan_mb * MB_BYTES,
-                args.solver_evidence_max_seconds,
-                args.codex_retry_max_attempts,
-                args.codex_retry_initial_delay,
-                args.codex_retry_max_delay,
-                args.codex_retry_max_total_seconds,
-                args.mineru_enabled == "true",
-                args.mineru_mcp_url,
-                args.mineru_output_dir,
-                args.mineru_retry_max_attempts,
-                args.mineru_retry_initial_delay,
-                args.mineru_retry_max_delay,
-                args.mineru_retry_max_total_seconds,
-                args.mineru_fallback_enabled == "true",
-                args.mineru_allow_url == "true",
-                args.mineru_max_file_mb,
-                args.mineru_max_batch_files,
-                args.reconstruct_policy,
+                case_dir=case_dir,
+                runner_scripts=args.runner_script,
+                openfoam_bashrc=bashrc,
+                case_collection_dir=args.case_collection_dir,
+                primary_run_script=args.run_script,
+                mesh_validation_script=args.mesh_script,
+                clean_script=args.clean_script,
+                workflow_log_max_files=args.workflow_log_max_files,
+                workflow_log_max_bytes=args.workflow_log_max_mb * MB_BYTES,
+                solver_evidence_target_steps=args.solver_evidence_target_steps,
+                solver_evidence_batch_scan_bytes=args.solver_evidence_batch_scan_mb * MB_BYTES,
+                solver_evidence_total_scan_bytes=args.solver_evidence_total_scan_mb * MB_BYTES,
+                solver_evidence_max_seconds=args.solver_evidence_max_seconds,
+                codex_retry_max_attempts=args.codex_retry_max_attempts,
+                codex_retry_initial_delay=args.codex_retry_initial_delay,
+                codex_retry_max_delay=args.codex_retry_max_delay,
+                codex_retry_max_total_seconds=args.codex_retry_max_total_seconds,
+                mineru_enabled=args.mineru_enabled == "true",
+                mineru_mcp_url=args.mineru_mcp_url,
+                mineru_output_dir=args.mineru_output_dir,
+                mineru_retry_max_attempts=args.mineru_retry_max_attempts,
+                mineru_retry_initial_delay=args.mineru_retry_initial_delay,
+                mineru_retry_max_delay=args.mineru_retry_max_delay,
+                mineru_retry_max_total_seconds=args.mineru_retry_max_total_seconds,
+                mineru_fallback_enabled=args.mineru_fallback_enabled == "true",
+                mineru_allow_url=args.mineru_allow_url == "true",
+                mineru_max_file_mb=args.mineru_max_file_mb,
+                mineru_max_batch_files=args.mineru_max_batch_files,
+                reconstruct_policy=args.reconstruct_policy,
             )
         except ValueError as exc:
             raise SystemExit(str(exc)) from exc
@@ -462,6 +472,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         "reader_directories": args.reader_dir,
         "is_adjustment": args.adjustment,
         "entry_agent": args.entry_agent,
+        "coder_mode": args.coder_mode,
+        "solver_artifact_id": args.solver_artifact_id,
     }
     try:
         result = (

@@ -64,6 +64,9 @@ fi
 : "${CLEAN_SCRIPT:=clean_case.sh}"
 : "${READER_ENABLED:=false}"
 : "${ADJUSTMENT_TARGET_AGENT:=auto}"
+: "${CASE_COLLECTION_DIR:=}"
+: "${CODER_MODE:=auto}"
+: "${SOLVER_ARTIFACT_ID:=}"
 : "${TIMESTEP_APPLY:=false}"
 : "${TIMESTEP_FIXED_MAX_CO:=}"
 : "${TIMESTEP_FIXED_DELTA_T:=}"
@@ -143,7 +146,7 @@ validate_config() {
     [[ "$MINERU_MCP_URL" =~ ^https?:// ]] || die "MINERU_MCP_URL 必须是 http(s) URL。"
     validate_relative_path "MINERU_OUTPUT_DIR" "$MINERU_OUTPUT_DIR"
     [[ "$MINERU_OUTPUT_DIR" != task/* && "$MINERU_OUTPUT_DIR" != log/* && "$MINERU_OUTPUT_DIR" != localSolver/* ]] || \
-        die "MINERU_OUTPUT_DIR 不得位于 task、log 或 SOLVER_WORKSPACE。"
+        die "MINERU_OUTPUT_DIR 不得位于 task、log 或旧算例内 localSolver。"
     [[ "$MINERU_RETRY_MAX_ATTEMPTS" =~ ^[1-9][0-9]*$ ]] || die "MINERU_RETRY_MAX_ATTEMPTS 必须是正整数。"
     [[ "$MINERU_RETRY_INITIAL_DELAY" =~ ^[0-9]+$ && "$MINERU_RETRY_MAX_DELAY" =~ ^[0-9]+$ && "$MINERU_RETRY_MAX_TOTAL_SECONDS" =~ ^[0-9]+$ ]] || die "MinerU 重试时间必须是非负整数。"
     (( MINERU_RETRY_MAX_DELAY >= MINERU_RETRY_INITIAL_DELAY )) || die "MINERU_RETRY_MAX_DELAY 不得小于 MINERU_RETRY_INITIAL_DELAY。"
@@ -174,9 +177,15 @@ validate_config() {
             die "FORCE_COEFFS_AUTO_DISCOVER=true 时必须启用 FORCE_COEFFS_REVIEW。"
     fi
     case "$ADJUSTMENT_TARGET_AGENT" in
-        auto|coder|analyzer|reader) ;;
-        *) die "ADJUSTMENT_TARGET_AGENT 只能是 auto、coder、analyzer 或 reader；禁止直接指定 runner。" ;;
+        auto|writer|coder|analyzer|reader) ;;
+        *) die "ADJUSTMENT_TARGET_AGENT 只能是 auto、writer、coder、analyzer 或 reader；禁止直接指定 runner。" ;;
     esac
+    case "$CODER_MODE" in
+        auto|always|disabled) ;;
+        *) die "CODER_MODE 只能是 auto、always 或 disabled。" ;;
+    esac
+    [[ "$ADJUSTMENT_TARGET_AGENT" != coder || "$CODER_MODE" != disabled ]] || \
+        die "ADJUSTMENT_TARGET_AGENT=coder 与 CODER_MODE=disabled 冲突。"
     if [[ "$ADJUSTMENT_TARGET_AGENT" == "reader" ]]; then
         [[ "$READER_ENABLED" == "true" ]] || \
             die "ADJUSTMENT_TARGET_AGENT=reader 时必须设置 READER_ENABLED=true。"
@@ -221,7 +230,12 @@ validate_config() {
             fi
         done
     fi
-    validate_relative_path SOLVER_WORKSPACE "$SOLVER_WORKSPACE"
+    if [[ -z "$CASE_COLLECTION_DIR" ]]; then
+        CASE_COLLECTION_DIR=$(dirname -- "$CASE_DIR")
+    fi
+    [[ "$CASE_COLLECTION_DIR" == /* ]] || die "CASE_COLLECTION_DIR 必须是绝对路径。"
+    [[ "$(dirname -- "$CASE_DIR")" == "$CASE_COLLECTION_DIR" ]] || \
+        die "CASE_DIR 必须是 CASE_COLLECTION_DIR 的直接子目录。"
     validate_relative_path RUN_SCRIPT "$RUN_SCRIPT"
     validate_relative_path MESH_SCRIPT "$MESH_SCRIPT"
     validate_relative_path CLEAN_SCRIPT "$CLEAN_SCRIPT"
@@ -244,9 +258,9 @@ validate_config() {
         [[ "$reader_directory" != task && "$reader_directory" != task/* && \
            "$reader_directory" != log && "$reader_directory" != log/* && \
            "$reader_directory" != .git && "$reader_directory" != .git/* && \
-           "$reader_directory" != "$SOLVER_WORKSPACE" && \
-           "$reader_directory" != "$SOLVER_WORKSPACE"/* ]] || \
-            die "reader 资料目录不能与 task、log、.git 或 SOLVER_WORKSPACE 重叠。"
+           "$reader_directory" != localSolver && \
+           "$reader_directory" != localSolver/* ]] || \
+            die "reader 资料目录不能与 task、log、.git 或旧算例内 localSolver 重叠。"
     done
     if [[ "$READER_ENABLED" == "true" && ${#READER_DIRECTORIES[@]} -eq 0 ]]; then
         die "READER_ENABLED=true 时必须至少填写一个 READER_DIRECTORIES。"
@@ -303,7 +317,7 @@ initialize_workflow() {
         --run-script "$RUN_SCRIPT"
         --mesh-script "$MESH_SCRIPT"
         --clean-script "$CLEAN_SCRIPT"
-        --solver-workspace "$SOLVER_WORKSPACE"
+        --case-collection-dir "$CASE_COLLECTION_DIR"
         --openfoam-bashrc "$OPENFOAM_BASHRC"
         --workflow-log-max-files "$WORKFLOW_LOG_MAX_FILES"
         --workflow-log-max-mb "$WORKFLOW_LOG_MAX_MB"
@@ -386,6 +400,9 @@ submit_request_file() {
         die "未知提交类型: $submission_kind"
     fi
     [[ -z "$MODEL" ]] || submit_args+=(--model "$MODEL")
+    submit_args+=(--coder-mode "$CODER_MODE")
+    [[ -z "$SOLVER_ARTIFACT_ID" ]] || \
+        submit_args+=(--solver-artifact-id "$SOLVER_ARTIFACT_ID")
     [[ "$ALLOW_SOLVER_COMPILE" != "true" ]] || \
         submit_args+=(--allow-solver-compile)
     if [[ "$READER_ENABLED" == "true" ]]; then

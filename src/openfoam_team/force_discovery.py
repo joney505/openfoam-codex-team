@@ -87,7 +87,7 @@ def discover_force_coeffs(
         {"ready", "needs_confirmation", "blocked"},
     )
     result["analyzer"] = analyzer
-    destination = "coder" if configure and analyzer["status"] == "ready" else "human"
+    destination = "writer" if configure and analyzer["status"] == "ready" else "human"
     _record_discovery(case_dir, discovery_id, "analyzer", analyzer, destination)
     if not configure or analyzer["status"] != "ready":
         result["status"] = analyzer["status"]
@@ -99,52 +99,52 @@ def discover_force_coeffs(
         case_dir,
         task_id=discovery_id,
         phase="waiting_for_agent",
-        current_agent="coder",
+        current_agent="writer",
         previous_agent="analyzer",
-        waiting_for="coder 复核 forceCoeffs 参数依据",
+        waiting_for="writer 复核 forceCoeffs 参数依据",
         summary=analyzer["summary"],
         worker_pid=os.getpid(),
     )
-    coder = _invoke_coder(backend, case_dir, analyzer, overrides)
-    coder.pop("_trace_commands", None)
-    coder = _validate_discovery(
-        coder,
+    writer = _invoke_writer(backend, case_dir, analyzer, overrides)
+    writer.pop("_trace_commands", None)
+    writer = _validate_discovery(
+        writer,
         overrides,
         write_interval,
         {"approved", "needs_confirmation", "blocked"},
     )
-    if coder["status"] == "approved" and not _same_configuration(analyzer, coder):
-        coder["status"] = "blocked"
-        coder["summary"] = "coder 改变了 analyzer 的选定参数，编排器拒绝配置。"
-        coder["risks"] = list(coder.get("risks") or []) + [
+    if writer["status"] == "approved" and not _same_configuration(analyzer, writer):
+        writer["status"] = "blocked"
+        writer["summary"] = "writer 改变了 analyzer 的选定参数，编排器拒绝配置。"
+        writer["risks"] = list(writer.get("risks") or []) + [
             "审核角色不得静默改写候选值。"
         ]
     _record_discovery(
         case_dir,
         discovery_id,
-        "coder",
-        coder,
-        "orchestrator" if coder["status"] == "approved" else "human",
+        "writer",
+        writer,
+        "orchestrator" if writer["status"] == "approved" else "human",
     )
-    result["coder"] = coder
-    if coder["status"] != "approved":
-        result["status"] = coder["status"]
-        result["summary"] = coder["summary"]
+    result["writer"] = writer
+    if writer["status"] != "approved":
+        result["status"] = writer["status"]
+        result["summary"] = writer["summary"]
         _finish_status(case_dir, discovery_id, result["status"], result["summary"])
         return result
 
     configuration = ensure_force_coeffs(
         case_dir,
         capability,
-        patches=coder["patches"],
-        rho_inf=coder["rho_inf"],
-        u_inf=coder["u_inf"],
-        area_ref=coder["area_ref"],
-        length_ref=coder["length_ref"],
-        center_of_rotation=coder["center"],
-        lift_direction=coder["lift_direction"],
-        drag_direction=coder["drag_direction"],
-        pitch_axis=coder["pitch_axis"],
+        patches=writer["patches"],
+        rho_inf=writer["rho_inf"],
+        u_inf=writer["u_inf"],
+        area_ref=writer["area_ref"],
+        length_ref=writer["length_ref"],
+        center_of_rotation=writer["center"],
+        lift_direction=writer["lift_direction"],
+        drag_direction=writer["drag_direction"],
+        pitch_axis=writer["pitch_axis"],
         write_interval=write_interval,
     )
     result.update(
@@ -184,7 +184,7 @@ candidates 中列出候选、依据和采用错误候选的风险；此时 statu
         return _blocked(str(exc))
 
 
-def _invoke_coder(
+def _invoke_writer(
     backend: CodexCliBackend,
     case_dir: Path,
     analyzer: dict[str, Any],
@@ -193,7 +193,7 @@ def _invoke_coder(
     prompt = f"""
 {CHINESE_OUTPUT_REQUIREMENT}
 
-你是 OpenFOAM 工作流中的 coder，本轮只读复核 analyzer 提出的 forceCoeffs 参数。禁止修改文件、
+你是 OpenFOAM 工作流中的 writer，本轮只读复核 analyzer 提出的 forceCoeffs 参数。禁止修改文件、
 禁止运行网格或求解器。核对 patch 存在性、物性和速度来源、面积/长度计算、坐标方向、单位、
 二维展向约定及恒定 rhoInf 适用性。参数和证据均可靠则原样返回并设置 status=approved；存在歧义
 则 status=needs_confirmation；存在错误则 status=blocked。不得静默改变任何选定参数。
@@ -205,15 +205,15 @@ analyzer 结果：{json.dumps(analyzer, ensure_ascii=False)}
     try:
         invoke_read_only = getattr(backend, "invoke_read_only", None)
         if invoke_read_only is None:
-            result = backend.invoke("coder", case_dir, prompt)
+            result = backend.invoke("writer", case_dir, prompt)
         else:
-            result = invoke_read_only("coder", case_dir, prompt)
+            result = invoke_read_only("writer", case_dir, prompt)
     except (CodexInvocationError, OSError) as exc:
         result = _blocked(str(exc))
     finally:
         violations = guard.restore_violations()
     if violations:
-        result = _blocked("coder 越权修改文件，编排器已回滚：" + ", ".join(violations))
+        result = _blocked("writer 越权修改文件，编排器已回滚：" + ", ".join(violations))
     return result
 
 
@@ -343,7 +343,7 @@ def _record_configuration(
     payload = {
         "status": result["status"],
         "summary": result["summary"],
-        "details": ["forceCoeffs 参数已通过 analyzer 提取、coder 审核和编排器校验。"],
+        "details": ["forceCoeffs 参数已通过 analyzer 提取、writer 审核和编排器校验。"],
         "files_changed": ["system/controlDict"] if configuration.get("changed") else [],
         "commands": [],
         "log_files": [configuration["log_file"]] if configuration.get("log_file") else [],

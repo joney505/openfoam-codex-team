@@ -36,6 +36,8 @@ def queue_submission(
     reader_directories: Optional[list[str]] = None,
     is_adjustment: bool = False,
     entry_agent: str = "auto",
+    coder_mode: str = "auto",
+    solver_artifact_id: str = "",
 ) -> Dict[str, Any]:
     case_dir = case_dir.resolve()
     if not case_dir.is_dir():
@@ -49,9 +51,7 @@ def queue_submission(
         raise ValueError(f"Agent output schema does not exist: {schema_path}")
     if not request.strip():
         raise ValueError("Submission request must not be empty")
-    reader_directories = validate_reader_directories(
-        case_dir, reader_directories or [], config["solver_workspace"]
-    )
+    reader_directories = validate_reader_directories(case_dir, reader_directories or [])
     requested_entry_agent = entry_agent
     entry_agent, reader_initial_call, reader_trigger = resolve_entry_agent(
         case_dir,
@@ -60,6 +60,14 @@ def queue_submission(
         is_adjustment,
         requested_entry_agent,
     )
+    if coder_mode not in {"auto", "always", "disabled"}:
+        raise ValueError("coder mode must be auto, always, or disabled")
+    if requested_entry_agent == "coder" and coder_mode == "disabled":
+        raise ValueError("entry agent coder conflicts with coder mode disabled")
+    if not reader_initial_call and entry_agent == "writer" and (
+        coder_mode == "always" or solver_artifact_id
+    ):
+        entry_agent = "coder"
     paths = case_paths(case_dir)
     paths["runtime"].mkdir(parents=True, exist_ok=True)
     paths["log"].mkdir(parents=True, exist_ok=True)
@@ -99,6 +107,8 @@ def queue_submission(
             "reader_trigger": reader_trigger,
             "requested_entry_agent": requested_entry_agent,
             "entry_agent": entry_agent,
+            "coder_mode": coder_mode,
+            "solver_artifact_id": solver_artifact_id,
             "status": "queued",
             "worker_pid": None,
             "created_at": now_iso(),
@@ -185,7 +195,7 @@ def run_job(job_path: Path, lock_fd: int) -> int:
         task_id=job["task_id"],
         phase="routing",
         previous_agent="human",
-        next_agent=job.get("entry_agent", "coder"),
+        next_agent=job.get("entry_agent", "writer"),
         waiting_for="进入首个 Agent 节点",
         summary="后台 submission worker 已启动。",
         worker_pid=os.getpid(),
@@ -206,6 +216,8 @@ def run_job(job_path: Path, lock_fd: int) -> int:
             reader_initial_call=job.get("reader_initial_call"),
             reader_trigger=job.get("reader_trigger", ""),
             entry_agent=job.get("requested_entry_agent", "auto"),
+            coder_mode=job.get("coder_mode", "auto"),
+            solver_artifact_id=job.get("solver_artifact_id", ""),
         )
         job.update(
             status="completed",

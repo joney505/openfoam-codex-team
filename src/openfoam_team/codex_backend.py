@@ -44,16 +44,40 @@ class CodexCliBackend:
         self.schema_path = schema_path.resolve()
         self.model = model
 
-    def invoke(self, role: str, case_dir: Path, prompt: str) -> Dict[str, Any]:
-        return self._invoke(role, case_dir, prompt, read_only=False)
+    def invoke(
+        self,
+        role: str,
+        case_dir: Path,
+        prompt: str,
+        workspace_dir: Path | None = None,
+    ) -> Dict[str, Any]:
+        return self._invoke(
+            role, case_dir, prompt, read_only=False, workspace_dir=workspace_dir
+        )
 
     def invoke_read_only(
-        self, role: str, case_dir: Path, prompt: str
+        self,
+        role: str,
+        case_dir: Path,
+        prompt: str,
+        workspace_dir: Path | None = None,
     ) -> Dict[str, Any]:
-        return self._invoke(role, case_dir, prompt, read_only=True)
+        return self._invoke(
+            role,
+            case_dir,
+            prompt,
+            read_only=True,
+            workspace_dir=workspace_dir,
+        )
 
     def _invoke(
-        self, role: str, case_dir: Path, prompt: str, *, read_only: bool
+        self,
+        role: str,
+        case_dir: Path,
+        prompt: str,
+        *,
+        read_only: bool,
+        workspace_dir: Path | None,
     ) -> Dict[str, Any]:
         paths = case_paths(case_dir)
         runtime = paths["runtime"]
@@ -66,7 +90,10 @@ class CodexCliBackend:
         diagnostic_path = (
             paths["workflow_log"] / f"codex-retry-{role}-{invocation_id}.log"
         )
-        local_tmp = runtime / "tmp"
+        workspace = (workspace_dir or case_dir).resolve()
+        local_tmp = (
+            workspace / ".tmp" if workspace_dir is not None else runtime / "tmp"
+        )
         local_tmp.mkdir(exist_ok=True)
         paths["workflow_log"].mkdir(parents=True, exist_ok=True)
         sandbox = (
@@ -88,7 +115,7 @@ class CodexCliBackend:
             "--config",
             "sandbox_workspace_write.exclude_slash_tmp=true",
             "--cd",
-            str(case_dir.resolve()),
+            str(workspace),
             "--output-schema",
             str(self.schema_path),
             "--output-last-message",

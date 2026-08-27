@@ -1,12 +1,13 @@
-# OpenFOAM Codex 四 Agent 工作流
+# OpenFOAM Codex 五 Agent 工作流
 
-面向 WSL2/Linux 的 LangGraph 1.x OpenFOAM 工作流。四个 Codex Agent 按权限分工，计算由独立
+面向 WSL2/Linux 的 LangGraph 1.x OpenFOAM 工作流。五个 Codex Agent 按权限分工，计算由独立
 watcher 运行和监控；正常完成、失败、超时、人工停止或进程丢失后，工作流都会唤醒 analyzer。
 
 ```text
-human -> [reader] -> coder -> runner -> watcher
-                    ^                    |
-                    +---- analyzer <-----+
+human -> [reader] -> writer -> runner -> watcher
+                    |  ^                   |
+                    |  +---- analyzer <----+
+                    +-- need_solver -> coder -> writer
 ```
 
 `reader` 只有在人类为当前任务显式启用时才进入路线。运行角色统一命名为 `runner`。
@@ -14,7 +15,8 @@ human -> [reader] -> coder -> runner -> watcher
 | 组件 | 职责 | 关键限制 |
 |---|---|---|
 | `reader` | 从获准资料目录提取可定位的数据和证据 | 默认关闭；不读运行日志，不修改文件 |
-| `coder` | 编写算例和三个固定脚本，执行有界验证 | 不执行完整生产计算 |
+| `writer` | 编写算例和三个固定脚本，执行有界验证 | 不编写或编译本地求解器 |
+| `coder` | 检索、编写并授权编译父目录共享求解器 | 不修改算例；未授权时只给方案 |
 | `runner` | 确认生产命令并交给 watcher | 不分析日志，不修改算例输入 |
 | `analyzer` | 只读分析结果、错误和运行期指标 | 不修改文件，不执行算例 |
 | submission worker | 后台执行 Agent 准备流程 | 同一算例同时只允许一个 |
@@ -71,6 +73,7 @@ local 中已经设置的本机路径、权限和功能开关保持优先，不�
 
 ```bash
 CASE_DIR="/absolute/path/to/CASE"
+CASE_COLLECTION_DIR="/absolute/path/to/CASE_COLLECTION"
 OPENFOAM_BASHRC="/absolute/path/to/OpenFOAM/etc/bashrc"
 
 # venv：要求当前 shell 已激活虚拟环境
@@ -89,7 +92,7 @@ MESH_SCRIPT="validate_mesh.sh"
 CLEAN_SCRIPT="clean_case.sh"
 ```
 
-coder 必须按具体算例编写生产和网格流程，不能写占位脚本。runner 只允许启动
+writer 必须按具体算例编写生产和网格流程，不能写占位脚本。runner 只允许启动
 `RUN_SCRIPT`；网格和清理脚本禁止由 runner 启动。修改名称后必须重新初始化。
 
 ### 3. 检查并初始化
@@ -99,7 +102,8 @@ coder 必须按具体算例编写生产和网格流程，不能写占位脚本�
 ./initialize.sh
 ```
 
-初始化只在算例内创建或更新 `task/`、`log/` 和受限 `localSolver/`，不会运行求解器。
+初始化在算例内创建或更新 `task/`、`log/`，并在算例父目录创建共享 `localSolver/` 管理树，
+不会运行求解器。`CASE_DIR` 必须是 `CASE_COLLECTION_DIR` 的直接子目录。
 
 ### 4. 发布首个任务
 
@@ -114,7 +118,7 @@ coder 必须按具体算例编写生产和网格流程，不能写占位脚本�
 Agent 准备和后续计算不会持续占用当前终端。
 
 模型服务在 Agent 启动前发生模型列表刷新/解析类瞬时故障时，工作流默认最多尝试 3 次。只有失败
-trace 完全没有执行命令且没有非空结果时才会重试，因此不会在 coder 已修改文件后盲目重跑。
+trace 完全没有执行命令且没有非空结果时才会重试，因此不会在 writer/coder 已修改文件后盲目重跑。
 重试参数和诊断方法见脚本说明中的“Codex CLI 安全重试”。
 
 ### 5. 查看进度
@@ -138,7 +142,7 @@ OpenFOAM run；`monitor.sh` 每 2 秒刷新该摘要。
 
 ### 6. 脱离 workflow 人工计算
 
-coder 交付的生产脚本同时支持 watcher 和人工运行。目标电脑已加载正确的 OpenFOAM 环境后，
+writer 交付的生产脚本同时支持 watcher 和人工运行。目标电脑已加载正确的 OpenFOAM 环境后，
 可在算例根目录直接执行：
 
 ```bash
@@ -187,14 +191,47 @@ ANALYZER_LOG_FILE="log/run-direct.log"
 首个 Agent：
 
 ```bash
-# 可选：auto、coder、analyzer、reader
+# 可选：auto、writer、coder、analyzer、reader
 ADJUSTMENT_TARGET_AGENT="auto"
+
+# coder 自动路由与精确产物选择
+CODER_MODE="auto"             # auto、always、disabled
+SOLVER_ARTIFACT_ID=""         # 留空自动检索；非空严格核对指定 artifact
 ```
 
-`auto` 根据 reader 材料变化和 `READER_REQUEST` 决定先进入 reader 还是直接进入 coder；
-`coder`、`analyzer`、`reader` 只改变首个节点。显式 `reader` 还要求启用并配置
+`auto` 根据 reader 材料变化和 `READER_REQUEST` 决定先进入 reader 还是直接进入 writer；
+`writer`、`coder`、`analyzer`、`reader` 只改变首个节点。显式 `reader` 还要求启用并配置
 `READER_DIRECTORIES`。`runner` 和 `watcher` 均会在调用模型前被拒绝，生产运行仍
-必须经过 coder 审计。提交后建议恢复 `auto`。
+必须经过 writer 的算例脚本审计。提交后建议恢复 `auto`。
+
+`CODER_MODE=auto` 只在 writer 返回 `need_solver` 时唤醒 coder；`always` 会在入口先审查共享库；
+`disabled` 禁止自动或显式进入 coder。编译仍必须单次设置 `ALLOW_SOLVER_COMPILE=true`。
+
+## 父目录共享 LocalSolver
+
+同一 `CASE_COLLECTION_DIR` 只对应一个 OpenFOAM 发行版和版本，目录固定为：
+
+```text
+CASE_COLLECTION_DIR/
+├── case-a/
+├── case-b/
+└── localSolver/
+    ├── src/                 # coder 源码工程
+    ├── artifacts/           # 不可变编译产物
+    ├── registry/solvers/    # 每个 artifact 的机器 manifest
+    ├── docs/solvers/        # 从 manifest 生成的人类说明
+    ├── logs/                # 编译日志
+    ├── validation/          # 构建级验证资料
+    └── .locks/              # 编译和登记锁
+```
+
+manifest 会记录 `WM_PROJECT`、版本、`WM_OPTIONS`、编译器和产物 SHA-256。即使父目录约定单版本，
+环境指纹不匹配的 artifact 也不会被复用。coder 以共享目录为唯一可写工作区；writer 只能读取目录
+摘要并在当前算例执行 smoke test。旧 `CASE/localSolver` 不会自动移动或登记，重新初始化后
+`task/workflow.json` 的 `legacy_case_solver_detected` 会提示其存在。
+
+编译采用逐任务授权：自然语言中的“允许编译”不能替代 `ALLOW_SOLVER_COMPILE=true`。任务结束后
+应恢复为 `false`。指定 `SOLVER_ARTIFACT_ID` 后不允许静默改用其他产物。
 
 ## 按需启用 Reader
 
@@ -206,7 +243,7 @@ READER_DIRECTORIES=("references/papers" "references/datasets")
 ```
 
 目录必须是算例内真实目录，不能包含符号链接，也不能与 `task/`、`log/`、`.git/` 或
-`SOLVER_WORKSPACE` 重叠。同时在 `request.md` 或 `adjustment.md` 写明分析目标；任务结束后建议
+旧算例内 `localSolver` 重叠。同时在 `request.md` 或 `adjustment.md` 写明分析目标；任务结束后建议
 恢复 `READER_ENABLED=false`。
 
 reader 获准运行时，编排器会优先调用 WSL 本地 MinerU MCP 解析 PDF、Word、PPT、Excel、图片、HTML
@@ -221,8 +258,8 @@ reader 通过 `task/evidence/*.json` 向其他 Agent 提供证据，并将高可
 `task/reader_report.md`。每项结论必须指出材料相对路径及页、节、图、表、公式、行、列或键。
 
 首次任务启用 reader 时会主动分析。后续 adjustment 默认不重复读取未变化的材料；只有资料目录
-内容指纹发生变化，或在 `adjustment.md` 设置 `READER_REQUEST: true`，才在 coder 前主动调用。
-这不会影响 coder/analyzer 通过 `need_evidence` 按需唤醒 reader。指纹检测不调用模型。
+内容指纹发生变化，或在 `adjustment.md` 设置 `READER_REQUEST: true`，才在 writer 前主动调用。
+这不会影响 writer/coder/analyzer 通过 `need_evidence` 按需唤醒 reader。指纹检测不调用模型。
 
 ## 运行期能力
 
@@ -264,7 +301,7 @@ TIMESTEP_APPLY=false
 ./review_timestep.sh
 ```
 
-明确允许应用后，coder 审核修改，verifier 读取新增日志并在风险升高时提出回滚。人类可在
+明确允许应用后，writer 审核修改，verifier 读取新增日志并在风险升高时提出回滚。人类可在
 `workflow.local.conf` 中固定 `TIMESTEP_FIXED_MAX_CO` 或 `TIMESTEP_FIXED_DELTA_T`，两者不能
 同时填写。reader 证据若明确给出适用的时间步，该值默认锁定；强制偏离时必须设置
 `TIMESTEP_FORCE_REFERENCE_OVERRIDE=true` 并且只填写一个固定值。自定义求解器默认支持 `maxCo`；
@@ -276,8 +313,8 @@ TIMESTEP_APPLY=false
 `FORCE_COEFFS_CONFIGURE=false`，再运行 `./discover_force_coeffs.sh`。analyzer 会记录可确定值；
 不唯一的量必须给出候选、计算过程、证据位置和风险，不会修改 `controlDict`。人类确认后可将非空
 参数写入 `workflow.local.conf` 作为强制覆盖，并设置 `FORCE_COEFFS_CONFIGURE=true` 再运行一次；
-只有无歧义、高置信且通过 coder 只读复核和编排器数值校验时才会配置。发现模式调用一次模型，
-获准配置且参数通过时通常再调用 analyzer 和 coder 各一次。完整规则见手册“运行期分析与调整”。
+只有无歧义、高置信且通过 writer 只读复核和编排器数值校验时才会配置。发现模式调用一次模型，
+获准配置且参数通过时通常再调用 analyzer 和 writer 各一次。完整规则见手册“运行期分析与调整”。
 
 ## 数据与安全边界
 
@@ -299,7 +336,8 @@ CASE/
 ```
 
 所有 Agent 禁止读取 `history.md` 和 `reader_report.md`。Agent 之间只使用 JSON/JSONL 通信。
-所有运行、分析、调试和自定义求解器/运行时库内容必须留在算例目录内。
+所有算例运行、分析和调试内容留在算例目录；自定义求解器源码、编译日志、manifest 和产物只留在
+算例父目录共享 `localSolver/`。
 
 终态 analyzer 默认读取 `task/evidence/run-<run_id>-analysis.json`，由 Python 从求解日志尾部
 反向分块提取最近 200 个完整时间步，包括 deltaT/Courant、分场残差、连续性、迭代成本、计时、
@@ -313,8 +351,8 @@ analyzer 只能对实际覆盖范围下结论。辅助日志默认保留最新 1
 `1 MB = 1024 * 1024 bytes`；analyzer 只在本次预处理停止后调用一次。
 
 自定义求解器和运行时库默认禁止编译；授权后也只能由 coder 在
-`CASE/<solver_workspace>/src/<project>/` 内使用受审计的 `wmake/wclean`。`Make/files` 必须且
-只能声明一个指向 `<solver_workspace>/bin/` 的绝对 `EXE` 或 `LIB` 目标，不得写 OpenFOAM 安装树
+`CASE_COLLECTION/localSolver/src/<project>/` 内使用受审计的 `wmake/wclean`。`Make/files` 必须且
+只能声明一个指向 `localSolver/artifacts/<artifact-id>/` 的绝对 `EXE` 或 `LIB` 目标，不得写 OpenFOAM 安装树
 或通过 Git/网络上传。高成本完整计算、停止活动计算、编译和破坏性清理都需要人类明确授权。
 
 ## 更新与验证

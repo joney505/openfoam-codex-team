@@ -22,9 +22,11 @@ nano workflow.local.conf
 `PROJECT_DIR` 会从脚本位置自动推导。默认 `PYTHON_ENV_MODE="venv"`；使用系统 Python 时改为
 `PYTHON_ENV_MODE="system"`、`PYTHON_COMMAND="python3"`、`EXPECTED_VIRTUAL_ENV=""`，并先
 `deactivate`。必须把
-`CASE_DIR` 和 `OPENFOAM_BASHRC` 占位符改为真实绝对路径。三个固定脚本契约分别是
+`CASE_DIR`、`CASE_COLLECTION_DIR` 和 `OPENFOAM_BASHRC` 占位符改为真实绝对路径。
+`CASE_DIR` 必须是集合根的直接子目录，共享求解器库固定为 `CASE_COLLECTION_DIR/localSolver`。
+三个固定脚本契约分别是
 `RUN_SCRIPT`（生产计算）、`MESH_SCRIPT`（按当前算例生成网格并执行 `checkMesh`）和
-`CLEAN_SCRIPT`（清除可再生成结果并保留基础算例）。coder 必须使用这些确切名称，不能另起
+`CLEAN_SCRIPT`（清除可再生成结果并保留基础算例）。writer 必须使用这些确切名称，不能另起
 替代脚本。三个脚本都必须具有执行权限；生产和网格脚本必须包含当前算例可执行的真实流程；只有清理脚本允许采用通用安全
 逻辑。`RUN_SCRIPT` 自动加入 runner 可编辑白名单，后两个脚本对 runner 始终只读且禁止
 启动；不要把它们填入 `RUNNER_SCRIPTS`。修改任一名称后运行 `./initialize.sh`。
@@ -68,17 +70,17 @@ reader 以编排器列出的 MinerU/回退文本作为全文检索和通读主�
 同时保留可追溯的原始证据链。
 
 目录必须位于算例内、真实存在且不含符号链接，不能是 `task/`、`log/`、`.git/` 或
-`SOLVER_WORKSPACE`。同时在 `request.md`/`adjustment.md` 写明分析目标。任务结束后建议恢复
+旧算例内 `localSolver`。同时在 `request.md`/`adjustment.md` 写明分析目标。任务结束后建议恢复
 `READER_ENABLED=false`；关闭时目录配置保持休眠，不会唤醒 reader。
 
 首次任务启用 reader 时会先主动分析一次。后续 `submit_adjustment.sh` 即使仍保持
-`READER_ENABLED=true`，也只有以下情况会在 coder 前主动调用 reader：
+`READER_ENABLED=true`，也只有以下情况会在 writer 前主动调用 reader：
 
 - 获准目录的文件集合或文件内容 SHA-256 指纹与 reader 上次实际调用时不同。
 - `adjustment.md` 中明确设置 `READER_REQUEST: true`。
 
-材料未变且指令为 `false` 时，adjustment 直接从 coder 开始，不产生首次 reader 模型调用。
-coder/analyzer 后续返回 `need_evidence` 时仍可唤醒 reader。内容指纹保存在
+材料未变且指令为 `false` 时，adjustment 直接从 writer 开始，不产生首次 reader 模型调用。
+writer/coder/analyzer 后续返回 `need_evidence` 时仍可唤醒 reader。内容指纹保存在
 `task/reader-materials.json`，每次 reader 实际调用都会刷新；检测过程本身不调用模型。
 
 ## 本地编译授权
@@ -90,17 +92,29 @@ ALLOW_SOLVER_COMPILE=true
 ```
 
 调整文本中的自然语言授权不会代替该机器开关。授权后只允许 coder 在
-`SOLVER_WORKSPACE/src/<project>/` 中执行受审计的 `wmake/wclean`。本轮涉及的 `Make/files`
-必须且只能声明一个指向 `SOLVER_WORKSPACE/bin/` 的绝对 `EXE` 或 `LIB` 目标；共享库应使用
+`CASE_COLLECTION_DIR/localSolver/src/<project>/` 中执行受审计的 `wmake/wclean`。本轮涉及的
+`Make/files` 必须且只能声明一个指向 `localSolver/artifacts/<artifact-id>/` 的绝对 `EXE` 或
+`LIB` 目标；共享库应使用
 `LIB`，不得添加虚假 `EXE`。`EXE` 通过本地 `-help` 检查，`LIB` 通过宿主求解器 `-libs`
-加载检查，两者均只允许有界 smoke test。任务结束后建议将开关恢复为 `false`。
+加载检查；当前算例的有界 smoke test 由 writer 完成。任务结束后建议将开关恢复为 `false`。
+
+coder 路由和产物选择只有三个日常接口：
+
+```bash
+CODER_MODE="auto"          # auto、always、disabled
+SOLVER_ARTIFACT_ID=""      # 非空时严格核对该 artifact
+ALLOW_SOLVER_COMPILE=false # 仅授权当前提交编译
+```
+
+机器清单位于 `localSolver/registry/solvers/`，人类说明位于 `localSolver/docs/solvers/`，二者由
+编排器在 coder 返回 `solver_ready` 后原子更新。
 
 然后在本目录执行对应脚本：
 
 | 操作 | 脚本 | 是否有外部副作用 |
 |---|---|---|
 | 检查环境和配置 | `./check_environment.sh` | 否 |
-| 初始化或显式更新 workflow.json | `./initialize.sh` | 写算例 `task/log/localSolver` |
+| 初始化或显式更新 workflow.json | `./initialize.sh` | 写算例 `task/log` 和父目录共享 `localSolver` |
 | 提交首次任务 | `./submit_task.sh` | 持久化请求并启动后台 Agent worker，随后返回 |
 | 提交调整任务 | `./submit_adjustment.sh` | 持久化调整并启动后台 Agent worker，随后返回 |
 | 评估或应用运行中时间步设置 | `./review_timestep.sh` | 默认只建议；启用应用后修改 controlDict |
@@ -179,11 +193,11 @@ CODEX_RETRY_MAX_TOTAL_SECONDS=180
 `submit_adjustment.sh` 的首个 Agent 由 `workflow.local.conf` 控制：
 
 ```bash
-# 全部可选值：auto、coder、analyzer、reader
+# 全部可选值：auto、writer、coder、analyzer、reader
 ADJUSTMENT_TARGET_AGENT="auto"
 ```
 
-`auto` 保持原有 reader 指纹/显式请求检测，再进入 coder。显式 `coder` 或 `analyzer` 跳过入口
+`auto` 保持 reader 指纹/显式请求检测，再进入 writer。显式 `writer`、`coder` 或 `analyzer` 跳过入口
 reader 检查；后续仍可通过 `need_evidence` 唤醒已授权 reader。显式 `reader` 要求
 `READER_ENABLED=true` 且资料目录非空。`runner`、`watcher` 均为非法值并在模型
 调用前被拒绝；该配置只决定首个 Agent，不能绕过 coder 直接启动计算。提交后建议恢复 `auto`。
@@ -230,11 +244,11 @@ TIMESTEP_AUTO_VERIFY=true
 TIMESTEP_AUTO_ROLLBACK=true
 ```
 
-保存配置后执行 `./review_timestep.sh`。coder 仅审核 analyzer 返回的精确动作，实际修改由
+保存配置后执行 `./review_timestep.sh`。writer 仅审核 analyzer 返回的精确动作，实际修改由
 编排器限制在 `system/controlDict` 顶层的 `deltaT`、`adjustTimeStep`、`maxCo`、
 `maxDeltaT`；修改前快照保存于 `task/timestep-snapshots/`。后台 verifier 等待新增时间步，
 只分析修改后的日志。出现 fatal/NaN、残差明显恶化、连续性误差过高或 Courant 数明显超调时，
-analyzer 会提议回滚，coder 审核后恢复快照。
+analyzer 会提议回滚，writer 审核后恢复快照。
 
 快照名称为 `<review-id>.before.controlDict`，记录字段为 `rollback_snapshot`；它只保存修改前状态，
 从不作为求解器输入，OpenFOAM 始终读取 `system/controlDict`。旧记录中的 `snapshot` 仍可用于回滚。
@@ -322,7 +336,7 @@ FORCE_COEFFS_CONFIGURE=false
 
 analyzer 只读检查算例，自动提取可唯一确定的 patch、参考密度/速度/面积/长度、中心和方向；不唯一
 参数会连同候选、证据位置、计算过程和风险写入 `task/history.md` 与 `task/events.jsonl`，且不会调用
-coder 或修改文件。确认候选后，将需要锁定的非空值填入 `workflow.local.conf`；这些值会成为 Agent
+writer 或修改文件。确认候选后，将需要锁定的非空值填入 `workflow.local.conf`；这些值会成为 Agent
 不得改变的人工覆盖。随后显式授权配置并重跑：
 
 ```bash
@@ -331,7 +345,7 @@ FORCE_COEFFS_CONFIGURE=true
 ./discover_force_coeffs.sh
 ```
 
-只有 analyzer 返回无歧义、高置信且有证据/计算的参数集，coder 以只读权限原样审核通过，并通过
+只有 analyzer 返回无歧义、高置信且有证据/计算的参数集，writer 以只读权限原样审核通过，并通过
 编排器确定性校验，才会修改 `system/controlDict`。强可压缩、变密度、反应流或多相算例若不适合
 当前固定 `rho rhoInf` 定义，会阻止自动配置。发现模式产生一次模型调用；配置模式在参数合格时
 通常产生两次调用。自动发现默认关闭，因此不执行脚本时没有额外模型消耗。
