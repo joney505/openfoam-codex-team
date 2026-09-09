@@ -20,6 +20,7 @@ def initialize_solver_library(root: Path) -> None:
     if root.is_symlink():
         raise ValueError("shared solver library must not be a symlink")
     for relative in (
+        "solvers",
         "src",
         "artifacts",
         "registry/solvers",
@@ -36,7 +37,9 @@ def initialize_solver_library(root: Path) -> None:
     if not readme.exists():
         readme.write_text(
             "# 本地求解器目录\n\n"
-            "本目录由 OpenFOAM Agent 工作流维护。`registry/` 是机器事实来源，"
+            "本目录由 OpenFOAM Agent 工作流维护。`solvers/` 存放自定义求解器工程，"
+            "`src/` 存放运行时库和其他模型；每个构建工程的最终产物进入 `artifacts/`。"
+            "`registry/` 是机器事实来源，"
             "`docs/solvers/` 是由 manifest 生成的人类可读说明。\n",
             encoding="utf-8",
         )
@@ -219,4 +222,3 @@ def build_lock(root: Path):
             yield
         finally:
             fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
-

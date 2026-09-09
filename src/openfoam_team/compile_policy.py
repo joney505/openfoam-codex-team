@@ -96,6 +96,7 @@ def enforce_coder_policy(
     configured_workspace = Path(solver_library)
     for directory in (
         configured_workspace,
+        configured_workspace / "solvers",
         configured_workspace / "src",
         configured_workspace / "artifacts",
     ):
@@ -123,7 +124,8 @@ def enforce_coder_policy(
                 )
             ):
                 violations.append(
-                    f"{tool} 必须在共享 localSolver/src/<project> 中执行："
+                    f"{tool} 必须在共享 localSolver/solvers/<project>（求解器）或 "
+                    "localSolver/src/<project>（其他模型）中执行："
                     f"{_short(command)}"
                 )
             else:
@@ -156,6 +158,7 @@ def enforce_coder_policy(
         if not make_files.is_file():
             violations.append(f"本轮构建工程缺少 Make/files：{project}")
             continue
+        violations.extend(_validate_project_location(make_files, workspace))
         target_violations = list(_validate_make_files(make_files, solver_artifacts))
         violations.extend(target_violations)
         if project in built_projects and not target_violations:
@@ -174,6 +177,20 @@ def enforce_coder_policy(
             else "按详情修正本轮构建目标、目录或命令后重新提交；无需重复授权。"
         )
     return result
+
+
+def _validate_project_location(make_files: Path, workspace: Path) -> Iterable[str]:
+    text = make_files.read_text(encoding="utf-8", errors="replace")
+    targets = re.findall(r"^\s*(EXE|LIB)\s*=\s*(\S+)", text, flags=re.MULTILINE)
+    if len(targets) != 1:
+        return []
+    kind = targets[0][0]
+    project = make_files.parent.parent.resolve()
+    required_root = (workspace / ("solvers" if kind == "EXE" else "src")).resolve()
+    if not _inside(project, required_root):
+        category = "求解器 EXE" if kind == "EXE" else "运行时库或模型 LIB"
+        return [f"{category} 必须位于 {required_root}/<project>：{project}"]
+    return []
 
 
 def _validate_make_files(make_files: Path, solver_artifacts: Path) -> Iterable[str]:
@@ -233,8 +250,13 @@ def _validate_built_target(make_files: Path) -> Iterable[str]:
 def _local_wmake_project(command: str, absolute: Path, tool: str) -> Path | None:
     normalized = command.replace("\\", "/")
     roots = [
-        re.escape("src"),
-        re.escape(str(absolute / "src")),
+        re.escape(root)
+        for root in (
+            "src",
+            "solvers",
+            str(absolute / "src"),
+            str(absolute / "solvers"),
+        )
     ]
     pattern = (
         r"\bcd\s+['\"]?(?P<project>(?:"
@@ -250,13 +272,14 @@ def _local_wmake_project(command: str, absolute: Path, tool: str) -> Path | None
     if not project.is_absolute():
         project = absolute / project
     project = project.resolve()
-    source_root = (absolute / "src").resolve()
-    return project if project != source_root and _inside(project, source_root) else None
+    source_roots = [(absolute / name).resolve() for name in ("src", "solvers")]
+    return project if any(project != root and _inside(project, root) for root in source_roots) else None
 
 
 def _build_project_for_path(path: Path, workspace: Path) -> Path | None:
-    source_root = (workspace / "src").resolve()
-    if not _inside(path, source_root):
+    source_roots = [(workspace / name).resolve() for name in ("src", "solvers")]
+    source_root = next((root for root in source_roots if _inside(path, root)), None)
+    if source_root is None:
         return None
     current = path if path.is_dir() else path.parent
     while current != source_root and _inside(current, source_root):

@@ -97,7 +97,8 @@ MODEL=""
 #
 # true：
 #   coder 允许编译，但只能：
-#   1. 在 CASE_COLLECTION_DIR/localSolver/src/<project> 内操作；
+#   1. 求解器在 CASE_COLLECTION_DIR/localSolver/solvers/<project>，其他模型在
+#      CASE_COLLECTION_DIR/localSolver/src/<project> 内操作；
 #   2. Make/files 必须且只能声明一个绝对 EXE 或 LIB 目标；
 #   3. 最终产物必须输出到 localSolver/artifacts/<artifact_id>/；
 #   4. 永远禁止上传求解器源码或产物到 git 或远程仓库。

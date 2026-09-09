@@ -473,16 +473,19 @@ def detect_timestep_capability(case_dir: Path) -> Dict[str, Any]:
         solver_library = Path(load_config(case_dir)["solver_library"])
     except (OSError, ValueError, json.JSONDecodeError):
         solver_library = case_dir.parent / "localSolver"
-    source_root = solver_library / "src"
+    source_roots = [solver_library / "solvers", solver_library / "src"]
     candidates: List[Path] = []
-    if source_root.is_dir() and not source_root.is_symlink():
-        for path in source_root.rglob("*.C"):
-            if path.is_symlink() or path.stat().st_size > 2 * 1024 * 1024:
-                continue
-            if application and application.lower() in path.name.lower():
-                candidates.append(path)
-            if len(candidates) >= 200:
-                break
+    for source_root in source_roots:
+        if source_root.is_dir() and not source_root.is_symlink():
+            for path in source_root.rglob("*.C"):
+                if path.is_symlink() or path.stat().st_size > 2 * 1024 * 1024:
+                    continue
+                if application and application.lower() in path.name.lower():
+                    candidates.append(path)
+                if len(candidates) >= 200:
+                    break
+        if len(candidates) >= 200:
+            break
     matched_source = None
     source_text = ""
     scanned_bytes = 0

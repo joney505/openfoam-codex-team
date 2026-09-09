@@ -92,7 +92,8 @@ ALLOW_SOLVER_COMPILE=true
 ```
 
 调整文本中的自然语言授权不会代替该机器开关。授权后只允许 coder 在
-`CASE_COLLECTION_DIR/localSolver/src/<project>/` 中执行受审计的 `wmake/wclean`。本轮涉及的
+`CASE_COLLECTION_DIR/localSolver/solvers/<project>/`（求解器）或
+`CASE_COLLECTION_DIR/localSolver/src/<project>/`（其他模型）中执行受审计的 `wmake/wclean`。本轮涉及的
 `Make/files` 必须且只能声明一个指向 `localSolver/artifacts/<artifact-id>/` 的绝对 `EXE` 或
 `LIB` 目标；共享库应使用
 `LIB`，不得添加虚假 `EXE`。`EXE` 通过本地 `-help` 检查，`LIB` 通过宿主求解器 `-libs`

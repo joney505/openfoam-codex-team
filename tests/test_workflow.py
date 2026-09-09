@@ -2605,13 +2605,13 @@ class WorkflowTests(unittest.TestCase):
             case = Path(temp)
             initialize_case(case, [])
             library = Path(load_config(case)["solver_library"])
-            make_dir = library / "src" / "demo" / "Make"
+            make_dir = library / "solvers" / "demo" / "Make"
             make_dir.mkdir(parents=True, exist_ok=True)
             make_files = make_dir / "files"
             make_files.write_text("demo.C\nEXE = $(FOAM_USER_APPBIN)/demo\n")
             denied = result("ready_for_run", "bad target")
             denied["files_changed"] = [
-                "src/demo/Make/files"
+                "solvers/demo/Make/files"
             ]
             enforce_coder_policy(case, denied, str(library), True)
             self.assertEqual(denied["status"], "blocked")
@@ -2623,26 +2623,29 @@ class WorkflowTests(unittest.TestCase):
             target.write_bytes(b"\x7fELF")
             target.chmod(0o755)
             allowed = result("ready_for_run", "local target")
-            allowed["commands"] = ["cd src/demo && wmake"]
+            allowed["commands"] = ["cd solvers/demo && wmake"]
             enforce_coder_policy(case, allowed, str(library), True)
             self.assertEqual(allowed["status"], "ready_for_run")
 
+            model_make_dir = library / "src" / "demo-model" / "Make"
+            model_make_dir.mkdir(parents=True, exist_ok=True)
+            model_make_files = model_make_dir / "files"
             library_target = library / "artifacts" / "demo-lib-v1" / "libDemo"
             library_target.parent.mkdir(parents=True, exist_ok=True)
-            make_files.write_text(f"demo.C\nLIB = {library_target}\n")
+            model_make_files.write_text(f"demo.C\nLIB = {library_target}\n")
             Path(str(library_target) + ".so").write_bytes(b"\x7fELF")
-            library = result("ready_for_run", "local library")
-            library["commands"] = [
-                "(cd src/demo && wclean)",
-                "(cd src/demo && wmake)",
+            library_result = result("ready_for_run", "local library")
+            library_result["commands"] = [
+                "(cd src/demo-model && wclean)",
+                "(cd src/demo-model && wmake)",
             ]
-            enforce_coder_policy(case, library, str(Path(load_config(case)["solver_library"])), True)
-            self.assertEqual(library["status"], "ready_for_run")
+            enforce_coder_policy(case, library_result, str(library), True)
+            self.assertEqual(library_result["status"], "ready_for_run")
 
             Path(str(library_target) + ".so").unlink()
             missing_library = result("ready_for_run", "missing library output")
             missing_library["commands"] = [
-                "(cd src/demo && wmake)"
+                "(cd src/demo-model && wmake)"
             ]
             enforce_coder_policy(case, missing_library, str(Path(load_config(case)["solver_library"])), True)
             self.assertEqual(missing_library["status"], "blocked")
@@ -2650,10 +2653,10 @@ class WorkflowTests(unittest.TestCase):
                 any("未生成 ELF 共享库" in item for item in missing_library["details"])
             )
 
-            make_files.write_text("demo.C\nLIB = $(FOAM_USER_LIBBIN)/libDemo\n")
+            model_make_files.write_text("demo.C\nLIB = $(FOAM_USER_LIBBIN)/libDemo\n")
             external_library = result("ready_for_run", "external library")
             external_library["files_changed"] = [
-                "src/demo/Make/files"
+                "src/demo-model/Make/files"
             ]
             enforce_coder_policy(case, external_library, str(Path(load_config(case)["solver_library"])), True)
             self.assertEqual(external_library["status"], "blocked")
@@ -2662,13 +2665,46 @@ class WorkflowTests(unittest.TestCase):
                 f"demo.C\nEXE = {target}\nLIB = {library_target}\n"
             )
             ambiguous = result("ready_for_run", "two targets")
-            ambiguous["files_changed"] = ["src/demo/Make/files"]
+            ambiguous["files_changed"] = ["solvers/demo/Make/files"]
             enforce_coder_policy(case, ambiguous, str(Path(load_config(case)["solver_library"])), True)
             self.assertEqual(ambiguous["status"], "blocked")
             self.assertIn("必须且只能声明一个", ambiguous["details"][-1])
 
+            misplaced_dir = library / "src" / "misplaced-solver" / "Make"
+            misplaced_dir.mkdir(parents=True, exist_ok=True)
+            misplaced_target = library / "artifacts" / "misplaced-v1" / "solver"
+            misplaced_target.parent.mkdir(parents=True, exist_ok=True)
+            (misplaced_dir / "files").write_text(
+                f"solver.C\nEXE = {misplaced_target}\n"
+            )
+            misplaced = result("ready_for_run", "misplaced solver")
+            misplaced["files_changed"] = ["src/misplaced-solver/Make/files"]
+            enforce_coder_policy(case, misplaced, str(library), True)
+            self.assertEqual(misplaced["status"], "blocked")
+            self.assertTrue(any("求解器 EXE 必须位于" in item for item in misplaced["details"]))
+
+            misplaced_model_dir = library / "solvers" / "misplaced-model" / "Make"
+            misplaced_model_dir.mkdir(parents=True, exist_ok=True)
+            misplaced_model_target = library / "artifacts" / "misplaced-model-v1" / "libModel"
+            misplaced_model_target.parent.mkdir(parents=True, exist_ok=True)
+            (misplaced_model_dir / "files").write_text(
+                f"model.C\nLIB = {misplaced_model_target}\n"
+            )
+            misplaced_model = result("ready_for_run", "misplaced model")
+            misplaced_model["files_changed"] = [
+                "solvers/misplaced-model/Make/files"
+            ]
+            enforce_coder_policy(case, misplaced_model, str(library), True)
+            self.assertEqual(misplaced_model["status"], "blocked")
+            self.assertTrue(
+                any(
+                    "运行时库或模型 LIB 必须位于" in item
+                    for item in misplaced_model["details"]
+                )
+            )
+
             compiler = result("ready_for_run", "direct compiler")
-            compiler["commands"] = ["cd src/demo && gcc demo.C -o demo"]
+            compiler["commands"] = ["cd solvers/demo && gcc demo.C -o demo"]
             enforce_coder_policy(case, compiler, str(Path(load_config(case)["solver_library"])), True)
             self.assertEqual(compiler["status"], "blocked")
 

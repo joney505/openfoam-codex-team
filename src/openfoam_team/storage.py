@@ -178,6 +178,7 @@ def initialize_case(
     if solver_root.is_symlink():
         raise ValueError("shared solver library must be a real directory, not a symlink")
     for relative in (
+        "solvers",
         "src",
         "artifacts",
         "registry/solvers",
@@ -238,6 +239,7 @@ def initialize_case(
         "openfoam_bashrc": openfoam_bashrc,
         "solver_library": str(solver_root.resolve()),
         "solver_source": str((solver_root / "src").resolve()),
+        "solver_solvers": str((solver_root / "solvers").resolve()),
         "solver_artifacts": str((solver_root / "artifacts").resolve()),
         "solver_registry": str((solver_root / "registry").resolve()),
         "solver_docs": str((solver_root / "docs").resolve()),

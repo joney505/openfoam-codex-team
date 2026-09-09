@@ -216,7 +216,8 @@ CASE_COLLECTION_DIR/
 ├── case-a/
 ├── case-b/
 └── localSolver/
-    ├── src/                 # coder 源码工程
+    ├── solvers/             # coder 自定义求解器工程
+    ├── src/                 # coder 运行时库和其他模型工程
     ├── artifacts/           # 不可变编译产物
     ├── registry/solvers/    # 每个 artifact 的机器 manifest
     ├── docs/solvers/        # 从 manifest 生成的人类说明
@@ -350,8 +351,9 @@ analyzer 只能对实际覆盖范围下结论。辅助日志默认保留最新 1
 时游标自动失效，达到目标或日志起点后自动删除。所有容量配置填写整数 MB，
 `1 MB = 1024 * 1024 bytes`；analyzer 只在本次预处理停止后调用一次。
 
-自定义求解器和运行时库默认禁止编译；授权后也只能由 coder 在
-`CASE_COLLECTION/localSolver/src/<project>/` 内使用受审计的 `wmake/wclean`。`Make/files` 必须且
+自定义求解器和运行时库默认禁止编译；授权后 coder 只能在
+`CASE_COLLECTION/localSolver/solvers/<project>/`（求解器）或
+`CASE_COLLECTION/localSolver/src/<project>/`（运行时库和其他模型）内使用受审计的 `wmake/wclean`。`Make/files` 必须且
 只能声明一个指向 `localSolver/artifacts/<artifact-id>/` 的绝对 `EXE` 或 `LIB` 目标，不得写 OpenFOAM 安装树
 或通过 Git/网络上传。高成本完整计算、停止活动计算、编译和破坏性清理都需要人类明确授权。
 
