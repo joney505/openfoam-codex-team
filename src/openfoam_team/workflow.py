@@ -231,30 +231,37 @@ def enforce_script_contracts(
         solver_bin_pattern = (
             rf"(?:{re.escape(solver_library)}|\.\./localSolver)/artifacts/[^\s;&|()]+"
         )
+        command_start = r"(?:^|[;&|()]\s*)\s*"
+        solver_prefix = (
+            r"(?:(?:if|then|while|until|command|exec|time|runApplication|runParallel)\s+"
+            r"|stage_run\s+solve\s+)*"
+        )
         has_solver = _contains_command(run_text, ("foamRun",)) or bool(
             re.search(
-                r"(?:^|[;&|()]\s*)"
-                r"(?:(?:if|then|while|until|command|exec|time|runApplication|runParallel)\s+)*"
-                r"(?:[^\s;&|()]+/)?[A-Za-z][A-Za-z0-9_]*Foam(?=$|[\s;&|()<>])",
+                command_start
+                + solver_prefix
+                + r"(?:[^\s;&|()]+/)?[A-Za-z][A-Za-z0-9_]*Foam(?=$|[\s;&|()<>])",
                 run_code,
                 re.MULTILINE,
             )
         ) or bool(
             re.search(
-                r"(?:^|[;&|()]\s*)(?:(?:command|exec|time)\s+)*"
-                rf"(?:[^\s;&|()]+/)?{solver_bin_pattern}",
+                command_start
+                + solver_prefix
+                + rf"(?:[^\s;&|()]+/)?{solver_bin_pattern}",
                 run_code,
                 re.MULTILINE,
             )
         )
         mpi_solver = re.search(
-            r"(?:^|[;&|()]\s*)mpi(?:run|exec)\b[^\n;&|]*"
+            command_start
+            + r"(?:stage_run\s+solve\s+)?mpi(?:run|exec)\b[^\n;&|]*"
             rf"(?:[A-Za-z][A-Za-z0-9_]*Foam|{solver_bin_pattern})",
             run_code,
             re.MULTILINE,
         )
         control_dict_solver = re.search(
-            r"(?:^|[;&|()]\s*)run(?:Application|Parallel)\s+"
+            command_start + r"run(?:Application|Parallel)\s+"
             r"(?:\$\(\s*getApplication\s*\)|`\s*getApplication\s*`)",
             run_code,
             re.MULTILINE,
@@ -277,9 +284,22 @@ def enforce_script_contracts(
             and _contains_command(run_text, ("flock",))
             and _contains_command(run_text, ("foamDictionary",))
         )
-        stage_contract = all(
+        explicit_stage_contract = all(
             f"stage={stage}" in run_code
             for stage in ("mesh", "decompose", "solve", "reconstruct")
+        )
+        dynamic_stage_marker = bool(
+            re.search(
+                r"OPENFOAM_TEAM_STAGE\s+stage=\$(?:stage|\{stage\})\s+status=",
+                run_code,
+            )
+        )
+        wrapped_stage_contract = dynamic_stage_marker and all(
+            re.search(rf"\bstage_(?:run|skip)\s+{stage}\b", run_code)
+            for stage in ("mesh", "decompose", "solve", "reconstruct")
+        )
+        stage_contract = (
+            explicit_stage_contract or wrapped_stage_contract
         ) and "OPENFOAM_TEAM_HANDOFF" in run_code
         reconstruction_contract = (
             "OPENFOAM_TEAM_RUN_PURPOSE" in run_code
@@ -304,59 +324,69 @@ def enforce_script_contracts(
                 continue
             command_text = line[: redirect.start()]
             direct_solver = re.search(
-                r"(?:^|[;&|()])\s*"
-                r"(?:(?:if|then|while|until|command|exec|time|runApplication|runParallel)\s+)*"
-                r"(?:[^\s;&|()]+/)?[A-Za-z][A-Za-z0-9_]*Foam\b",
+                command_start
+                + solver_prefix
+                + r"(?:[^\s;&|()]+/)?[A-Za-z][A-Za-z0-9_]*Foam\b",
                 command_text,
+                re.MULTILINE,
             )
             mpi_solver_redirect = re.search(
-                r"(?:^|[;&|()])\s*mpi(?:run|exec)\b[^;&|]*"
+                command_start
+                + r"(?:stage_run\s+solve\s+)?mpi(?:run|exec)\b[^;&|]*"
                 rf"(?:[A-Za-z][A-Za-z0-9_]*Foam|{solver_bin_pattern})",
                 command_text,
+                re.MULTILINE,
             )
             custom_solver = re.search(
-                r"(?:^|[;&|()])\s*(?:(?:command|exec|time)\s+)*"
-                rf"(?:[^\s;&|()]+/)?{solver_bin_pattern}",
+                command_start
+                + solver_prefix
+                + rf"(?:[^\s;&|()]+/)?{solver_bin_pattern}",
                 command_text,
+                re.MULTILINE,
             )
             if direct_solver or mpi_solver_redirect or custom_solver:
                 solver_redirected = True
                 break
+        contract_failures = []
         if not has_solver:
-            failure = (
+            contract_failures.append(
                 f"主运行脚本未包含当前算例的实际求解命令：{primary_run_script}"
             )
-        elif not direct_log_contract:
-            failure = (
+        if not direct_log_contract:
+            contract_failures.append(
                 "主运行脚本缺少受控的人工日志模式；必须识别 "
                 "OPENFOAM_TEAM_MANAGED，并将人工执行的完整输出写入 "
                 "log/run-direct.log，固定轮换上一份日志。"
             )
-        elif not restart_contract:
-            failure = (
+        if not restart_contract:
+            contract_failures.append(
                 "主运行脚本缺少单实例锁或 latestTime 续算检查；必须核对根时间目录、"
                 "processor 编号和各 rank 最新时间。"
             )
-        elif not stage_contract:
-            failure = (
+        if not stage_contract:
+            contract_failures.append(
                 "主运行脚本缺少固定阶段标记或最终 human handoff 标记；"
                 "无法生成可靠的生产日志阶段索引。"
             )
-        elif not reconstruction_contract:
-            failure = (
+        if not reconstruction_contract:
+            contract_failures.append(
                 f"主运行脚本不满足 {reconstruct_policy} 重构策略或缺少生产完成门控。"
             )
-        elif solver_redirected:
-            failure = (
+        if solver_redirected:
+            contract_failures.append(
                 "主运行脚本在内部重定向求解器输出；必须移除该重定向并交由 "
                 "watcher 写入唯一的 log/run-<run_id>.log。"
             )
-        elif not _contains_command(mesh_text, ("checkMesh",)):
-            failure = f"网格验证脚本未执行 checkMesh：{mesh_validation_script}"
-        elif not _contains_command(mesh_text, MESH_COMMANDS):
-            failure = (
+        if not _contains_command(mesh_text, ("checkMesh",)):
+            contract_failures.append(
+                f"网格验证脚本未执行 checkMesh：{mesh_validation_script}"
+            )
+        if not _contains_command(mesh_text, MESH_COMMANDS):
+            contract_failures.append(
                 f"网格验证脚本未包含实际网格生成或导入命令：{mesh_validation_script}"
             )
+        if contract_failures:
+            failure = "脚本契约检查失败：\n- " + "\n- ".join(contract_failures)
     if failure:
         failure_status = "blocked" if role == "writer" else "issue"
         blocked = empty_result(failure_status, failure)
@@ -366,6 +396,21 @@ def enforce_script_contracts(
         )
         return blocked
     return result
+
+
+def check_case_script_contracts(case_dir: Path) -> Dict[str, Any]:
+    config = load_config(case_dir)
+    candidate = empty_result("ready_for_run", "三个固定脚本满足工作流契约。")
+    return enforce_script_contracts(
+        case_dir,
+        config["primary_run_script"],
+        config["mesh_validation_script"],
+        config["clean_script"],
+        config["solver_library"],
+        candidate,
+        "writer",
+        config["reconstruct_policy"],
+    )
 
 
 def empty_result(status: str, summary: str) -> Dict[str, Any]:

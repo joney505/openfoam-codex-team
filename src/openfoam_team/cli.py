@@ -15,7 +15,7 @@ from .storage import initialize_case, load_config, validate_case_relative
 from .submission import list_submissions, queue_submission
 from .timestep import review_timestep
 from .watcher import recover_active, request_stop
-from .workflow import submit
+from .workflow import check_case_script_contracts, submit
 
 MB_BYTES = 1024 * 1024
 
@@ -141,6 +141,10 @@ def parser() -> argparse.ArgumentParser:
     )
     show = commands.add_parser("status", help="show workflow configuration")
     show.add_argument("--case", required=True, type=Path)
+    script_check = commands.add_parser(
+        "script-check", help="validate the three fixed case scripts"
+    )
+    script_check.add_argument("--case", required=True, type=Path)
     runs = commands.add_parser("runs", help="list persistent calculation runs")
     runs.add_argument("--case", required=True, type=Path)
     runs.add_argument("--run-id")
@@ -308,6 +312,15 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         return
     if args.command == "status":
         print(json.dumps(load_config(case_dir), ensure_ascii=False, indent=2))
+        return
+    if args.command == "script-check":
+        try:
+            value = check_case_script_contracts(case_dir)
+        except (OSError, ValueError) as exc:
+            raise SystemExit(str(exc)) from exc
+        print(json.dumps(value, ensure_ascii=False, indent=2))
+        if value["status"] != "ready_for_run":
+            raise SystemExit(1)
         return
     if args.command == "runs":
         store = RunStore(case_dir)

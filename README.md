@@ -66,6 +66,14 @@ nano workflow.local.conf
 [完整操作手册](完整操作手册.md)。脚本参数见
 [workflow_scripts/README.md](workflow_scripts/README.md)。
 
+writer 准备好三个固定脚本后，使用编排器自身的契约检查器验证：
+
+```bash
+openfoam-team script-check --case /absolute/path/to/CASE
+```
+
+该命令一次列出全部脚本问题；返回 0 后才允许交给 runner。
+
 ## 共享 LocalSolver
 
 同一算例集合使用一个共享目录：

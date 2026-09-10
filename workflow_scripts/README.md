@@ -32,6 +32,9 @@ nano workflow.local.conf
 启动；不要把它们填入 `RUNNER_SCRIPTS`。修改任一名称后运行 `./initialize.sh`。
 项目自测 `./test_project.sh` 不依赖这些算例路径。
 
+writer 交接前必须在算例根目录执行 `openfoam-team script-check --case .`。该命令与编排器交接
+门控使用同一实现，会一次报告全部缺失项；不得用自建 `grep`/`rg` 关键字检查代替。
+
 reader 默认关闭。只有本次任务确实需要资料分析时设置：
 
 ```bash

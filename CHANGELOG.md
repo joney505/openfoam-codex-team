@@ -8,8 +8,9 @@ Git 提交中更新本文件，并推送到 `main`，使记录可在 GitHub 仓�
 
 ## 2026-09-10
 
+- 修复包装式求解命令和动态阶段标记的脚本审计误报；新增统一 `script-check` 命令并一次报告全部契约问题。
 - [`714cfe4`](https://github.com/joney505/openfoam-codex-team/commit/714cfe4) 修复 Agent 输出 Schema；完整约束 `solver_manifest`，并让确定性 trace 错误优先于伴随的模型刷新告警。
-- 新增 GitHub 默认首页 `README.md` 和项目更新记录 `CHANGELOG.md`。
+- [`3f63eb2`](https://github.com/joney505/openfoam-codex-team/commit/3f63eb2) 新增 GitHub 默认首页 `README.md` 和项目更新记录 `CHANGELOG.md`。
 
 ## 2026-09-09
 

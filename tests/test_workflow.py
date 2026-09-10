@@ -1638,6 +1638,87 @@ class WorkflowTests(unittest.TestCase):
 
             self.assertEqual(checked["status"], "ready_for_run")
 
+    def test_primary_script_accepts_wrapped_solver_and_dynamic_stages(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            write_contract_scripts(case)
+            run_script = case / "run_case.sh"
+            text = run_script.read_text()
+            text = text.replace(
+                "main() {\n",
+                "stage_run() {\n"
+                "    local stage=$1\n"
+                "    shift\n"
+                "    echo \"OPENFOAM_TEAM_STAGE stage=$stage status=start\"\n"
+                "    \"$@\"\n"
+                "    echo \"OPENFOAM_TEAM_STAGE stage=$stage status=completed\"\n"
+                "}\n"
+                "stage_skip() {\n"
+                "    local stage=$1\n"
+                "    echo \"OPENFOAM_TEAM_STAGE stage=$stage status=skipped\"\n"
+                "}\n"
+                "main() {\n",
+            )
+            old_stages = (
+                "echo 'OPENFOAM_TEAM_STAGE stage=mesh status=skipped reason=already_validated'\n"
+                "echo 'OPENFOAM_TEAM_STAGE stage=decompose status=skipped reason=serial_fixture'\n"
+                "echo 'OPENFOAM_TEAM_STAGE stage=solve status=start'\n"
+                "pimpleFoam\n"
+                "echo 'OPENFOAM_TEAM_STAGE stage=solve status=completed'\n"
+                "echo 'OPENFOAM_TEAM_STAGE stage=reconstruct status=start'\n"
+                "if [[ $purpose == production && $policy == latest ]]; then reconstructPar -latestTime -newTimes; fi\n"
+                "echo 'OPENFOAM_TEAM_STAGE stage=reconstruct status=completed'\n"
+            )
+            new_stages = (
+                "stage_skip mesh\n"
+                "stage_skip decompose\n"
+                "stage_run solve mpirun -np 2 pimpleFoam -parallel\n"
+                "if [[ $purpose == production && $policy == latest ]]; then\n"
+                "    stage_run reconstruct reconstructPar -latestTime -newTimes\n"
+                "else\n"
+                "    stage_skip reconstruct\n"
+                "fi\n"
+            )
+            run_script.write_text(text.replace(old_stages, new_stages))
+
+            checked = enforce_script_contracts(
+                case,
+                "run_case.sh",
+                "validate_mesh.sh",
+                "clean_case.sh",
+                "localSolver",
+                result("ready_for_run", "case ready"),
+                "writer",
+            )
+
+            self.assertEqual(checked["status"], "ready_for_run")
+
+    def test_script_contract_reports_all_failures_at_once(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            write_contract_scripts(case)
+            run_script = case / "run_case.sh"
+            run_script.write_text("#!/usr/bin/env bash\necho placeholder\n")
+
+            checked = enforce_script_contracts(
+                case,
+                "run_case.sh",
+                "validate_mesh.sh",
+                "clean_case.sh",
+                "localSolver",
+                result("ready_for_run", "case ready"),
+                "writer",
+            )
+
+            self.assertEqual(checked["status"], "blocked")
+            self.assertIn("实际求解命令", checked["summary"])
+            self.assertIn("人工日志模式", checked["summary"])
+            self.assertIn("latestTime", checked["summary"])
+            self.assertIn("阶段标记", checked["summary"])
+            self.assertIn("重构策略", checked["summary"])
+
     def test_missing_primary_run_script_blocks_writer_handoff(self):
         class MissingScriptBackend:
             def invoke(self, role, case_dir, prompt):

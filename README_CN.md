@@ -95,6 +95,12 @@ CLEAN_SCRIPT="clean_case.sh"
 writer 必须按具体算例编写生产和网格流程，不能写占位脚本。runner 只允许启动
 `RUN_SCRIPT`；网格和清理脚本禁止由 runner 启动。修改名称后必须重新初始化。
 
+三个脚本准备完成后可直接调用编排器自身的检查器；它会一次列出全部问题，返回 0 才表示可以交接：
+
+```bash
+openfoam-team script-check --case "$CASE_DIR"
+```
+
 ### 3. 检查并初始化
 
 ```bash
