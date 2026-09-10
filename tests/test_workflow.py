@@ -510,6 +510,51 @@ class WorkflowTests(unittest.TestCase):
                     backend.invoke("analyzer", case, "test")
             self.assertEqual(run.call_count, 1)
 
+    def test_codex_trace_schema_error_overrides_transient_stderr(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            schema = case / "schema.json"
+            schema.write_text("{}")
+
+            def fake_run(command, **kwargs):
+                message = json.dumps(
+                    {
+                        "error": {
+                            "message": "Invalid schema for response_format",
+                            "type": "invalid_request_error",
+                            "code": "invalid_json_schema",
+                        }
+                    }
+                )
+                kwargs["stdout"].write(
+                    json.dumps({"type": "error", "message": message}) + "\n"
+                )
+                kwargs["stdout"].flush()
+                return subprocess.CompletedProcess(
+                    command,
+                    1,
+                    stderr=(
+                        "failed to refresh available models: "
+                        "timeout waiting for child process to exit"
+                    ),
+                )
+
+            backend = CodexCliBackend(schema)
+            with patch(
+                "openfoam_team.codex_backend.subprocess.run", side_effect=fake_run
+            ) as run, patch("openfoam_team.codex_backend.time.sleep") as sleep:
+                with self.assertRaisesRegex(
+                    CodexInvocationError, "trace 记录了确定性请求错误"
+                ) as caught:
+                    backend.invoke("writer", case, "test")
+
+            self.assertEqual(run.call_count, 1)
+            self.assertEqual(sleep.call_count, 0)
+            self.assertFalse(caught.exception.retryable)
+            diagnostic = case / caught.exception.diagnostic_log
+            self.assertIn("invalid_json_schema", diagnostic.read_text())
+
     def test_codex_transient_error_stops_at_configured_attempt_limit(self):
         with tempfile.TemporaryDirectory() as temp:
             case = Path(temp)
@@ -754,6 +799,28 @@ class WorkflowTests(unittest.TestCase):
             (root / "schemas" / "force_coeffs_discovery.schema.json").read_text()
         )
         self.assertIn("ambiguous_parameters", force_schema["required"])
+        for schema_path in (root / "schemas").glob("*.json"):
+            schema = json.loads(schema_path.read_text())
+            pending = [("$", schema)]
+            while pending:
+                location, value = pending.pop()
+                if isinstance(value, dict):
+                    properties = value.get("properties")
+                    if properties is not None:
+                        self.assertEqual(
+                            set(properties),
+                            set(value.get("required", [])),
+                            f"{schema_path.name} {location} 必须将所有 properties 列入 required",
+                        )
+                    pending.extend(
+                        (f"{location}.{key}", child)
+                        for key, child in value.items()
+                    )
+                elif isinstance(value, list):
+                    pending.extend(
+                        (f"{location}[{index}]", child)
+                        for index, child in enumerate(value)
+                    )
         misspelled_runner = "run" + "nner"
         checked_files = [
             *list((root / "src").rglob("*.py")),

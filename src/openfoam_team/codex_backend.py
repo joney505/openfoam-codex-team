@@ -38,6 +38,13 @@ _TRANSIENT_MODEL_ERRORS = (
     'missing field "models"',
 )
 
+_NON_RETRYABLE_TRACE_ERRORS = (
+    "invalid_json_schema",
+    "invalid_request_error",
+    "authentication_error",
+    "permission_error",
+)
+
 
 class CodexCliBackend:
     def __init__(self, schema_path: Path, model: Optional[str] = None) -> None:
@@ -162,8 +169,14 @@ class CodexCliBackend:
             stderr = process.stderr or ""
             output_nonempty = output_path.is_file() and output_path.stat().st_size > 0
             trace_has_command = _trace_has_command_execution(trace_path)
+            trace_error = _read_non_retryable_trace_error(trace_path)
             transient = _is_transient_model_error(stderr)
-            retryable = transient and not trace_has_command and not output_nonempty
+            retryable = (
+                transient
+                and not trace_has_command
+                and not output_nonempty
+                and not trace_error
+            )
             _append_retry_diagnostic(
                 diagnostic_path,
                 role=role,
@@ -173,12 +186,17 @@ class CodexCliBackend:
                 trace_path=trace_path,
                 output_path=output_path,
                 stderr=stderr,
+                trace_error=trace_error,
             )
             if not retryable:
                 reason = (
                     "检测到命令执行记录，为避免重复修改文件而禁止自动重试"
                     if trace_has_command
-                    else "错误不属于允许自动重试的模型服务瞬时故障"
+                    else (
+                        f"trace 记录了确定性请求错误：{trace_error}"
+                        if trace_error
+                        else "错误不属于允许自动重试的模型服务瞬时故障"
+                    )
                 )
                 raise CodexInvocationError(
                     f"{role} 的 Codex CLI 调用失败，{reason}；诊断日志："
@@ -231,6 +249,36 @@ def _trace_has_command_execution(trace_path: Path) -> bool:
     return False
 
 
+def _read_non_retryable_trace_error(trace_path: Path) -> str:
+    try:
+        lines = trace_path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return ""
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            lowered = line.lower()
+            for marker in _NON_RETRYABLE_TRACE_ERRORS:
+                if marker in lowered:
+                    return marker
+            continue
+        if event.get("type") not in {"error", "turn.failed"}:
+            continue
+        raw_error = event.get("error")
+        if isinstance(raw_error, dict):
+            message = raw_error.get("message", "")
+        else:
+            message = event.get("message", raw_error or "")
+        if not isinstance(message, str):
+            message = json.dumps(message, ensure_ascii=False)
+        lowered = message.lower()
+        for marker in _NON_RETRYABLE_TRACE_ERRORS:
+            if marker in lowered:
+                return marker
+    return ""
+
+
 def _append_retry_diagnostic(
     path: Path,
     *,
@@ -241,13 +289,15 @@ def _append_retry_diagnostic(
     trace_path: Path,
     output_path: Path,
     stderr: str,
+    trace_error: str,
 ) -> None:
     with path.open("a", encoding="utf-8") as handle:
         handle.write(
             f"[{datetime.now().astimezone().isoformat(timespec='seconds')}] "
             f"role={role} attempt={attempt} returncode={returncode} "
             f"retryable={str(retryable).lower()}\n"
-            f"trace={trace_path}\noutput={output_path}\nstderr:\n{stderr}\n\n"
+            f"trace={trace_path}\noutput={output_path}\n"
+            f"trace_error={trace_error}\nstderr:\n{stderr}\n\n"
         )
 
 
