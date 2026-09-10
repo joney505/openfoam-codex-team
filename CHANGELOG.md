@@ -1,0 +1,80 @@
+# 更新记录
+
+本文件记录项目级功能、修复、配置和文档变更，按日期倒序排列。每次项目更新应在同一次
+Git 提交中更新本文件，并推送到 `main`，使记录可在 GitHub 仓库页面直接查看。
+
+算例运行过程不写入本文件。各算例的 Agent 活动仍只追加到算例目录下的
+`task/history.md`。
+
+## 2026-09-10
+
+- [`714cfe4`](https://github.com/joney505/openfoam-codex-team/commit/714cfe4) 修复 Agent 输出 Schema；完整约束 `solver_manifest`，并让确定性 trace 错误优先于伴随的模型刷新告警。
+- 新增 GitHub 默认首页 `README.md` 和项目更新记录 `CHANGELOG.md`。
+
+## 2026-09-09
+
+- [`03765ce`](https://github.com/joney505/openfoam-codex-team/commit/03765ce) 将共享源码按 OpenFOAM 架构分为 `localSolver/solvers/` 求解器和 `localSolver/src/` 运行时库/其他模型，并加入强制审计。
+
+## 2026-08-27
+
+- [`c3697b0`](https://github.com/joney505/openfoam-codex-team/commit/c3697b0) 将算例编写职责移交 writer，并将共享求解器开发与编译职责独立给 coder。
+
+## 2026-08-26
+
+- [`a78667d`](https://github.com/joney505/openfoam-codex-team/commit/a78667d) 默认要求自定义求解器支持 `maxCo`，并保留运行验证门控。
+- [`c84fbd2`](https://github.com/joney505/openfoam-codex-team/commit/c84fbd2) 加入文献时间步证据约束和生产完成后的可控并行重构策略。
+- [`3bba988`](https://github.com/joney505/openfoam-codex-team/commit/3bba988) 实现 `workflow.conf` 默认值与 `workflow.local.conf` 本机覆盖的分层配置。
+- [`b4766c7`](https://github.com/joney505/openfoam-codex-team/commit/b4766c7) 将解析文本设为 reader 主要输入，原始材料仅用于按需证据复核。
+- [`cb55d20`](https://github.com/joney505/openfoam-codex-team/commit/cb55d20) 为 reader 增加 MinerU 文档预处理、有限重试和本地回退。
+
+## 2026-08-19
+
+- [`d5dce7e`](https://github.com/joney505/openfoam-codex-team/commit/d5dce7e) 增加算例工作流后台进程关闭与恢复控制。
+- [`4fb2d39`](https://github.com/joney505/openfoam-codex-team/commit/4fb2d39) 对 Codex 模型列表刷新类瞬时故障增加受限自动重试。
+- [`39eed36`](https://github.com/joney505/openfoam-codex-team/commit/39eed36) 要求人类可读 Agent 记录优先使用中文。
+
+## 2026-08-17
+
+- [`915b467`](https://github.com/joney505/openfoam-codex-team/commit/915b467) 清理人类日志中的 Markdown 干扰内容，并收紧编译审计输出。
+
+## 2026-08-07
+
+- [`7b237bb`](https://github.com/joney505/openfoam-codex-team/commit/7b237bb) 支持运行脚本中带缩进的工作流契约命令。
+- [`4b8c139`](https://github.com/joney505/openfoam-codex-team/commit/4b8c139) 向托管运行传递绝对日志路径。
+- [`2a6ad70`](https://github.com/joney505/openfoam-codex-team/commit/2a6ad70) 避免把消息文本中的求解器重定向描述误判为实际命令。
+- [`cfc7621`](https://github.com/joney505/openfoam-codex-team/commit/cfc7621) 增加人工直接运行日志和可靠续算脚本契约。
+
+## 2026-08-06
+
+- [`c7b5b81`](https://github.com/joney505/openfoam-codex-team/commit/c7b5b81) 修复求解器日志重定向检测误报。
+- [`547f217`](https://github.com/joney505/openfoam-codex-team/commit/547f217) 增加可恢复的分批求解日志分析。
+- [`3171535`](https://github.com/joney505/openfoam-codex-team/commit/3171535) 将面向用户的日志容量配置统一为 MB。
+- [`82616a4`](https://github.com/joney505/openfoam-codex-team/commit/82616a4) 聚合重复求解器警告，并压缩后处理证据。
+- [`0d50048`](https://github.com/joney505/openfoam-codex-team/commit/0d50048) 增加现有求解日志的按需 analyzer 分析入口。
+- [`80f9c15`](https://github.com/joney505/openfoam-codex-team/commit/80f9c15) 限制 OpenFOAM 辅助日志和 analyzer 证据读取规模。
+- [`c187acd`](https://github.com/joney505/openfoam-codex-team/commit/c187acd) 删除冗余状态别名脚本。
+- [`96a2b6f`](https://github.com/joney505/openfoam-codex-team/commit/96a2b6f) 将误拼写的运行角色统一改名为 `runner`，不保留旧兼容字段。
+- [`28bcba7`](https://github.com/joney505/openfoam-codex-team/commit/28bcba7) 增加受版本和参数授权约束的 forceCoeffs 发现功能。
+
+## 2026-08-05
+
+- [`8ce2f61`](https://github.com/joney505/openfoam-codex-team/commit/8ce2f61) 允许 adjustment 在受限选项中显式指定首个 Agent。
+- [`8be1fe9`](https://github.com/joney505/openfoam-codex-team/commit/8be1fe9) 增加高可读性的实时 Agent 状态命令。
+- [`5cbcf0f`](https://github.com/joney505/openfoam-codex-team/commit/5cbcf0f) 支持算例目录内受约束的 OpenFOAM 运行时库。
+- [`01ca6aa`](https://github.com/joney505/openfoam-codex-team/commit/01ca6aa) 仅在材料变化或人类明确要求时于 adjustment 主动调用 reader。
+- [`5c790b9`](https://github.com/joney505/openfoam-codex-team/commit/5c790b9) 重组 README 和完整操作手册的信息架构。
+- [`f395902`](https://github.com/joney505/openfoam-codex-team/commit/f395902) 增加默认关闭、按需启用的参考材料 reader Agent。
+- [`097147e`](https://github.com/joney505/openfoam-codex-team/commit/097147e) 将任务提交改为后台执行，使当前终端尽快释放。
+
+## 2026-08-03
+
+- [`5d35881`](https://github.com/joney505/openfoam-codex-team/commit/5d35881) 增加固定的生产运行、网格验证和算例清理脚本契约。
+- [`8a1a705`](https://github.com/joney505/openfoam-codex-team/commit/8a1a705) 统一 `history.md` 的时间、角色、标题和状态格式。
+
+## 2026-08-02
+
+- [`09e2fd4`](https://github.com/joney505/openfoam-codex-team/commit/09e2fd4) 增加显式的主运行脚本契约。
+- [`ac99796`](https://github.com/joney505/openfoam-codex-team/commit/ac99796) 增加旧版 pip/setuptools 的 editable 安装兼容入口。
+- [`7d87acc`](https://github.com/joney505/openfoam-codex-team/commit/7d87acc) 修正系统 Python 安装说明。
+- [`c5d8789`](https://github.com/joney505/openfoam-codex-team/commit/c5d8789) 同时支持虚拟环境和系统 Python 运行模式。
+- [`023941b`](https://github.com/joney505/openfoam-codex-team/commit/023941b) 创建 OpenFOAM Codex Agent 工作流初始版本。
