@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List
 from zoneinfo import ZoneInfo
 
+from .case_conditions import ensure_case_conditions_document
+
 TZ = ZoneInfo("Asia/Shanghai")
 PROTECTED_CASE_DIRECTORIES = {
     "0",
@@ -38,6 +40,7 @@ def case_paths(case_dir: Path) -> Dict[str, Path]:
         "workflow_log": case_dir / "log" / "workflow",
         "events": task_dir / "events.jsonl",
         "history": task_dir / "history.md",
+        "case_conditions": task_dir / "case_conditions.md",
         "reader_report": task_dir / "reader_report.md",
         "reader_materials": task_dir / "reader-materials.json",
         "evidence": task_dir / "evidence",
@@ -135,6 +138,7 @@ def initialize_case(
     paths["runtime"].mkdir(exist_ok=True)
     paths["events"].touch(exist_ok=True)
     paths["history"].touch(exist_ok=True)
+    ensure_case_conditions_document(case_dir)
     paths["reader_report"].touch(exist_ok=True)
     paths["evidence"].mkdir(exist_ok=True)
     (case_dir / output_relative).mkdir(parents=True, exist_ok=True)
@@ -207,6 +211,7 @@ def initialize_case(
         "runner_editable_scripts": sorted(editable_scripts),
         "machine_communication": "task/events.jsonl",
         "human_history": "task/history.md",
+        "human_case_conditions": "task/case_conditions.md",
         "reader_human_report": "task/reader_report.md",
         "reader_evidence": "task/evidence/",
         "simulation_logs": "log/",

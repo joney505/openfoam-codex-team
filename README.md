@@ -23,6 +23,10 @@ human -> [reader] -> writer -> runner -> watcher
 正常完成、失败、超时、人工停止或进程丢失后，watcher 都会触发后续状态处理。算例文件、
 OpenFOAM 原生日志、Agent 通信记录和人类记录均按固定边界管理。
 
+每个初始化算例都会创建 `task/case_conditions.md`。该文件按固定章节保存当前有效的控制方程、
+几何、物性、物理模型、初始/边界条件、网格、时间推进、求解控制和验证依据。writer 是唯一写入者；
+相关字典发生变化时必须同步更新并通过交接审计。历次修改过程仍只追加到 `task/history.md`。
+
 ## 快速开始
 
 要求 Python 3.10-3.13、Codex CLI，以及已经安装并可加载的目标 OpenFOAM 版本。

@@ -14,6 +14,7 @@ from langgraph.graph import END, START, StateGraph
 from typing_extensions import TypedDict
 
 from .agent_status import write_agent_status
+from .case_conditions import enforce_case_conditions_contract
 from .codex_backend import CodexCliBackend, CodexInvocationError
 from .compile_policy import SolverSourceGuard, enforce_coder_policy
 from .guard import RunnerGuard
@@ -680,6 +681,7 @@ def build_workflow(
                 role,
                 config["reconstruct_policy"],
             )
+            result = enforce_case_conditions_contract(case_dir, result)
         elif role == "coder":
             result = enforce_coder_policy(
                 case_dir,

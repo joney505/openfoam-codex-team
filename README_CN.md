@@ -111,6 +111,11 @@ openfoam-team script-check --case "$CASE_DIR"
 初始化在算例内创建或更新 `task/`、`log/`，并在算例父目录创建共享 `localSolver/` 管理树，
 不会运行求解器。`CASE_DIR` 必须是 `CASE_COLLECTION_DIR` 的直接子目录。
 
+初始化还会创建固定的 `task/case_conditions.md`。它按 17 个固定章节保存当前有效的几何、物性、
+控制方程、物理模型、初始/边界条件、网格、时间推进、求解设置和验证依据。writer 是唯一写入者；
+首次建例或修改工况相关字典时必须同步更新。该文件可更新当前值，完整变更过程仍追加到
+`task/history.md`，机器判断仍以结构化规格和实际字典为准。
+
 ### 4. 发布首个任务
 
 编辑 [request.md](workflow_scripts/request.md)，填写工况、单位、边界条件、网格、物理模型、
@@ -334,6 +339,7 @@ CASE/
     ├── events.jsonl        # Agent 机器通信
     ├── evidence/           # reader 与终态求解日志的有界机器证据包
     ├── history.md          # 仅供人类阅读
+    ├── case_conditions.md  # 当前有效工况，固定章节，由 writer 维护
     ├── reader_report.md    # 仅供人类阅读
     ├── reader-materials.json # reader 资料目录内容指纹
     ├── .runtime/agent-status.json # 编排器实时状态，不进入 Agent 上下文
@@ -342,7 +348,8 @@ CASE/
     └── *.sqlite3           # checkpoint 和 run 状态
 ```
 
-所有 Agent 禁止读取 `history.md` 和 `reader_report.md`。Agent 之间只使用 JSON/JSONL 通信。
+所有 Agent 禁止读取 `history.md` 和 `reader_report.md`。`case_conditions.md` 只允许 writer 更新，
+且不能代替实际字典核对。Agent 之间只使用 JSON/JSONL 通信。
 所有算例运行、分析和调试内容留在算例目录；自定义求解器源码、编译日志、manifest 和产物只留在
 算例父目录共享 `localSolver/`。
 

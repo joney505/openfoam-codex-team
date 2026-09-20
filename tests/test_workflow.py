@@ -15,6 +15,11 @@ from openfoam_team.codex_backend import (
     CodexInvocationError,
     _read_trace_commands,
 )
+from openfoam_team.case_conditions import (
+    CASE_CONDITIONS_HEADINGS,
+    enforce_case_conditions_contract,
+    validate_case_conditions_document,
+)
 from openfoam_team.agent_status import (
     human_status,
     read_agent_status,
@@ -289,6 +294,47 @@ class FakeForceDiscoveryBackend:
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_case_conditions_template_is_created_and_preserved(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp) / "case-a"
+            case.mkdir()
+            paths = initialize_case(case, [])
+            document = paths["case_conditions"]
+            text = document.read_text(encoding="utf-8")
+            self.assertEqual(validate_case_conditions_document(case), [])
+            self.assertTrue(all(heading in text for heading in CASE_CONDITIONS_HEADINGS))
+            self.assertEqual(
+                load_config(case)["human_case_conditions"],
+                "task/case_conditions.md",
+            )
+
+            document.write_text(text.replace("待建立", "已核对", 1), encoding="utf-8")
+            initialize_case(case, [])
+            self.assertIn("已核对", document.read_text(encoding="utf-8"))
+
+    def test_writer_must_sync_case_conditions_after_condition_change(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            value = result("ready_for_run", "工况已修改")
+            value["files_changed"] = ["system/controlDict"]
+            blocked = enforce_case_conditions_contract(case, value)
+            self.assertEqual(blocked["status"], "blocked")
+            self.assertIn("task/case_conditions.md", blocked["details"][0])
+
+            value["files_changed"].append("task/case_conditions.md")
+            approved = enforce_case_conditions_contract(case, value)
+            self.assertEqual(approved["status"], "ready_for_run")
+
+    def test_case_conditions_fixed_headings_are_enforced(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            document = case / "task" / "case_conditions.md"
+            document.write_text("# 自由格式工况\n", encoding="utf-8")
+            errors = validate_case_conditions_document(case)
+            self.assertTrue(any("固定章节" in item for item in errors))
+
     def test_case_shutdown_stops_records_and_blocks_new_submission(self):
         with tempfile.TemporaryDirectory() as temp:
             case = Path(temp)

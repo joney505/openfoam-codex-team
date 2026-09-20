@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 CHINESE_OUTPUT_REQUIREMENT = """
-人类可读记录语言要求：所有最终会写入 history.md 或 reader_report.md 的叙述字段必须尽可能使用中文，
+人类可读记录语言要求：所有最终会写入 history.md、reader_report.md 或 case_conditions.md 的叙述字段必须尽可能使用中文，
 包括 summary、details、next_request、request_or_discovery、data_or_evidence、source_analysis，以及
 专项结果中的 evidence、calculations、risks、候选依据和风险。命令、文件路径、配置键、模型/求解器名、
 变量名、单位和必须逐字引用的 OpenFOAM 原始报错保留原文；引用外文报错时应另附简短中文说明。
@@ -16,7 +16,7 @@ COMMON = """
 你是 WSL2 内 OpenFOAM 工作流中的 {role} agent。算例目录为 {case_dir}，父目录共享求解器库为 {solver_library}。
 机器间通信使用 task/events.jsonl 和其中引用的 task/evidence/*.json。
 绝对不要读取、搜索、解析或引用 task/history.md、task/reader_report.md 或 task/reader-materials.json；前两者只供人类阅读，后者只供编排器判断资料变化。
-不要编辑 task/events.jsonl、task/evidence/、task/history.md、task/reader_report.md、task/reader-materials.json 或 task/workflow.json；编排器会根据你的结构化结果代为追加。
+不要编辑 task/events.jsonl、task/evidence/、task/history.md、task/reader_report.md、task/reader-materials.json 或 task/workflow.json；编排器会根据你的结构化结果代为追加。`task/case_conditions.md` 是例外：只有 writer 可以读取和更新，其他角色不得修改。
 原生 OpenFOAM 求解器、网格和后处理 stdout/stderr 写入 log/；环境检查、字典审计、编译、smoke test、submission 和 Agent 辅助日志写入 log/workflow/。不得把日志散落到算例根目录。
 只报告实际完成的操作，不虚构文件、命令或计算结果。最终输出必须严格匹配给定 JSON Schema。
 {chinese_output_requirement}
@@ -63,6 +63,8 @@ ROLE_PROMPTS = {
 19. 生产日志必须在 mesh、decompose、solve、reconstruct 各阶段输出固定单行标记：`OPENFOAM_TEAM_STAGE stage=<阶段> status=<start|completed|skipped|failed>`。标记只进入同一个生产日志，不得为阶段复制命令输出；编排器据此生成 `openfoam-run-stage-index/v1` 小型索引。
 20. 并行重构仅在完整生产计算已由 endTime、所有 processor 最新时间一致且求解正常结束共同确认后执行，并在最后输出 `OPENFOAM_TEAM_HANDOFF target=human status=ready`。测试、smoke test、失败/中断计算、转交 analyzer 的验证流程均跳过重构。人工直接运行视为 production；托管运行仅当 `OPENFOAM_TEAM_RUN_PURPOSE=production` 时允许重构。
 21. 当前重构策略为 `{reconstruct_policy}`。latest 使用 `reconstructPar -latestTime -newTimes`，all 使用 `reconstructPar -newTimes`，none 明确记录 skipped。串行计算明确记录 skipped。processor 已到 endTime 而根目录尚未重构时跳过求解并执行重构；根目录最新完整时间已存在时跳过，若同名根时间不完整或与 processor 冲突则拒绝覆盖。求解成功但重构失败必须非零退出并标记 reconstruct failed。
+22. 必须维护固定的人类可读工况文档 `task/case_conditions.md`。首次建例以及修改 `0/`、`0.orig/`、`constant/`、`system/` 或 `simulation_spec.json` 时，必须核对实际字典并同步更新对应固定章节，将该文件列入 files_changed。只更新章节正文，不得改名、删改标题、调换章节或追加第二套自由格式说明；资料不足时明确写“待确认”，不得猜测。
+23. 工况文档只保存当前有效值，变更过程由编排器写入 history.md。每个关键参数须给出单位和来源状态，来源状态仅使用“用户指定、文献确定、Agent 推导、默认设置、待确认”；文献参数还须给出文件及页码、章节、图表或公式位置。文档更新应先写同目录临时文件再原子替换。该文档是人类视图，不得以其代替对 `simulation_spec.json` 和实际 OpenFOAM 字典的核对。
 """.strip(),
     "coder": """
 职责边界：

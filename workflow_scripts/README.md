@@ -189,10 +189,14 @@ CODEX_RETRY_MAX_TOTAL_SECONDS=180
 
 ## 人类记录语言
 
-`task/history.md` 和 `task/reader_report.md` 的新增记录尽可能使用中文。Agent 的摘要、详情、下一步、
+`task/history.md`、`task/reader_report.md` 和 `task/case_conditions.md` 的人类可读内容尽可能使用中文。Agent 的摘要、详情、下一步、
 证据说明、计算过程和风险说明均要求使用中文；命令、文件路径、配置键、变量名、单位、模型/求解器名
 以及必须逐字保留的 OpenFOAM 原始报错不翻译，外文原始报错应附简短中文说明。该规则只作用于更新
 后的新记录，不会重写既有 `history.md` 或 `events.jsonl`，也不会改变机器事件的 JSON Schema。
+
+初始化会在缺失时创建 `task/case_conditions.md` 固定模板，且不会覆盖已有内容。writer 首次建例或
+修改 `0/`、`0.orig/`、`constant/`、`system/`、`simulation_spec.json` 后必须同步更新对应章节；
+缺少同步记录时编排器阻止交接。该文件保存当前有效值，历史过程仍只追加到 `history.md`。
 
 `submit_adjustment.sh` 的首个 Agent 由 `workflow.local.conf` 控制：
 
