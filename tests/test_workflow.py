@@ -358,6 +358,25 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(enabled["recommendations"]["resource_efficient_ranks"], 8)
             self.assertNotIn("results", enabled["benchmark"])
 
+    def test_parallel_profile_path_is_fixed_at_project_root(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp) / "case"
+            case.mkdir()
+            paths = initialize_case(case, [], use_parallel_profile=False)
+            project_root = Path(__file__).resolve().parents[1]
+            self.assertEqual(
+                load_config(case)["parallel_profile_file"],
+                str(project_root / "performance_profile" / "parallel_profile.json"),
+            )
+            self.assertFalse(paths["case_conditions"].is_symlink())
+
+    def test_parallel_benchmark_lives_only_at_project_root(self):
+        project_root = Path(__file__).resolve().parents[1]
+        self.assertTrue((project_root / "benchmark_parallel.sh").is_file())
+        self.assertTrue((project_root / "performance_profile" / ".gitkeep").is_file())
+        self.assertFalse((project_root / "workflow_scripts" / "benchmark_parallel.sh").exists())
+        self.assertFalse((project_root / "workflow_scripts" / "performance_profile").exists())
+
     def test_parallel_benchmark_rank_selection_and_recommendation(self):
         self.assertEqual(rank_candidates(12, 6), [1, 2, 4, 6, 8, 12])
         values = [

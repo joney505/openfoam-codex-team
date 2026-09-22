@@ -67,14 +67,6 @@ fi
 : "${ADJUSTMENT_TARGET_AGENT:=auto}"
 : "${CASE_COLLECTION_DIR:=}"
 : "${USE_PARALLEL_PROFILE:=false}"
-: "${PARALLEL_PROFILE_FILE:=$WORKFLOW_SCRIPTS_DIR/performance_profile/parallel_profile.json}"
-: "${PARALLEL_BENCHMARK_CELLS:=1000000}"
-: "${PARALLEL_BENCHMARK_ITERATIONS:=100}"
-: "${PARALLEL_BENCHMARK_REPETITIONS:=3}"
-: "${PARALLEL_BENCHMARK_CORE_WEIGHTS:=true}"
-: "${PARALLEL_BENCHMARK_CORE_WEIGHT_ITERATIONS:=20}"
-: "${PARALLEL_BENCHMARK_CORE_WEIGHT_REPETITIONS:=2}"
-: "${PARALLEL_BENCHMARK_MAX_RANKS:=0}"
 : "${CODER_MODE:=auto}"
 : "${SOLVER_ARTIFACT_ID:=}"
 : "${TIMESTEP_APPLY:=false}"
@@ -170,23 +162,6 @@ validate_config() {
     validate_boolean ALLOW_SOLVER_COMPILE "$ALLOW_SOLVER_COMPILE"
     validate_boolean READER_ENABLED "$READER_ENABLED"
     validate_boolean USE_PARALLEL_PROFILE "$USE_PARALLEL_PROFILE"
-    [[ "$PARALLEL_PROFILE_FILE" == "$WORKFLOW_SCRIPTS_DIR"/performance_profile/* ]] || \
-        die "PARALLEL_PROFILE_FILE 必须位于 workflow_scripts/performance_profile/。"
-    [[ "$(basename -- "$PARALLEL_PROFILE_FILE")" == "parallel_profile.json" ]] || \
-        die "PARALLEL_PROFILE_FILE 文件名必须固定为 parallel_profile.json。"
-    [[ "$PARALLEL_BENCHMARK_CELLS" =~ ^[1-9][0-9]*$ ]] || \
-        die "PARALLEL_BENCHMARK_CELLS 必须是正整数。"
-    [[ "$PARALLEL_BENCHMARK_ITERATIONS" =~ ^[1-9][0-9]*$ ]] || \
-        die "PARALLEL_BENCHMARK_ITERATIONS 必须是正整数。"
-    [[ "$PARALLEL_BENCHMARK_REPETITIONS" =~ ^[1-9][0-9]*$ ]] || \
-        die "PARALLEL_BENCHMARK_REPETITIONS 必须是正整数。"
-    validate_boolean PARALLEL_BENCHMARK_CORE_WEIGHTS "$PARALLEL_BENCHMARK_CORE_WEIGHTS"
-    [[ "$PARALLEL_BENCHMARK_CORE_WEIGHT_ITERATIONS" =~ ^[1-9][0-9]*$ ]] || \
-        die "PARALLEL_BENCHMARK_CORE_WEIGHT_ITERATIONS 必须是正整数。"
-    [[ "$PARALLEL_BENCHMARK_CORE_WEIGHT_REPETITIONS" =~ ^[1-9][0-9]*$ ]] || \
-        die "PARALLEL_BENCHMARK_CORE_WEIGHT_REPETITIONS 必须是正整数。"
-    [[ "$PARALLEL_BENCHMARK_MAX_RANKS" =~ ^[0-9]+$ ]] || \
-        die "PARALLEL_BENCHMARK_MAX_RANKS 必须是非负整数。"
     validate_boolean ALLOW_ADJUSTMENT_DURING_ACTIVE_RUN \
         "$ALLOW_ADJUSTMENT_DURING_ACTIVE_RUN"
     validate_boolean TIMESTEP_APPLY "$TIMESTEP_APPLY"
@@ -372,7 +347,6 @@ initialize_workflow() {
         --mineru-max-batch-files "$MINERU_MAX_BATCH_FILES"
         --reconstruct-policy "$RECONSTRUCT_POLICY"
         --use-parallel-profile "$USE_PARALLEL_PROFILE"
-        --parallel-profile-file "$PARALLEL_PROFILE_FILE"
     )
     local runner_script
     for runner_script in "${RUNNER_SCRIPTS[@]}"; do
@@ -404,9 +378,9 @@ require_workflow_contract() {
     configured_scripts=$(
         openfoam-team status --case "$CASE_DIR" | \
             "$PYTHON_COMMAND" -c \
-            'import json,sys; c=json.load(sys.stdin); print("\t".join((c["primary_run_script"], c["mesh_validation_script"], c["clean_script"], c["reconstruct_policy"], str(c.get("use_parallel_profile", False)).lower(), c.get("parallel_profile_file", ""))))'
+            'import json,sys; c=json.load(sys.stdin); print("\t".join((c["primary_run_script"], c["mesh_validation_script"], c["clean_script"], c["reconstruct_policy"], str(c.get("use_parallel_profile", False)).lower())))'
     )
-    [[ "$configured_scripts" == "$RUN_SCRIPT"$'\t'"$MESH_SCRIPT"$'\t'"$CLEAN_SCRIPT"$'\t'"$RECONSTRUCT_POLICY"$'\t'"$USE_PARALLEL_PROFILE"$'\t'"$PARALLEL_PROFILE_FILE" ]] || \
+    [[ "$configured_scripts" == "$RUN_SCRIPT"$'\t'"$MESH_SCRIPT"$'\t'"$CLEAN_SCRIPT"$'\t'"$RECONSTRUCT_POLICY"$'\t'"$USE_PARALLEL_PROFILE" ]] || \
         die "脚本、重构或性能报告契约与 workflow.json 不一致；请执行 ./initialize.sh 同步。"
 }
 

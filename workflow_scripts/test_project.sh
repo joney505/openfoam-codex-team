@@ -17,6 +17,7 @@ command -v "$PYTHON_COMMAND" >/dev/null || {
 cd "$PROJECT_DIR"
 
 bash -n submit_task.sh
+bash -n benchmark_parallel.sh
 for script in workflow_scripts/*.sh; do
     bash -n "$script"
 done

@@ -207,7 +207,13 @@ CODEX_RETRY_MAX_TOTAL_SECONDS=180
 
 ```bash
 USE_PARALLEL_PROFILE=false
-PARALLEL_PROFILE_FILE="$WORKFLOW_SCRIPTS_DIR/performance_profile/parallel_profile.json"
+```
+
+基准本身是项目根目录的独立工具，不读取本算例的 `workflow.conf` 或 `workflow.local.conf`。
+需要控制测试成本时，在执行命令前设置环境变量：
+
+```bash
+cd /path/to/openfoam-codex-team
 PARALLEL_BENCHMARK_CELLS=1000000
 PARALLEL_BENCHMARK_ITERATIONS=100
 PARALLEL_BENCHMARK_REPETITIONS=3
@@ -215,16 +221,17 @@ PARALLEL_BENCHMARK_CORE_WEIGHTS=true
 PARALLEL_BENCHMARK_CORE_WEIGHT_ITERATIONS=20
 PARALLEL_BENCHMARK_CORE_WEIGHT_REPETITIONS=2
 PARALLEL_BENCHMARK_MAX_RANKS=0
+./benchmark_parallel.sh
 ```
 
 `PARALLEL_BENCHMARK_MAX_RANKS=0` 表示测试到当前进程可用的逻辑 CPU 数。较大机器可先设置较小上限，
-控制测试成本。人工执行 `./benchmark_parallel.sh` 后，脚本构建临时三维标准算例，依次运行串行和
+控制测试成本。在项目根目录人工执行 `./benchmark_parallel.sh` 后，脚本构建临时三维标准算例，依次运行串行和
 候选 MPI ranks（只要环境允许便固定包含 `6 ranks`），计算中位耗时、加速比、并行效率、最快配置及
 资源效率配置。启用核心权重时，脚本还以 `taskset` 将短负载轮流绑定到每个当前可用逻辑 CPU，按
 吞吐量生成平均值为 1.0 的相对计算权重、优先 CPU 顺序和异构提示。输出固定为：
 
 ```text
-workflow_scripts/performance_profile/
+/path/to/openfoam-codex-team/performance_profile/
 ├── parallel_profile.json   # workflow 读取的压缩来源
 ├── parallel_profile.md     # 人类总结
 └── logs/                   # 当前一轮固定测试日志
@@ -235,6 +242,7 @@ workflow_scripts/performance_profile/
 `./initialize.sh`；关闭时不读文件、不增加 Agent 上下文。Agent 只能把结论作为标准 `simpleFoam`
 负载参考，不能强制核数或代替复杂算例的短程 scaling test。
 若测试失败，旧有效报告保持不变，本轮诊断日志固定保存在 `performance_profile/failed-logs/`。
+路径由已安装项目固定确定，不提供算例侧路径配置；复制 `workflow_scripts/` 不会复制基准脚本或报告。
 
 逐核权重会受睿频、温度、后台负载和 WSL 调度影响，只用于 CPU 亲和性参考，不能自动当成 OpenFOAM
 网格分区权重。报告会为每个候选 ranks（包括 6）列出按性能排序的 CPU ID 和整数

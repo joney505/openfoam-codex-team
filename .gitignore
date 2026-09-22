@@ -9,5 +9,5 @@ dist/
 .coverage
 htmlcov/
 workflow_scripts/workflow.local.conf
-workflow_scripts/performance_profile/*
-!workflow_scripts/performance_profile/.gitkeep
+performance_profile/*
+!performance_profile/.gitkeep

@@ -88,7 +88,6 @@ def parser() -> argparse.ArgumentParser:
     init.add_argument(
         "--use-parallel-profile", choices=("true", "false"), default="false"
     )
-    init.add_argument("--parallel-profile-file", default="")
     run = commands.add_parser("submit", help="submit a condition and requirement")
     run.add_argument("--case", required=True, type=Path)
     request_group = run.add_mutually_exclusive_group(required=True)
@@ -319,7 +318,6 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                 mineru_max_batch_files=args.mineru_max_batch_files,
                 reconstruct_policy=args.reconstruct_policy,
                 use_parallel_profile=args.use_parallel_profile == "true",
-                parallel_profile_file=args.parallel_profile_file,
             )
         except ValueError as exc:
             raise SystemExit(str(exc)) from exc
