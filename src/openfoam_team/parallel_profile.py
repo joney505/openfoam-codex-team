@@ -40,7 +40,17 @@ def load_parallel_profile(config: Dict[str, Any]) -> Dict[str, Any]:
         "path": str(path),
         "generated_at": value.get("generated_at", ""),
         "scope": value.get("scope", ""),
-        "hardware": value.get("hardware", {}),
+        "hardware": {
+            key: value.get("hardware", {}).get(key)
+            for key in (
+                "cpu_model",
+                "physical_cores_detected",
+                "logical_cpus_available",
+                "available_cpu_ids",
+                "kernel",
+                "platform",
+            )
+        },
         "openfoam": value.get("openfoam", {}),
         "benchmark": {
             "solver": benchmark.get("solver"),
@@ -50,5 +60,28 @@ def load_parallel_profile(config: Dict[str, Any]) -> Dict[str, Any]:
             "tested_ranks": benchmark.get("tested_ranks", []),
         },
         "recommendations": recommendations,
+        "core_performance": {
+            "enabled": value.get("hardware", {})
+            .get("core_performance", {})
+            .get("enabled", False),
+            "preferred_cpu_order": value.get("hardware", {})
+            .get("core_performance", {})
+            .get("preferred_cpu_order", []),
+            "weight_min": value.get("hardware", {})
+            .get("core_performance", {})
+            .get("weight_min"),
+            "weight_max": value.get("hardware", {})
+            .get("core_performance", {})
+            .get("weight_max"),
+            "spread_percent": value.get("hardware", {})
+            .get("core_performance", {})
+            .get("spread_percent"),
+            "heterogeneous_hint": value.get("hardware", {})
+            .get("core_performance", {})
+            .get("heterogeneous_hint"),
+            "processor_weight_candidates": value.get("hardware", {})
+            .get("core_performance", {})
+            .get("processor_weight_candidates", []),
+        },
         "limitations": value.get("limitations", []),
     }

@@ -37,7 +37,12 @@ from openfoam_team.log_policy import prune_workflow_logs
 from openfoam_team.log_analysis import analyze_existing_log, resolve_log_file
 from openfoam_team.lifecycle import resume_workflow, shutdown_workflow
 from openfoam_team.mineru import prepare_reader_materials
-from openfoam_team.parallel_benchmark import rank_candidates, recommendations
+from openfoam_team.parallel_benchmark import (
+    core_compute_weights,
+    processor_weight_candidates,
+    rank_candidates,
+    recommendations,
+)
 from openfoam_team.parallel_profile import load_parallel_profile
 from openfoam_team.solver_evidence import collect_solver_evidence, write_run_evidence
 from openfoam_team.solver_registry import catalog_summary, register_solver_result
@@ -342,6 +347,21 @@ class WorkflowTests(unittest.TestCase):
         selected = recommendations(values)
         self.assertEqual(selected["fastest_ranks"], 8)
         self.assertEqual(selected["resource_efficient_ranks"], 4)
+
+    def test_parallel_benchmark_always_includes_six_and_normalizes_core_weights(self):
+        self.assertEqual(rank_candidates(8, 4), [1, 2, 4, 6, 8])
+        value = core_compute_weights({0: [10.0, 10.0], 1: [20.0, 20.0]})
+        self.assertEqual(value["preferred_cpu_order"], [0, 1])
+        self.assertAlmostEqual(
+            sum(item["relative_compute_weight"] for item in value["cores"]),
+            2.0,
+            places=3,
+        )
+        self.assertTrue(value["heterogeneous_hint"])
+        candidates = processor_weight_candidates(value | {"enabled": True}, [2, 6])
+        self.assertEqual(candidates[0]["cpu_ids_in_rank_order"], [0, 1])
+        self.assertEqual(candidates[0]["processor_weights"], [133, 67])
+        self.assertEqual(len(candidates), 1)
 
     def test_case_conditions_template_is_created_and_preserved(self):
         with tempfile.TemporaryDirectory() as temp:

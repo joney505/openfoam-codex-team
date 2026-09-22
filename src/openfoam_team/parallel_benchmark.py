@@ -29,6 +29,8 @@ def rank_candidates(max_ranks: int, physical_cores: int) -> list[int]:
         rank *= 2
     if 1 < physical_cores <= max_ranks:
         values.add(physical_cores)
+    if max_ranks >= 6:
+        values.add(6)
     values.add(max_ranks)
     return sorted(values)
 
@@ -215,6 +217,22 @@ def _write_decompose(case: Path, ranks: int) -> None:
     )
 
 
+def _set_end_time(case: Path, end_time: int) -> None:
+    path = case / "system/controlDict"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    replaced = False
+    for index, line in enumerate(lines):
+        if line.strip().startswith("endTime "):
+            lines[index] = f"endTime {end_time};"
+            replaced = True
+            break
+    if not replaced:
+        raise RuntimeError("标准算例 controlDict 缺少 endTime")
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    temporary.replace(path)
+
+
 def _clear_generated_times(case: Path) -> None:
     roots = [case, *sorted(case.glob("processor[0-9]*"))]
     for root in roots:
@@ -246,6 +264,128 @@ def _physical_cores() -> int:
         return max(1, os.cpu_count() or 1)
 
 
+def _available_cpu_ids() -> list[int]:
+    if hasattr(os, "sched_getaffinity"):
+        return sorted(os.sched_getaffinity(0))
+    return list(range(max(1, os.cpu_count() or 1)))
+
+
+def core_compute_weights(samples_by_cpu: dict[int, list[float]]) -> dict[str, Any]:
+    if not samples_by_cpu or any(not values for values in samples_by_cpu.values()):
+        raise ValueError("每个 CPU 必须至少包含一个有效样本")
+    medians = {
+        cpu_id: statistics.median(values)
+        for cpu_id, values in samples_by_cpu.items()
+    }
+    throughputs = {cpu_id: 1.0 / value for cpu_id, value in medians.items()}
+    mean_throughput = statistics.mean(throughputs.values())
+    cores = [
+        {
+            "cpu_id": cpu_id,
+            "samples_seconds": [round(value, 6) for value in samples_by_cpu[cpu_id]],
+            "median_seconds": round(medians[cpu_id], 6),
+            "relative_compute_weight": round(throughputs[cpu_id] / mean_throughput, 4),
+        }
+        for cpu_id in sorted(samples_by_cpu)
+    ]
+    order = sorted(
+        medians,
+        key=lambda cpu_id: (medians[cpu_id], cpu_id),
+    )
+    weights = [item["relative_compute_weight"] for item in cores]
+    return {
+        "normalization": "相对吞吐量归一化，所有可用逻辑 CPU 的平均权重为 1.0",
+        "cores": cores,
+        "preferred_cpu_order": order,
+        "weight_min": min(weights),
+        "weight_max": max(weights),
+        "spread_percent": round((max(weights) / min(weights) - 1.0) * 100.0, 2),
+        "heterogeneous_hint": max(weights) / min(weights) >= 1.10,
+    }
+
+
+def processor_weight_candidates(
+    core_profile: dict[str, Any], rank_counts: list[int]
+) -> list[dict[str, Any]]:
+    if not core_profile.get("enabled"):
+        return []
+    weights = {
+        item["cpu_id"]: item["relative_compute_weight"]
+        for item in core_profile["cores"]
+    }
+    preferred = core_profile["preferred_cpu_order"]
+    candidates = []
+    for ranks in rank_counts:
+        if ranks < 2 or ranks > len(preferred):
+            continue
+        cpu_ids = preferred[:ranks]
+        integer_weights = [max(1, round(weights[cpu_id] * 100)) for cpu_id in cpu_ids]
+        candidates.append(
+            {
+                "ranks": ranks,
+                "cpu_ids_in_rank_order": cpu_ids,
+                "processor_weights": integer_weights,
+                "rank_mapping": [
+                    {
+                        "rank": rank,
+                        "cpu_id": cpu_id,
+                        "processor_weight": integer_weights[rank],
+                    }
+                    for rank, cpu_id in enumerate(cpu_ids)
+                ],
+                "openfoam_candidate": (
+                    "scotchCoeffs { processorWeights ("
+                    + " ".join(str(value) for value in integer_weights)
+                    + "); }"
+                ),
+                "requirement": (
+                    "必须以相同顺序绑定 MPI rank 到 cpu_ids_in_rank_order，"
+                    "并确认当前 OpenFOAM 版本的 scotch processorWeights 支持后才能采用。"
+                ),
+            }
+        )
+    return candidates
+
+
+def _profile_core_weights(
+    case: Path,
+    logs: Path,
+    cpu_ids: list[int],
+    iterations: int,
+    repetitions: int,
+) -> dict[str, Any]:
+    _set_end_time(case, iterations)
+    samples: dict[int, list[float]] = {cpu_id: [] for cpu_id in cpu_ids}
+    # Alternate order between repetitions to reduce thermal/order bias.
+    for repeat in range(repetitions):
+        order = cpu_ids if repeat % 2 == 0 else list(reversed(cpu_ids))
+        for cpu_id in order:
+            print(
+                f"正在测试 CPU {cpu_id} 单核权重（第 {repeat + 1}/{repetitions} 次）",
+                flush=True,
+            )
+            _clear_generated_times(case)
+            elapsed = _run(
+                ["taskset", "--cpu-list", str(cpu_id), "simpleFoam", "-case", str(case)],
+                case,
+                logs / f"core-{cpu_id}-repeat-{repeat + 1}.log",
+            )
+            samples[cpu_id].append(elapsed)
+    value = core_compute_weights(samples)
+    value.update(
+        {
+            "enabled": True,
+            "iterations": iterations,
+            "repetitions": repetitions,
+            "interpretation": (
+                "权重表示固定单核标准负载的相对吞吐能力，用于 CPU 亲和性和异构核心识别；"
+                "不自动转换为 OpenFOAM 网格分区权重。"
+            ),
+        }
+    )
+    return value
+
+
 def _command_output(command: list[str]) -> str:
     try:
         return subprocess.run(
@@ -273,11 +413,17 @@ def run_benchmark(
     iterations: int,
     repetitions: int,
     configured_max_ranks: int,
+    profile_core_weights: bool = True,
+    core_weight_iterations: int = 20,
+    core_weight_repetitions: int = 2,
 ) -> dict[str, Any]:
     for command in ("blockMesh", "checkMesh", "simpleFoam", "decomposePar", "mpirun"):
         if shutil.which(command) is None:
             raise RuntimeError(f"缺少基准所需命令：{command}")
-    available = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
+    if profile_core_weights and shutil.which("taskset") is None:
+        raise RuntimeError("启用核心权重测试时需要 taskset 命令")
+    cpu_ids = _available_cpu_ids()
+    available = len(cpu_ids)
     max_ranks = min(configured_max_ranks or available, available)
     if max_ranks < 1:
         raise ValueError("可测试 MPI ranks 必须至少为 1")
@@ -299,7 +445,22 @@ def run_benchmark(
         cells = _write_case(case, target_cells, iterations)
         _run(["blockMesh", "-case", str(case)], case, logs / "blockMesh.log")
         _run(["checkMesh", "-case", str(case)], case, logs / "checkMesh.log")
+        core_profile = (
+            _profile_core_weights(
+                case,
+                logs,
+                cpu_ids,
+                core_weight_iterations,
+                core_weight_repetitions,
+            )
+            if profile_core_weights
+            else {"enabled": False, "status": "配置为不测试各 CPU 权重"}
+        )
+        _set_end_time(case, iterations)
         candidates = rank_candidates(max_ranks, _physical_cores())
+        core_profile["processor_weight_candidates"] = processor_weight_candidates(
+            core_profile, candidates
+        )
         results: list[dict[str, Any]] = []
         baseline = None
         for ranks in candidates:
@@ -353,6 +514,8 @@ def run_benchmark(
                 "logical_cpus_available": available,
                 "kernel": platform.release(),
                 "platform": platform.platform(),
+                "available_cpu_ids": cpu_ids,
+                "core_performance": core_profile,
             },
             "openfoam": {
                 "WM_PROJECT": os.environ.get("WM_PROJECT", ""),
@@ -376,6 +539,7 @@ def run_benchmark(
                 "结果代表当前标准算例，不是所有 OpenFOAM 物理模型的全局最优核数。",
                 "燃烧、多相、拉格朗日颗粒、动网格、自定义求解器及高频写盘应做实际算例短程扩展测试。",
                 "报告不会按时间自动失效；硬件、WSL 资源、OpenFOAM 或 MPI 改变后由人类决定是否重测。",
+                "单核相对权重受睿频、温度、后台负载和 WSL 调度影响，只用于亲和性参考，不自动写入网格分区权重。",
             ],
         }
         report_json = staging / "parallel_profile.json"
@@ -390,6 +554,13 @@ def run_benchmark(
         # JSON is the workflow commit marker and is replaced last.
         report_json.replace(output_dir / "parallel_profile.json")
         return profile
+    except Exception:
+        if "logs" in locals() and logs.is_dir():
+            failed_logs = output_dir / "failed-logs"
+            if failed_logs.exists():
+                shutil.rmtree(failed_logs)
+            logs.replace(failed_logs)
+        raise
     finally:
         if "staging" in locals():
             shutil.rmtree(staging, ignore_errors=True)
@@ -404,6 +575,44 @@ def _markdown(profile: dict[str, Any]) -> str:
         f"{item['speedup']:.3f} | {item['parallel_efficiency']:.1%} |"
         for item in benchmark["results"]
     )
+    core_profile = profile["hardware"].get("core_performance", {})
+    if core_profile.get("enabled"):
+        core_rows = "\n".join(
+            f"| {item['cpu_id']} | {item['median_seconds']:.3f} | {item['relative_compute_weight']:.4f} |"
+            for item in core_profile["cores"]
+        )
+        core_section = f"""
+## 各 CPU 相对计算权重
+
+| 逻辑 CPU ID | 中位耗时（秒） | 相对计算权重 |
+|---:|---:|---:|
+{core_rows}
+
+- 归一化：{core_profile['normalization']}。
+- 优先 CPU 顺序：{', '.join(str(value) for value in core_profile['preferred_cpu_order'])}。
+- 权重离散范围：{core_profile['spread_percent']:.2f}%；异构/不均衡提示：{'是' if core_profile['heterogeneous_hint'] else '否'}。
+- 解释：{core_profile['interpretation']}
+"""
+        weight_candidates = core_profile.get("processor_weight_candidates", [])
+        if weight_candidates:
+            candidate_rows = "\n".join(
+                f"| {item['ranks']} | {', '.join(str(value) for value in item['cpu_ids_in_rank_order'])} | "
+                f"{', '.join(str(value) for value in item['processor_weights'])} |"
+                for item in weight_candidates
+            )
+            core_section += f"""
+
+### OpenFOAM processorWeights 候选
+
+| MPI ranks | 按 rank 顺序绑定的 CPU ID | `processorWeights` 整数列表 |
+|---:|---|---|
+{candidate_rows}
+
+这些候选只有在 MPI rank 严格按表中 CPU ID 顺序绑定，并确认当前 OpenFOAM 发行版支持
+`scotchCoeffs.processorWeights` 后才可采用；本工具不会自动修改 `decomposeParDict`。
+"""
+    else:
+        core_section = "\n## 各 CPU 相对计算权重\n\n本轮未启用。\n"
     return f"""# OpenFOAM 单机 MPI 多核性能报告
 
 ## 测试状态
@@ -419,6 +628,8 @@ def _markdown(profile: dict[str, Any]) -> str:
 | MPI ranks | 单元/rank | 中位耗时（秒） | 加速比 | 并行效率 |
 |---:|---:|---:|---:|---:|
 {rows}
+
+{core_section}
 
 ## 使用建议
 
@@ -439,9 +650,18 @@ def main() -> None:
     parser.add_argument("--iterations", required=True, type=int)
     parser.add_argument("--repetitions", required=True, type=int)
     parser.add_argument("--max-ranks", required=True, type=int)
+    parser.add_argument("--core-weights", choices=("true", "false"), default="true")
+    parser.add_argument("--core-weight-iterations", type=int, default=20)
+    parser.add_argument("--core-weight-repetitions", type=int, default=2)
     args = parser.parse_args()
-    if min(args.cells, args.iterations, args.repetitions) < 1 or args.max_ranks < 0:
-        raise SystemExit("cells/iterations/repetitions 必须为正整数，max-ranks 必须为非负整数")
+    if min(
+        args.cells,
+        args.iterations,
+        args.repetitions,
+        args.core_weight_iterations,
+        args.core_weight_repetitions,
+    ) < 1 or args.max_ranks < 0:
+        raise SystemExit("迭代/重复/单元数必须为正整数，max-ranks 必须为非负整数")
     try:
         profile = run_benchmark(
             args.output_dir.resolve(),
@@ -449,6 +669,9 @@ def main() -> None:
             args.iterations,
             args.repetitions,
             args.max_ranks,
+            profile_core_weights=args.core_weights == "true",
+            core_weight_iterations=args.core_weight_iterations,
+            core_weight_repetitions=args.core_weight_repetitions,
         )
     except (OSError, RuntimeError, ValueError) as exc:
         raise SystemExit(str(exc)) from exc
