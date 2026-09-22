@@ -38,6 +38,7 @@ def queue_submission(
     entry_agent: str = "auto",
     coder_mode: str = "auto",
     solver_artifact_id: str = "",
+    allow_active_run: bool = False,
 ) -> Dict[str, Any]:
     case_dir = case_dir.resolve()
     if not case_dir.is_dir():
@@ -109,6 +110,7 @@ def queue_submission(
             "entry_agent": entry_agent,
             "coder_mode": coder_mode,
             "solver_artifact_id": solver_artifact_id,
+            "allow_active_run": allow_active_run,
             "status": "queued",
             "worker_pid": None,
             "created_at": now_iso(),
@@ -218,6 +220,7 @@ def run_job(job_path: Path, lock_fd: int) -> int:
             entry_agent=job.get("requested_entry_agent", "auto"),
             coder_mode=job.get("coder_mode", "auto"),
             solver_artifact_id=job.get("solver_artifact_id", ""),
+            allow_active_run=job.get("allow_active_run", False),
         )
         job.update(
             status="completed",

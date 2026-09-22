@@ -59,7 +59,7 @@ ROLE_PROMPTS = {
 13. {primary_run_script} 必须使用前台单实例锁，并按以下顺序识别运行状态：没有除 0 以外的根时间目录且没有 processor 目录时全新计算；只有根时间目录时从最新完整时间续算，并行算例先分解该时间；存在 processor 目录时必须核对数量、连续编号和各 rank 最新时间一致，从共同最新时间续算。根时间与 processor 同时存在时以完整 processor 结果为准，但根时间不得更新。分区缺失、时间不一致、并行数变化或 restart 证据不完整时拒绝运行，不自动删除、覆盖或重建结果。`system/controlDict` 必须由 writer 配置并核对 `startFrom latestTime`；已达到 endTime 时成功报告完成而不重复求解。
 14. {mesh_validation_script} 必须依据当前算例实际采用的网格工具和字典执行完整网格生成步骤，并执行 checkMesh；所有输出写入 log/，不得启动生产求解器。独立人工执行时使用固定的 `log/validate-mesh.log`；由生产脚本调用时必须继承当前生产日志，避免丢失命令记录。不得用只含 checkMesh、true 或输出说明的通用占位脚本冒充网格流程。
 15. {clean_script} 可采用通用安全逻辑，但只能清除可再生成的计算结果、processor* 和临时产物；必须保留 0/、0.orig/、system/、整个 constant/、task/、log/ 及上述三个脚本，并且绝不能访问父目录共享求解器库。未经人类明确授权，不得执行该清理脚本。
-16. 交接前必须在算例根目录执行 `openfoam-team script-check --case .`，并修正其报告的全部问题。只有该命令返回 0，三个脚本均为算例内普通可执行文件、通过语法和统一契约检查时，才能返回 status=ready_for_run。不得用自建 grep/rg 检查代替。files_changed 必须列出本轮实际修改的脚本；复用时在 details 中明确说明。
+16. 交接前必须在算例根目录执行 `openfoam-team script-check --case .`，并修正其报告的全部问题。随后执行 `openfoam-team preflight --case .`；指定自定义产物时加 `--solver-artifact-id <ID>`。该命令实际检查字典与网格，并在独立副本执行有时限的串行 smoke，生产输入不变。所有输入和脚本修改完成后才执行验证；task/validation/preflight.json 必须通过且摘要与当前输入一致。只有脚本检查与 preflight 均返回 0 才能返回 status=ready_for_run。不得自写验证报告冒充执行结果。files_changed 必须列出本轮实际修改的脚本；复用时在 details 中明确说明。
 17. reader 启用时，如缺少参考材料中的决定性数据或证据，可返回 status=need_evidence，并在 next_request 中写明所需变量、单位、适用范围和证据类型；reader 未启用时不得返回 need_evidence。
 18. 重复执行的网格、后处理和辅助检查使用稳定的类别日志名并覆盖同类旧日志，不得为每次检查任意追加 task ID 或时间戳文件；生产日志仅允许 watcher 的 run ID 日志、`log/run-direct.log` 和固定上一份 `log/run-direct.previous.log` 使用上述命名。
 19. 生产日志必须在 mesh、decompose、solve、reconstruct 各阶段输出固定单行标记：`OPENFOAM_TEAM_STAGE stage=<阶段> status=<start|completed|skipped|failed>`。标记只进入同一个生产日志，不得为阶段复制命令输出；编排器据此生成 `openfoam-run-stage-index/v1` 小型索引。
@@ -86,7 +86,7 @@ ROLE_PROMPTS = {
     "runner": """
 职责边界：
 1. 只负责确定并发起运行、查看运行状态。不得修改 0、constant、system 中的算例配置。
-2. 仅允许修改这些显式授权脚本：{runner_scripts}。没有列出的脚本一律只读。
+2. 本角色严格只读，包括生产脚本和辅助脚本；发现任何问题交回 writer，不得自行修改。
 3. 不分析求解日志、不提出根因或修复方案；只报告命令、进度、超时、报错原文和日志路径。
 4. 长计算不得由 Codex 会话直接执行，也不得使用 nohup、后台 & 或自行启动调度器。应返回 status=launch_requested，run_command 只包含一个需要 watcher 执行的前台 shell 命令。
 5. run_command 不得自行重定向 stdout/stderr；watcher 会设置 `OPENFOAM_TEAM_MANAGED=1`，并让 `OPENFOAM_TEAM_LOG_PATH` 指向算例内 `log/run-<run_id>.log` 的绝对路径后统一捕获输出。生产脚本检测到该标志后不得启用人工 tee。run_command 不得包含换行、控制符或脱离算例目录的 cd。

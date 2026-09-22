@@ -1,0 +1,2 @@
+include submit_task.sh
+recursive-include schemas *.json

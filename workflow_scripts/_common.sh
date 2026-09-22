@@ -42,6 +42,7 @@ fi
 : "${CODEX_RETRY_INITIAL_DELAY:=15}"
 : "${CODEX_RETRY_MAX_DELAY:=60}"
 : "${CODEX_RETRY_MAX_TOTAL_SECONDS:=180}"
+: "${AGENT_TIMEOUT_SECONDS:=1800}"
 : "${MINERU_ENABLED:=true}"
 : "${MINERU_MCP_URL:=http://127.0.0.1:8001/mcp}"
 : "${MINERU_OUTPUT_DIR:=papers/mineru_output}"
@@ -147,6 +148,7 @@ validate_config() {
     [[ "$CODEX_RETRY_INITIAL_DELAY" =~ ^[0-9]+$ ]] || die "CODEX_RETRY_INITIAL_DELAY 必须是非负整数秒。"
     [[ "$CODEX_RETRY_MAX_DELAY" =~ ^[0-9]+$ ]] || die "CODEX_RETRY_MAX_DELAY 必须是非负整数秒。"
     [[ "$CODEX_RETRY_MAX_TOTAL_SECONDS" =~ ^[0-9]+$ ]] || die "CODEX_RETRY_MAX_TOTAL_SECONDS 必须是非负整数秒。"
+    [[ "$AGENT_TIMEOUT_SECONDS" =~ ^[1-9][0-9]*$ ]] || die "AGENT_TIMEOUT_SECONDS 必须是正整数秒。"
     (( CODEX_RETRY_MAX_DELAY >= CODEX_RETRY_INITIAL_DELAY )) || \
         die "CODEX_RETRY_MAX_DELAY 不得小于 CODEX_RETRY_INITIAL_DELAY。"
     validate_boolean MINERU_ENABLED "$MINERU_ENABLED"
@@ -356,6 +358,7 @@ initialize_workflow() {
         --codex-retry-initial-delay "$CODEX_RETRY_INITIAL_DELAY"
         --codex-retry-max-delay "$CODEX_RETRY_MAX_DELAY"
         --codex-retry-max-total-seconds "$CODEX_RETRY_MAX_TOTAL_SECONDS"
+        --agent-timeout-seconds "$AGENT_TIMEOUT_SECONDS"
         --mineru-enabled "$MINERU_ENABLED"
         --mineru-mcp-url "$MINERU_MCP_URL"
         --mineru-output-dir "$MINERU_OUTPUT_DIR"
@@ -434,6 +437,8 @@ submit_request_file() {
         submit_args+=(--solver-artifact-id "$SOLVER_ARTIFACT_ID")
     [[ "$ALLOW_SOLVER_COMPILE" != "true" ]] || \
         submit_args+=(--allow-solver-compile)
+    [[ "$ALLOW_ADJUSTMENT_DURING_ACTIVE_RUN" != "true" ]] || \
+        submit_args+=(--allow-active-run)
     if [[ "$READER_ENABLED" == "true" ]]; then
         local reader_directory
         for reader_directory in "${READER_DIRECTORIES[@]}"; do

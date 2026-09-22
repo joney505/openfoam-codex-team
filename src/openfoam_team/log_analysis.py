@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from .resources import schema_path
+
 import json
 import os
 import uuid
@@ -157,7 +159,7 @@ def _analyze_existing_log(
         summary=f"已预处理 {log_relative}，正在等待 analyzer。",
         worker_pid=os.getpid(),
     )
-    schema = Path(__file__).resolve().parents[2] / "schemas" / "agent_result.schema.json"
+    schema = schema_path("agent_result")
     if backend is None:
         backend = CodexCliBackend(schema_path=schema, model=model)
     prompt = _analysis_prompt(

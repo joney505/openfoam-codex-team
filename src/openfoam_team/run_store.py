@@ -79,6 +79,8 @@ class RunStore:
                 ("handler_claimed_at", "TEXT"),
                 ("compile_allowed", "INTEGER NOT NULL DEFAULT 0"),
                 ("solver_library", "TEXT NOT NULL DEFAULT ''"),
+                ("task_policy", "TEXT NOT NULL DEFAULT '{}'"),
+                ("input_manifest", "TEXT NOT NULL DEFAULT '{}'"),
             ):
                 if name not in columns:
                     connection.execute(f"ALTER TABLE runs ADD COLUMN {name} {sql_type}")
@@ -138,18 +140,25 @@ class RunStore:
         model: Optional[str],
         compile_allowed: bool = False,
         solver_library: str = "",
+        task_policy: Optional[Dict[str, Any]] = None,
+        input_manifest: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
         run_id = str(uuid.uuid4())
         log_path = f"log/run-{run_id}.log"
         created = now_iso()
         with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            if connection.execute(
+                "SELECT 1 FROM runs WHERE status IN ('queued', 'running', 'stop_requested') LIMIT 1"
+            ).fetchone():
+                raise ValueError("该算例已有活动计算，不能重复排队。")
             connection.execute(
                 """
                 INSERT INTO runs (
                     run_id, task_id, case_dir, request, command, timeout_seconds,
                     status, created_at, log_path, max_cycles, cycle, model,
-                    compile_allowed, solver_library
-                ) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)
+                    compile_allowed, solver_library, task_policy, input_manifest
+                ) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     run_id,
@@ -165,6 +174,8 @@ class RunStore:
                     model,
                     int(compile_allowed),
                     solver_library,
+                    json.dumps(task_policy or {}),
+                    json.dumps(input_manifest or {}),
                 ),
             )
         self.append_event(run_id, "queued", {"command": command})
@@ -197,9 +208,12 @@ class RunStore:
     def _public_row(row: sqlite3.Row) -> Dict[str, Any]:
         value = dict(row)
         value.pop("solver_workspace", None)
+        value["task_policy"] = json.loads(value.get("task_policy") or "{}")
+        value["input_manifest"] = json.loads(value.get("input_manifest") or "{}")
         return value
 
-    def update(self, run_id: str, status: Optional[str] = None, **fields: Any) -> None:
+    def update(self, run_id: str, status: Optional[str] = None,
+               expected_status: Optional[str] = None, **fields: Any) -> bool:
         allowed = {
             "pid",
             "pgid",
@@ -220,15 +234,19 @@ class RunStore:
         if status is not None:
             updates["status"] = status
         if not updates:
-            return
+            return False
         assignments = ", ".join(f"{key} = ?" for key in updates)
         with self._connect() as connection:
-            connection.execute(
-                f"UPDATE runs SET {assignments} WHERE run_id = ?",
-                (*updates.values(), run_id),
+            cursor = connection.execute(
+                f"UPDATE runs SET {assignments} WHERE run_id = ?"
+                + (" AND status = ?" if expected_status else ""),
+                (*updates.values(), run_id, *((expected_status,) if expected_status else ())),
             )
+            if cursor.rowcount != 1:
+                return False
         if status is not None:
             self.append_event(run_id, status, fields)
+        return True
 
     def claim_handler(self, run_id: str) -> bool:
         with self._connect() as connection:
@@ -299,8 +317,9 @@ class RunStore:
 
 
 def process_start_ticks(pid: int) -> str:
-    fields = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").split()
-    return fields[21]
+    # comm is parenthesized and may itself contain spaces or parentheses.
+    fields = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rsplit(")", 1)[1].split()
+    return fields[19]
 
 
 def same_pid(pid: Optional[int], start_ticks: Optional[str]) -> bool:

@@ -16,9 +16,9 @@ ARTIFACT_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{2,79}$")
 
 
 def initialize_solver_library(root: Path) -> None:
-    root = root.resolve()
     if root.is_symlink():
         raise ValueError("shared solver library must not be a symlink")
+    root = root.resolve()
     for relative in (
         "solvers",
         "src",
@@ -82,6 +82,20 @@ def catalog_summary(root: Path, selected_artifact_id: str = "") -> list[dict[str
     return records
 
 
+def verify_artifact(root: Path, artifact_id: str) -> dict[str, Any]:
+    if not ARTIFACT_ID.fullmatch(artifact_id):
+        raise ValueError("invalid artifact ID")
+    record = json.loads((root / "registry" / "solvers" / f"{artifact_id}.json").read_text())
+    artifact = root / record["artifact_path"]
+    if artifact.is_symlink() or not artifact.is_file() or not artifact.resolve().is_relative_to((root / "artifacts").resolve()):
+        raise ValueError("registered artifact is missing or unsafe")
+    if record["openfoam_identity"] != environment_identity():
+        raise ValueError("registered artifact OpenFOAM environment does not match")
+    if _sha256(artifact) != record["artifact_sha256"]:
+        raise ValueError("registered artifact content has changed")
+    return record
+
+
 def register_solver_result(root: Path, result: dict[str, Any]) -> str:
     manifest = result.get("solver_manifest")
     if result.get("status") != "solver_ready":
@@ -113,6 +127,8 @@ def register_solver_result(root: Path, result: dict[str, Any]) -> str:
     artifact = Path(str(manifest["artifact_path"]))
     if not artifact.is_absolute():
         artifact = root / artifact
+    if artifact.is_symlink():
+        raise ValueError("registered artifact must not be a symlink")
     artifact = artifact.resolve()
     artifacts_root = (root / "artifacts").resolve()
     if artifacts_root not in artifact.parents or not artifact.is_file() or artifact.is_symlink():
@@ -140,6 +156,11 @@ def register_solver_result(root: Path, result: dict[str, Any]) -> str:
             previous = json.loads(manifest_path.read_text(encoding="utf-8"))
             if previous.get("artifact_sha256") != record["artifact_sha256"]:
                 raise ValueError("artifact_id already identifies different binary content")
+            for key in ("openfoam_identity", "artifact_path", "kind"):
+                if previous.get(key) != record[key]:
+                    raise ValueError(f"artifact_id has immutable {key}; rebuild under a new ID")
+            verify_artifact(root, artifact_id)
+            return manifest_path.relative_to(root).as_posix()
         _atomic_json(manifest_path, record)
         _write_index(root)
         _write_human_doc(root, record)

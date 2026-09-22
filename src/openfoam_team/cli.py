@@ -16,6 +16,8 @@ from .submission import list_submissions, queue_submission
 from .timestep import review_timestep
 from .watcher import recover_active, request_stop
 from .workflow import check_case_script_contracts, submit
+from .resources import schema_path
+from .validation import preflight
 
 MB_BYTES = 1024 * 1024
 
@@ -66,6 +68,7 @@ def parser() -> argparse.ArgumentParser:
     init.add_argument("--codex-retry-initial-delay", type=int, default=15)
     init.add_argument("--codex-retry-max-delay", type=int, default=60)
     init.add_argument("--codex-retry-max-total-seconds", type=int, default=180)
+    init.add_argument("--agent-timeout-seconds", type=int, default=1800)
     init.add_argument("--mineru-enabled", choices=("true", "false"), default="true")
     init.add_argument("--mineru-mcp-url", default="http://127.0.0.1:8001/mcp")
     init.add_argument("--mineru-output-dir", default="papers/mineru_output")
@@ -93,6 +96,7 @@ def parser() -> argparse.ArgumentParser:
     request_group.add_argument("--request-file", type=Path)
     run.add_argument("--max-cycles", type=int, default=3)
     run.add_argument("--model", default=None)
+    run.add_argument("--allow-active-run", action="store_true")
     run.add_argument(
         "--reader-dir",
         action="append",
@@ -149,6 +153,11 @@ def parser() -> argparse.ArgumentParser:
         "script-check", help="validate the three fixed case scripts"
     )
     script_check.add_argument("--case", required=True, type=Path)
+    validation = commands.add_parser("preflight", help="run dictionary/mesh checks and isolated serial smoke")
+    validation.add_argument("--case", required=True, type=Path)
+    validation.add_argument("--timeout", type=int, default=120)
+    validation.add_argument("--steps", type=int, default=10)
+    validation.add_argument("--solver-artifact-id", default="")
     runs = commands.add_parser("runs", help="list persistent calculation runs")
     runs.add_argument("--case", required=True, type=Path)
     runs.add_argument("--run-id")
@@ -296,6 +305,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                 codex_retry_initial_delay=args.codex_retry_initial_delay,
                 codex_retry_max_delay=args.codex_retry_max_delay,
                 codex_retry_max_total_seconds=args.codex_retry_max_total_seconds,
+                agent_timeout_seconds=args.agent_timeout_seconds,
                 mineru_enabled=args.mineru_enabled == "true",
                 mineru_mcp_url=args.mineru_mcp_url,
                 mineru_output_dir=args.mineru_output_dir,
@@ -326,6 +336,16 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             raise SystemExit(str(exc)) from exc
         print(json.dumps(value, ensure_ascii=False, indent=2))
         if value["status"] != "ready_for_run":
+            raise SystemExit(1)
+        return
+    if args.command == "preflight":
+        try:
+            value = preflight(case_dir, timeout=args.timeout, steps=args.steps,
+                              artifact_id=args.solver_artifact_id)
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise SystemExit(str(exc)) from exc
+        print(json.dumps(value, ensure_ascii=False, indent=2))
+        if value["status"] != "passed":
             raise SystemExit(1)
         return
     if args.command == "runs":
@@ -479,15 +499,15 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             f"\n\n编排器附加运行约束：watcher 超时设置为 {args.run_timeout} 秒；"
             "runner 必须在 timeout_seconds 中使用该数值。"
         )
-    root = Path(__file__).resolve().parents[2]
     submit_options = {
         "case_dir": case_dir,
         "request": request.strip(),
-        "schema_path": root / "schemas" / "agent_result.schema.json",
+        "schema_path": schema_path("agent_result"),
         "max_cycles": args.max_cycles,
         "model": args.model,
         "run_timeout": args.run_timeout,
         "compile_allowed": args.allow_solver_compile,
+        "allow_active_run": args.allow_active_run,
         "reader_directories": args.reader_dir,
         "is_adjustment": args.adjustment,
         "entry_agent": args.entry_agent,

@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from .resources import schema_path
+from .locking import serialized_case
+
 import fcntl
 import json
 import os
@@ -28,6 +31,7 @@ from .solver_evidence import collect_solver_evidence, find_solver_log
 from .storage import append_event, append_history, case_paths, load_config, now_iso
 
 SCALAR_KEYS = ("deltaT", "adjustTimeStep", "maxCo", "maxDeltaT")
+@serialized_case
 def review_timestep(
     case_dir: Path, *args: Any, **kwargs: Any
 ) -> Dict[str, Any]:
@@ -92,12 +96,13 @@ def _review_timestep(
         metrics["force_coeffs"] = force_state["metrics"]
     control_path = case_dir / "system" / "controlDict"
     current = read_timestep_controls(control_path)
+    metrics["current_controls"] = current
     mode = "verify" if pending else "review"
     human = _human_directive(fixed_max_co, fixed_delta_t)
     reference_evidence = collect_timestep_reference_evidence(case_dir)
     deterministic_risks = assess_risks(metrics, pending)
     review_id = str(uuid.uuid4())
-    schema = Path(__file__).resolve().parents[2] / "schemas" / "timestep_result.schema.json"
+    schema = schema_path("timestep_result")
     if backend is None:
         backend = CodexCliBackend(schema_path=schema, model=model)
     request = {
@@ -222,6 +227,8 @@ def _review_timestep(
         _publish_timestep_wait(case_dir, review_id, run["run_id"], "writer", writer)
         return result
 
+    if read_timestep_controls(control_path) != current:
+        raise ValueError("审核期间时间步设置已变化，拒绝覆盖；请重新审查。")
     snapshot = apply_recommendation(case_dir, review_id, analyzer, pending)
     result.update(
         {
@@ -541,7 +548,12 @@ def assess_risks(metrics: Dict[str, Any], pending: Optional[Dict[str, Any]]) -> 
     }:
         old_dt = before.get("delta_t_median")
         new_dt = metrics.get("delta_t_median")
-        if old_dt and new_dt and abs(float(new_dt) - float(old_dt)) <= max(
+        controls = metrics.get("current_controls") or (pending or {}).get("controls_after", {})
+        limited_by_max_dt = (
+            controls.get("maxDeltaT") and new_dt
+            and float(new_dt) >= float(controls["maxDeltaT"]) * 0.99
+        )
+        if not limited_by_max_dt and old_dt and new_dt and abs(float(new_dt) - float(old_dt)) <= max(
             abs(float(old_dt)) * 1e-9, 1e-15
         ):
             risks.append("effective_timestep_unchanged")
@@ -661,7 +673,18 @@ def apply_recommendation(
             raise ValueError("时间步回滚快照不存在或不安全。")
         snapshot = snapshots / f"{review_id}.before.controlDict"
         shutil.copy2(control, snapshot)
-        _replace_control_dict(case_dir, source.read_text(encoding="utf-8"), review_id)
+        before = read_timestep_controls(source)
+        after = (pending or {}).get("controls_after")
+        if not after:
+            raise ValueError("旧记录缺少调整后字段，无法安全回滚；请人工核对。")
+        current = read_timestep_controls(control)
+        text = control.read_text(encoding="utf-8")
+        changed = [key for key in SCALAR_KEYS if before[key] != after[key]]
+        for key in changed:
+            if current[key] != after[key]:
+                raise ValueError(f"时间步回滚冲突：{key} 已被其他操作修改。")
+            text = _replace_scalar(text, key, str(before[key]))
+        _replace_control_dict(case_dir, text, review_id)
         return str(snapshot.relative_to(case_dir))
     snapshot = snapshots / f"{review_id}.before.controlDict"
     shutil.copy2(control, snapshot)
@@ -1076,9 +1099,12 @@ def _invoke_writer_approval(
     guard = RunnerGuard(case_dir, [])
     guard.capture()
     try:
-        result = backend.invoke("writer", case_dir, prompt)
+        if isinstance(backend, CodexCliBackend):
+            result = backend.invoke_read_only("writer", case_dir, prompt)
+        else:
+            result = backend.invoke("writer", case_dir, prompt)
     except (CodexInvocationError, OSError) as exc:
-        return {
+        result = {
             "status": "blocked",
             "summary": str(exc),
             "action": recommendation["action"],
@@ -1088,7 +1114,8 @@ def _invoke_writer_approval(
             "evidence": [],
             "reference_constraint": recommendation["reference_constraint"],
         }
-    violations = guard.restore_violations()
+    finally:
+        violations = guard.restore_violations()
     if violations:
         result["status"] = "blocked"
         result["summary"] = "writer 越权修改文件，编排器已回滚：" + ", ".join(violations)

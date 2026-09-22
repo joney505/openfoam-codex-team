@@ -77,6 +77,7 @@ CODEX_RETRY_MAX_ATTEMPTS=3
 CODEX_RETRY_INITIAL_DELAY=15
 CODEX_RETRY_MAX_DELAY=60
 CODEX_RETRY_MAX_TOTAL_SECONDS=180
+AGENT_TIMEOUT_SECONDS=1800
 
 # 每次计算任务watcher运行的最大等待时间（秒）。
 # 示例：
@@ -212,6 +213,10 @@ fi
 
 if (( MAX_CYCLES < 1 )); then
     printf 'MAX_CYCLES 必须 >= 1，RUN_TIMEOUT 必须 >= 0。\n' >&2
+    exit 2
+fi
+if [[ ! "$AGENT_TIMEOUT_SECONDS" =~ ^[1-9][0-9]*$ ]]; then
+    printf 'AGENT_TIMEOUT_SECONDS 必须是正整数秒。\n' >&2
     exit 2
 fi
 
@@ -395,6 +400,7 @@ if [[ ! -f "$workflow_config" || "$INITIALIZE_ONLY" == "true" ]]; then
         --codex-retry-initial-delay "$CODEX_RETRY_INITIAL_DELAY"
         --codex-retry-max-delay "$CODEX_RETRY_MAX_DELAY"
         --codex-retry-max-total-seconds "$CODEX_RETRY_MAX_TOTAL_SECONDS"
+        --agent-timeout-seconds "$AGENT_TIMEOUT_SECONDS"
     )
     for runner_script in "${RUNNER_SCRIPTS[@]}"; do
         if [[ -n "$runner_script" ]]; then

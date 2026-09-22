@@ -14,6 +14,7 @@ from typing import Any, Dict, Iterable, List
 from zoneinfo import ZoneInfo
 
 from .case_conditions import ensure_case_conditions_document
+from .resources import resource_path
 
 TZ = ZoneInfo("Asia/Shanghai")
 PROTECTED_CASE_DIRECTORIES = {
@@ -88,6 +89,7 @@ def initialize_case(
     reconstruct_policy: str = "latest",
     use_parallel_profile: bool = False,
     parallel_profile_file: str = "",
+    agent_timeout_seconds: int = 1800,
 ) -> Dict[str, Path]:
     if not case_dir.is_dir():
         raise ValueError(f"Case directory does not exist: {case_dir}")
@@ -109,6 +111,8 @@ def initialize_case(
         )
     if codex_retry_max_attempts < 1:
         raise ValueError("Codex retry attempts must be at least one")
+    if agent_timeout_seconds < 1:
+        raise ValueError("Agent timeout must be positive")
     if min(
         codex_retry_initial_delay,
         codex_retry_max_delay,
@@ -208,7 +212,7 @@ def initialize_case(
         ".locks",
     ):
         (solver_root / relative).mkdir(parents=True, exist_ok=True)
-    template = Path(__file__).resolve().parents[2] / "submit_task.sh"
+    template = resource_path("submit_task.sh")
     if not paths["submit_script"].exists() and template.is_file():
         shutil.copy2(template, paths["submit_script"])
         paths["submit_script"].chmod(0o755)
@@ -242,6 +246,7 @@ def initialize_case(
         "codex_retry_initial_delay": codex_retry_initial_delay,
         "codex_retry_max_delay": codex_retry_max_delay,
         "codex_retry_max_total_seconds": codex_retry_max_total_seconds,
+        "agent_timeout_seconds": agent_timeout_seconds,
         "mineru_enabled": mineru_enabled,
         "mineru_mcp_url": mineru_mcp_url,
         "mineru_output_dir": output_relative.as_posix(),
@@ -324,6 +329,7 @@ def load_config(case_dir: Path) -> Dict[str, Any]:
     config.setdefault("codex_retry_initial_delay", 15)
     config.setdefault("codex_retry_max_delay", 60)
     config.setdefault("codex_retry_max_total_seconds", 180)
+    config.setdefault("agent_timeout_seconds", 1800)
     config.setdefault("mineru_enabled", True)
     config.setdefault("mineru_mcp_url", "http://127.0.0.1:8001/mcp")
     config.setdefault("mineru_output_dir", "papers/mineru_output")

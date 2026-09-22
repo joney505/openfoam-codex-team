@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 import uuid
 from pathlib import Path
@@ -28,6 +29,8 @@ def is_runner_protected(
     if not relative.parts:
         return False
     first = relative.parts[0]
+    if first in {"0", "0.orig"}:
+        return True
     if any(
         relative.as_posix() == root or relative.as_posix().startswith(root + "/")
         for root in extra_protected
@@ -47,6 +50,26 @@ def is_runner_protected(
     return first in {"0", "0.orig", "constant", "system"} or len(relative.parts) == 1
 
 
+def input_files(case_dir: Path, extra_roots: Iterable[str] = ()):
+    """Visit input trees only; never descend into processor/time/output trees."""
+    roots = {"0", "0.orig", "constant", "system", *extra_roots}
+    for path in case_dir.iterdir():
+        if path.is_file() or path.is_symlink():
+            yield path
+    for root in sorted(roots):
+        directory = case_dir / root
+        if not directory.is_dir() or directory.is_symlink():
+            continue
+        for current, directories, files in os.walk(directory, followlinks=False):
+            directories[:] = [
+                name for name in directories
+                if not (Path(current) == case_dir / "constant" and name in GENERATED_CONSTANT_DIRS)
+                and not (Path(current) / name).is_symlink()
+            ]
+            for name in files:
+                yield Path(current) / name
+
+
 class RunnerGuard:
     def __init__(
         self,
@@ -62,7 +85,7 @@ class RunnerGuard:
 
     def capture(self) -> None:
         self.backup.mkdir(parents=True)
-        for path in self.case_dir.rglob("*"):
+        for path in input_files(self.case_dir, self.extra_protected):
             if not path.is_file() or not is_runner_protected(
                 self.case_dir, path, self.editable, self.extra_protected
             ):
@@ -77,7 +100,7 @@ class RunnerGuard:
         violations: List[str] = []
         current = {
             path.relative_to(self.case_dir).as_posix(): path
-            for path in self.case_dir.rglob("*")
+            for path in input_files(self.case_dir, self.extra_protected)
             if path.is_file()
             and is_runner_protected(
                 self.case_dir, path, self.editable, self.extra_protected

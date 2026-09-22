@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from .resources import schema_path
+from .locking import serialized_case
+
 import json
 import os
 import uuid
@@ -31,6 +34,7 @@ CONFIG_KEYS = (
 )
 
 
+@serialized_case
 def discover_force_coeffs(
     case_dir: Path,
     *,
@@ -56,11 +60,7 @@ def discover_force_coeffs(
         _finish_status(case_dir, discovery_id, result["status"], result["summary"])
         return result
 
-    schema = (
-        Path(__file__).resolve().parents[2]
-        / "schemas"
-        / "force_coeffs_discovery.schema.json"
-    )
+    schema = schema_path("force_coeffs_discovery")
     if backend is None:
         backend = CodexCliBackend(schema_path=schema, model=model)
     overrides = {

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import fcntl
 import os
 import shlex
 import signal
@@ -19,6 +20,7 @@ from .run_store import (
     same_process,
 )
 from .stage_index import write_stage_index
+from .validation import case_manifest, check_preflight
 from .storage import case_paths, load_config, now_iso
 
 
@@ -39,7 +41,7 @@ def validate_run_command(command: str, required_script: str = "") -> str:
         )
         via_bash = (
             len(tokens) == 2
-            and Path(tokens[0]).name == "bash"
+            and tokens[0] in {"bash", "/bin/bash"}
             and tokens[1].removeprefix("./") == script
         )
         if not (direct or via_bash):
@@ -47,7 +49,12 @@ def validate_run_command(command: str, required_script: str = "") -> str:
                 "run_command must launch only the configured primary script: "
                 f"bash {required_script}"
             )
+        return shlex.join(["/bin/bash", "./" + script])
     return value
+
+
+def input_manifest(case_dir: Path) -> Dict[str, str]:
+    return case_manifest(case_dir)
 
 
 def queue_and_spawn(
@@ -62,8 +69,12 @@ def queue_and_spawn(
     compile_allowed: bool,
     solver_library: str,
     primary_run_script: str = "",
+    task_policy: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    command = validate_run_command(command, primary_run_script)
+    command = validate_run_command(command, primary_run_script or load_config(case_dir)["primary_run_script"])
+    failures = check_preflight(case_dir, (task_policy or {}).get("solver_artifact_id", ""))
+    if failures:
+        raise ValueError(" ".join(failures))
     store = RunStore(case_dir)
     run = store.create(
         task_id,
@@ -75,6 +86,8 @@ def queue_and_spawn(
         model,
         compile_allowed,
         solver_library,
+        task_policy=task_policy,
+        input_manifest=input_manifest(case_dir),
     )
     try:
         spawn_watcher(case_dir, run["run_id"])
@@ -124,6 +137,27 @@ def monitor_run(
     poll_seconds: float = 5.0,
     invoke_handler: bool = True,
 ) -> Dict[str, Any]:
+    # Held across start, monitoring and terminal handling. Duplicate recovery
+    # workers leave without touching the owner's PID or run status.
+    store = RunStore(case_dir)
+    store.get(run_id)  # Validate ID before constructing a lock filename.
+    lock_path = case_paths(case_dir)["runtime"] / f"watch-{uuid_safe(run_id)}.lock"
+    with lock_path.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return store.get(run_id)
+        return _monitor_owned(case_dir, run_id, poll_seconds, invoke_handler)
+
+
+def uuid_safe(run_id: str) -> str:
+    import uuid
+    return str(uuid.UUID(run_id))
+
+
+def _monitor_owned(
+    case_dir: Path, run_id: str, poll_seconds: float, invoke_handler: bool,
+) -> Dict[str, Any]:
     store = RunStore(case_dir)
     run = store.get(run_id)
     store.update(
@@ -132,8 +166,17 @@ def monitor_run(
         watcher_start_ticks=process_start_ticks(os.getpid()),
     )
     child: Optional[subprocess.Popen[Any]] = None
+    if run["status"] == "stop_requested" and not run.get("pid"):
+        store.update(run_id, status="stopped", ended_at=now_iso(), termination_reason="用户在启动前停止。")
+        return _handle(case_dir, run_id, invoke_handler)
     if run["status"] == "queued":
-        child = _start_child(case_dir, store, run)
+        try:
+            child = _start_child(case_dir, store, run)
+        except (OSError, ValueError, RuntimeError) as exc:
+            status = "stopped" if store.get(run_id)["status"] == "stop_requested" else "failed"
+            store.update(run_id, status=status, ended_at=now_iso(),
+                         termination_reason=f"启动前检查或启动失败：{exc}")
+            return _handle(case_dir, run_id, invoke_handler)
         run = store.get(run_id)
     elif run["status"] not in ACTIVE_STATES:
         return _handle(case_dir, run_id, invoke_handler)
@@ -290,6 +333,17 @@ def recover_active(case_dir: Path) -> Dict[str, int]:
 def _start_child(
     case_dir: Path, store: RunStore, run: Dict[str, Any]
 ) -> subprocess.Popen[Any]:
+    config = load_config(case_dir)
+    command = validate_run_command(run["command"], config["primary_run_script"])
+    if run["input_manifest"] and input_manifest(case_dir) != run["input_manifest"]:
+        raise ValueError("算例输入或脚本在批准后发生变化，必须重新审核。")
+    artifact_id = run["task_policy"].get("solver_artifact_id", "")
+    failures = check_preflight(case_dir, artifact_id)
+    if failures:
+        raise ValueError(" ".join(failures))
+    if artifact_id:
+        from .solver_registry import verify_artifact
+        verify_artifact(Path(config["solver_library"]), artifact_id)
     log_path = case_dir / run["log_path"]
     log_path.parent.mkdir(exist_ok=True)
     stream = log_path.open("a", encoding="utf-8")
@@ -308,26 +362,41 @@ def _start_child(
             ],
         }
     )
-    child = subprocess.Popen(
-        ["/bin/bash", "-lc", run["command"]],
-        cwd=case_dir,
-        stdin=subprocess.DEVNULL,
-        stdout=stream,
-        stderr=subprocess.STDOUT,
-        env=environment,
-        start_new_session=True,
-        close_fds=True,
-    )
-    stream.close()
-    store.update(
-        run["run_id"],
-        status="running",
-        pid=child.pid,
-        pgid=os.getpgid(child.pid),
-        process_start_ticks=process_start_ticks(child.pid),
-        started_at=now_iso(),
-        heartbeat_at=now_iso(),
-    )
+    try:
+        child = subprocess.Popen(
+            [sys.executable, "-m", "openfoam_team.launch_worker", *shlex.split(command)],
+            cwd=case_dir,
+            stdin=subprocess.PIPE,
+            stdout=stream,
+            stderr=subprocess.STDOUT,
+            env=environment,
+            start_new_session=True,
+            close_fds=True,
+        )
+    finally:
+        stream.close()
+    try:
+        claimed = store.update(
+            run["run_id"],
+            status="running",
+            expected_status="queued",
+            pid=child.pid,
+            pgid=os.getpgid(child.pid),
+            process_start_ticks=process_start_ticks(child.pid),
+            started_at=now_iso(),
+            heartbeat_at=now_iso(),
+        )
+        if not claimed:
+            raise RuntimeError("计算启动前状态已变化，取消启动。")
+        # The child cannot execute the script before its identity is durable.
+        child.stdin.write(b"START\n")
+        child.stdin.flush()
+    except BaseException:
+        child.terminate()
+        child.wait()
+        raise
+    finally:
+        child.stdin.close()
     return child
 
 

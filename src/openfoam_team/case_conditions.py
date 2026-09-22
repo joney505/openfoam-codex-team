@@ -207,6 +207,9 @@ def enforce_case_conditions_contract(
             "本轮修改了工况相关文件，但 files_changed 未包含同步更新的 "
             f"{CASE_CONDITIONS_RELATIVE}"
         )
+    path = case_dir / CASE_CONDITIONS_RELATIVE
+    if path.is_file() and "| 文档状态 | 待建立 |" in path.read_text(encoding="utf-8"):
+        errors.append("工况文档仍为初始化模板，必须填写实际工况及确认状态。")
     if not errors:
         return result
     blocked = {

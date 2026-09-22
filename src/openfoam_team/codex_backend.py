@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from .storage import case_paths, load_config
+from .agent_process import run_agent
 
 
 class CodexInvocationError(RuntimeError):
@@ -105,7 +106,7 @@ class CodexCliBackend:
         paths["workflow_log"].mkdir(parents=True, exist_ok=True)
         sandbox = (
             "read-only"
-            if read_only or role in {"analyzer", "reader"}
+            if read_only or role in {"analyzer", "reader", "runner"}
             else "workspace-write"
         )
         command = [
@@ -141,15 +142,22 @@ class CodexCliBackend:
             output_index = attempt_command.index("--output-last-message") + 1
             attempt_command[output_index] = str(output_path)
             with trace_path.open("w", encoding="utf-8") as trace:
-                process = subprocess.run(
-                    attempt_command,
-                    input=prompt,
-                    text=True,
-                    stdout=trace,
-                    stderr=subprocess.PIPE,
-                    env=environment,
-                    check=False,
-                )
+                try:
+                    process = run_agent(
+                        attempt_command,
+                        input=prompt,
+                        text=True,
+                        stdout=trace,
+                        stderr=subprocess.PIPE,
+                        env=environment,
+                        check=False,
+                        timeout=int(config.get("agent_timeout_seconds", 1800)),
+                    )
+                except subprocess.TimeoutExpired as exc:
+                    raise CodexInvocationError(
+                        f"{role} 超过 Agent 调用时限；不自动重试，请检查 trace。",
+                        attempts=attempt,
+                    ) from exc
             if process.returncode == 0:
                 try:
                     result = json.loads(output_path.read_text(encoding="utf-8"))
@@ -190,7 +198,7 @@ class CodexCliBackend:
             )
             if not retryable:
                 reason = (
-                    "检测到命令执行记录，为避免重复修改文件而禁止自动重试"
+                    "检测到命令执行记录或其他工具副作用，为避免重复修改文件而禁止自动重试"
                     if trace_has_command
                     else (
                         f"trace 记录了确定性请求错误：{trace_error}"
@@ -241,10 +249,19 @@ def _trace_has_command_execution(trace_path: Path) -> bool:
         try:
             event = json.loads(line)
         except json.JSONDecodeError:
-            if "command_execution" in line:
-                return True
-            continue
-        if (event.get("item") or {}).get("type") == "command_execution":
+            return True
+        if not isinstance(event, dict):
+            return True
+        if event.get("type") not in {
+            None, "thread.started", "turn.started", "turn.completed", "turn.failed",
+            "error", "item.started", "item.updated", "item.completed",
+        }:
+            return True
+        item = event.get("item")
+        if item is not None and (
+            not isinstance(item, dict)
+            or item.get("type") not in {"reasoning", "agent_message", "todo_list", "error"}
+        ):
             return True
     return False
 

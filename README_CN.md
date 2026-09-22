@@ -1,5 +1,8 @@
 # OpenFOAM Codex 五 Agent 工作流
 
+2026-09-22 可靠性更新：runner 改为严格只读，新增生产前 `preflight`，并修复并发启动、
+恢复策略、产物版本核验和时间步回滚。升级与验证边界见 [可靠性说明](docs/reliability.md)。
+
 面向 WSL2/Linux 的 LangGraph 1.x OpenFOAM 工作流。五个 Codex Agent 按权限分工，计算由独立
 watcher 运行和监控；正常完成、失败、超时、人工停止或进程丢失后，工作流都会唤醒 analyzer。
 
@@ -356,7 +359,7 @@ TIMESTEP_APPLY=false
 CASE/
 ├── log/                    # 原生 OpenFOAM 求解、网格和后处理日志
 │   └── workflow/           # submission、编译、smoke、字典和 Agent 辅助日志
-├── localSolver/            # 仅允许本地自定义求解器/运行时库源码和二进制
+├── localSolver/            # 旧版遗留目录；新产物使用父目录共享 localSolver
 └── task/
     ├── events.jsonl        # Agent 机器通信
     ├── evidence/           # reader 与终态求解日志的有界机器证据包

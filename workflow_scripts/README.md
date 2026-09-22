@@ -28,12 +28,15 @@ nano workflow.local.conf
 `RUN_SCRIPT`（生产计算）、`MESH_SCRIPT`（按当前算例生成网格并执行 `checkMesh`）和
 `CLEAN_SCRIPT`（清除可再生成结果并保留基础算例）。writer 必须使用这些确切名称，不能另起
 替代脚本。三个脚本都必须具有执行权限；生产和网格脚本必须包含当前算例可执行的真实流程；只有清理脚本允许采用通用安全
-逻辑。`RUN_SCRIPT` 自动加入 runner 可编辑白名单，后两个脚本对 runner 始终只读且禁止
-启动；不要把它们填入 `RUNNER_SCRIPTS`。修改任一名称后运行 `./initialize.sh`。
+逻辑。runner 对所有文件严格只读；只允许请求启动 `RUN_SCRIPT`，发现问题交回 writer。
+`RUNNER_SCRIPTS` 仅保留旧配置兼容用途，不再授予修改权限。修改任一入口名称后运行 `./initialize.sh`。
 项目自测 `./test_project.sh` 不依赖这些算例路径。
 
 writer 交接前必须在算例根目录执行 `openfoam-team script-check --case .`。该命令与编排器交接
 门控使用同一实现，会一次报告全部缺失项；不得用自建 `grep`/`rg` 关键字检查代替。
+随后执行 `openfoam-team preflight --case .`，取得与当前输入匹配的字典、网格和独立 smoke
+证据。其时限默认每条命令 120 秒；支持 `--timeout`、`--steps` 及 `--solver-artifact-id`。
+失败记录和副本保留供诊断，成功后仅保留报告与日志。详细限制见 [可靠性说明](../docs/reliability.md)。
 
 reader 默认关闭。只有本次任务确实需要资料分析时设置：
 

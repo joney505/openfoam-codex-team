@@ -25,7 +25,8 @@ def prune_workflow_logs(
     """Bound auxiliary logs only; native OpenFOAM logs are never deleted here."""
     root = workflow_log_dir(case_dir)
     files = sorted(
-        (path for path in root.iterdir() if path.is_file() and not path.is_symlink()),
+        (path for path in root.iterdir() if path.is_file() and not path.is_symlink()
+         and not path.name.startswith("preflight-")),
         key=lambda path: path.stat().st_mtime_ns,
         reverse=True,
     )

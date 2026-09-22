@@ -1,7 +1,7 @@
 [project]
 name = "openfoam-codex-team"
 version = "0.4.0"
-description = "LangGraph 1.x orchestration for four role-scoped Codex CLI agents"
+description = "LangGraph 1.x orchestration for five role-scoped Codex CLI agents"
 requires-python = ">=3.10,<3.14"
 dependencies = [
   "langgraph>=1.0,<2",

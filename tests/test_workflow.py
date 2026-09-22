@@ -82,6 +82,23 @@ from openfoam_team.workflow import (
     plan_reader_entry,
     resolve_entry_agent,
 )
+from openfoam_team.validation import case_manifest
+from openfoam_team.solver_registry import environment_identity
+from openfoam_team.guard import _digest
+
+
+def record_preflight_fixture(case):
+    """Synthetic evidence for graph unit tests; real commands are integration-tested."""
+    checks = {}
+    for name in ("dictionaries", "mesh", "smoke"):
+        log = case / "log" / "workflow" / f"preflight-{name}.log"
+        log.write_text("unit-test evidence\n")
+        checks[name] = {"passed": True, "log": str(log.relative_to(case)), "sha256": _digest(log)}
+    report = case / "task" / "validation" / "preflight.json"
+    report.parent.mkdir(exist_ok=True)
+    report.write_text(json.dumps({"schema": "openfoam-preflight/v1", "status": "passed",
+                                  "environment": environment_identity(), "checks": checks,
+                                  "inputs": case_manifest(case)}))
 
 
 def result(status, summary):
@@ -102,6 +119,9 @@ def result(status, summary):
 
 
 def write_contract_scripts(case_dir, run_body="pimpleFoam"):
+    document = case_dir / "task" / "case_conditions.md"
+    if document.is_file():
+        document.write_text(document.read_text().replace("| 文档状态 | 待建立 |", "| 文档状态 | 测试夹具 |"))
     (case_dir / "run_case.sh").write_text(
         "#!/usr/bin/env bash\nset -euo pipefail\n"
         "mkdir -p log\n"
@@ -141,6 +161,7 @@ def write_contract_scripts(case_dir, run_body="pimpleFoam"):
     )
     for name in ("run_case.sh", "validate_mesh.sh", "clean_case.sh"):
         (case_dir / name).chmod(0o755)
+    record_preflight_fixture(case_dir)
 
 
 class FakeBackend:
@@ -392,6 +413,8 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn("task/case_conditions.md", blocked["details"][0])
 
             value["files_changed"].append("task/case_conditions.md")
+            document = case / "task" / "case_conditions.md"
+            document.write_text(document.read_text().replace("| 文档状态 | 待建立 |", "| 文档状态 | 已核对 |"))
             approved = enforce_case_conditions_contract(case, value)
             self.assertEqual(approved["status"], "ready_for_run")
 
@@ -560,7 +583,7 @@ class WorkflowTests(unittest.TestCase):
                 return subprocess.CompletedProcess(command, 0, stderr="")
 
             backend = CodexCliBackend(schema)
-            with patch("openfoam_team.codex_backend.subprocess.run", fake_run), patch(
+            with patch("openfoam_team.codex_backend.run_agent", fake_run), patch(
                 "openfoam_team.codex_backend.time.sleep"
             ) as sleep:
                 value = backend.invoke("coder", case, "test")
@@ -598,7 +621,7 @@ class WorkflowTests(unittest.TestCase):
 
             backend = CodexCliBackend(schema)
             with patch(
-                "openfoam_team.codex_backend.subprocess.run", side_effect=fake_run
+                "openfoam_team.codex_backend.run_agent", side_effect=fake_run
             ) as run:
                 with self.assertRaisesRegex(
                     CodexInvocationError, "检测到命令执行记录"
@@ -617,7 +640,7 @@ class WorkflowTests(unittest.TestCase):
             )
             backend = CodexCliBackend(schema)
             with patch(
-                "openfoam_team.codex_backend.subprocess.run", return_value=process
+                "openfoam_team.codex_backend.run_agent", return_value=process
             ) as run:
                 with self.assertRaisesRegex(
                     CodexInvocationError, "不属于允许自动重试"
@@ -657,7 +680,7 @@ class WorkflowTests(unittest.TestCase):
 
             backend = CodexCliBackend(schema)
             with patch(
-                "openfoam_team.codex_backend.subprocess.run", side_effect=fake_run
+                "openfoam_team.codex_backend.run_agent", side_effect=fake_run
             ) as run, patch("openfoam_team.codex_backend.time.sleep") as sleep:
                 with self.assertRaisesRegex(
                     CodexInvocationError, "trace 记录了确定性请求错误"
@@ -687,7 +710,7 @@ class WorkflowTests(unittest.TestCase):
             )
             backend = CodexCliBackend(schema)
             with patch(
-                "openfoam_team.codex_backend.subprocess.run", return_value=process
+                "openfoam_team.codex_backend.run_agent", return_value=process
             ) as run, patch("openfoam_team.codex_backend.time.sleep"):
                 with self.assertRaisesRegex(CodexInvocationError, "2 次尝试") as caught:
                     backend.invoke("reader", case, "test")
@@ -713,7 +736,7 @@ class WorkflowTests(unittest.TestCase):
             )
             backend = CodexCliBackend(schema)
             with patch(
-                "openfoam_team.codex_backend.subprocess.run", return_value=process
+                "openfoam_team.codex_backend.run_agent", return_value=process
             ) as run, patch("openfoam_team.codex_backend.time.sleep") as sleep:
                 with self.assertRaisesRegex(CodexInvocationError, "1 次尝试"):
                     backend.invoke("coder", case, "test")
@@ -1554,8 +1577,8 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(
                 config["runner_editable_scripts"], ["Allrun", "helper.sh"]
             )
-            self.assertEqual(validate_run_command("bash Allrun", "Allrun"), "bash Allrun")
-            self.assertEqual(validate_run_command("./Allrun", "Allrun"), "./Allrun")
+            self.assertEqual(validate_run_command("bash Allrun", "Allrun"), "/bin/bash ./Allrun")
+            self.assertEqual(validate_run_command("./Allrun", "Allrun"), "/bin/bash ./Allrun")
             with self.assertRaisesRegex(ValueError, "configured primary script"):
                 validate_run_command("bash helper.sh", "Allrun")
             with self.assertRaisesRegex(ValueError, "configured primary script"):
@@ -1906,7 +1929,7 @@ class WorkflowTests(unittest.TestCase):
             ]
             runner_event = next(item for item in events if item["from"] == "runner")
             self.assertEqual(runner_event["status"], "issue")
-            self.assertIn("语法检查失败", runner_event["summary"])
+            self.assertIn("越权文件修改", runner_event["summary"])
             self.assertEqual(RunStore(case).list(), [])
 
     def test_user_timeout_overrides_agent_timeout(self):
@@ -2044,7 +2067,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(final["last_status"], "launch_requested")
             runs = RunStore(case).list()
             self.assertEqual(len(runs), 1)
-            self.assertEqual(runs[0]["command"], "bash run_case.sh")
+            self.assertEqual(runs[0]["command"], "/bin/bash ./run_case.sh")
 
     def test_terminal_run_wakes_analyzer_once(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -2071,23 +2094,30 @@ class WorkflowTests(unittest.TestCase):
             case = Path(temp)
             initialize_case(case, [])
             store = RunStore(case)
-            success = store.create("t1", "test", "true", 0, 2, 0, None)
+            script = case / "run_case.sh"
+            script.write_text("#!/bin/bash\ntrue\n")
+            record_preflight_fixture(case)
+            success = store.create("t1", "test", "bash run_case.sh", 0, 2, 0, None)
             result_success = monitor_run(
                 case, success["run_id"], poll_seconds=0.01, invoke_handler=False
             )
             self.assertEqual(result_success["status"], "completed")
             self.assertEqual(result_success["exit_code"], 0)
-            failed = store.create("t2", "test", "exit 7", 0, 2, 0, None)
+            script.write_text("#!/bin/bash\nexit 7\n")
+            record_preflight_fixture(case)
+            failed = store.create("t2", "test", "bash run_case.sh", 0, 2, 0, None)
             result_failed = monitor_run(
                 case, failed["run_id"], poll_seconds=0.01, invoke_handler=False
             )
             self.assertEqual(result_failed["status"], "failed")
             self.assertEqual(result_failed["exit_code"], 7)
+            script.write_text('printf "%s|%s|%s\\n" "$OPENFOAM_TEAM_MANAGED" '
+                              '"$OPENFOAM_TEAM_RUN_ID" "$OPENFOAM_TEAM_LOG_PATH"')
+            record_preflight_fixture(case)
             managed = store.create(
                 "t3",
                 "test",
-                'printf "%s|%s|%s\\n" "$OPENFOAM_TEAM_MANAGED" '
-                '"$OPENFOAM_TEAM_RUN_ID" "$OPENFOAM_TEAM_LOG_PATH"',
+                'bash run_case.sh',
                 0,
                 2,
                 0,
@@ -2108,7 +2138,9 @@ class WorkflowTests(unittest.TestCase):
             case = Path(temp)
             initialize_case(case, [], "/bin/true")
             store = RunStore(case)
-            run = store.create("t", "test", "sleep 3", 1, 2, 0, None)
+            (case / "run_case.sh").write_text("#!/bin/bash\nsleep 3\n")
+            record_preflight_fixture(case)
+            run = store.create("t", "test", "bash run_case.sh", 1, 2, 0, None)
             result_timeout = monitor_run(
                 case, run["run_id"], poll_seconds=0.02, invoke_handler=False
             )

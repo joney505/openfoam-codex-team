@@ -37,6 +37,9 @@ from .storage import (
     validate_reader_directories,
 )
 from .watcher import queue_and_spawn
+from .resources import schema_path as packaged_schema_path
+from .locking import serialized_case
+from .validation import check_preflight, case_manifest
 
 
 class WorkflowState(TypedDict):
@@ -205,7 +208,7 @@ def enforce_script_contracts(
     if result.get("status") != expected_status:
         return result
     required = [(primary_run_script, "主运行脚本")]
-    if role == "writer":
+    if role in {"writer", "runner"}:
         required.extend(
             [
                 (mesh_validation_script, "网格验证脚本"),
@@ -220,7 +223,7 @@ def enforce_script_contracts(
         ),
         "",
     )
-    if not failure and role == "writer":
+    if not failure:
         run_text = (case_dir / primary_run_script).read_text(
             encoding="utf-8", errors="replace"
         )
@@ -576,10 +579,13 @@ def build_workflow(
         )
         guard: Optional[RunnerGuard] = None
         solver_guard: Optional[SolverSourceGuard] = None
+        inputs_before = case_manifest(case_dir) if role == "writer" else {}
+        conditions_path = case_dir / "task" / "case_conditions.md"
+        conditions_before = conditions_path.read_bytes() if role == "writer" and conditions_path.is_file() else b""
         if role == "runner":
             guard = RunnerGuard(
                 case_dir,
-                config["runner_editable_scripts"],
+                [],
                 [],
             )
             guard.capture()
@@ -684,6 +690,17 @@ def build_workflow(
                 config["reconstruct_policy"],
             )
             result = enforce_case_conditions_contract(case_dir, result)
+            if result.get("status") == "ready_for_run":
+                after = case_manifest(case_dir)
+                changed = {key for key in inputs_before.keys() | after.keys()
+                           if inputs_before.get(key) != after.get(key)}
+                condition_changes = [key for key in changed if key == "simulation_spec.json"
+                                     or key.startswith(("0/", "0.orig/", "constant/", "system/"))]
+                failures = check_preflight(case_dir, state.get("solver_artifact_id", ""))
+                if condition_changes and conditions_path.read_bytes() == conditions_before:
+                    failures.append("实际工况输入已变化，但工况文档内容未更新。")
+                if failures:
+                    result = empty_result("blocked", "生产准入失败：" + " ".join(failures))
         elif role == "coder":
             result = enforce_coder_policy(
                 case_dir,
@@ -780,6 +797,14 @@ def build_workflow(
                     compile_allowed=state["compile_allowed"],
                     solver_library=config["solver_library"],
                     primary_run_script=config["primary_run_script"],
+                    task_policy={
+                        key: state.get(key, default)
+                        for key, default in (
+                            ("coder_mode", "auto"), ("solver_artifact_id", ""),
+                            ("coder_calls", 0), ("reader_calls", 0),
+                            ("reader_directories", []),
+                        )
+                    },
                 )
                 run_id = run["run_id"]
                 result["summary"] += f" 后台 watcher 已接管，run_id={run_id}。"
@@ -809,6 +834,9 @@ def build_workflow(
             result["status"] = "blocked"
             result["summary"] = "当前任务需要本地求解器，但 CODER_MODE=disabled。"
             result["next_request"] = "启用 coder 后重新提交，或选择满足能力的原生求解器。"
+        if role == "analyzer" and state.get("last_status") == "compute_stopped":
+            destination = "human"
+            result["next_request"] = "计算由人类停止；分析后等待新任务，不自动修改或重启。"
         if cycle >= state["max_cycles"] and destination not in {"watcher", "human"}:
             destination = "human"
             result["next_request"] = "已达到最大分析循环次数，需要人类检查后重新提交。"
@@ -885,6 +913,11 @@ def build_workflow(
             "result_summary": result["summary"],
             "run_id": run_id,
             "coder_calls": coder_calls,
+            "solver_artifact_id": (
+                result["solver_manifest"]["artifact_id"]
+                if role == "coder" and result.get("status") == "solver_ready"
+                else state.get("solver_artifact_id", "")
+            ),
             "reader_calls": reader_calls,
             "reader_parsed_files": parsed_files,
             "reader_request": (
@@ -1006,6 +1039,7 @@ def submit(
     entry_agent: str = "auto",
     coder_mode: str = "auto",
     solver_artifact_id: str = "",
+    allow_active_run: bool = False,
 ) -> WorkflowState:
     task_id = task_id or str(uuid.uuid4())
     config = load_config(case_dir)
@@ -1091,6 +1125,7 @@ def submit(
         backend,
         entry_point=entry_agent,
         recursion_limit=max_cycles * 6 + 6,
+        allow_active_run=allow_active_run,
     )
 
 
@@ -1223,19 +1258,17 @@ def continue_after_run(
             "run_timeout": run["timeout_seconds"],
             "compile_allowed": bool(run["compile_allowed"]),
             "solver_library": load_config(case_dir)["solver_library"],
-            "coder_mode": "auto",
-            "solver_artifact_id": "",
-            "coder_calls": 0,
-            "reader_directories": reader_directories,
+            "coder_mode": run["task_policy"].get("coder_mode", "disabled"),
+            "solver_artifact_id": run["task_policy"].get("solver_artifact_id", ""),
+            "coder_calls": run["task_policy"].get("coder_calls", run["max_cycles"]),
+            "reader_directories": run["task_policy"].get("reader_directories", reader_directories),
             "reader_request": "",
             "reader_return_to": "analyzer",
             "reader_requester": "analyzer",
-            "reader_calls": 0,
+            "reader_calls": run["task_policy"].get("reader_calls", run["max_cycles"]),
             "reader_parsed_files": [],
         }
-        schema = (
-            Path(__file__).resolve().parents[2] / "schemas" / "agent_result.schema.json"
-        )
+        schema = packaged_schema_path("agent_result")
         if backend is None:
             backend = CodexCliBackend(schema_path=schema, model=run["model"])
         result = _invoke_persistent(
@@ -1253,6 +1286,7 @@ def continue_after_run(
         raise
 
 
+@serialized_case
 def _invoke_persistent(
     case_dir: Path,
     thread_id: str,
@@ -1260,10 +1294,12 @@ def _invoke_persistent(
     backend: CodexCliBackend,
     entry_point: str,
     recursion_limit: int,
+    allow_active_run: bool = False,
 ) -> WorkflowState:
     # Initialize/migrate the independent run database before the checkpoint
     # connection is held for the duration of graph execution.
-    RunStore(case_dir)
+    if RunStore(case_dir).list(active_only=True) and not allow_active_run:
+        raise RuntimeError("存在活动计算，拒绝启动可能修改算例的工作流。")
     connection = sqlite3.connect(
         case_paths(case_dir)["database"], timeout=30, check_same_thread=False
     )

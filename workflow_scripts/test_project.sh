@@ -24,6 +24,7 @@ done
 "$PYTHON_COMMAND" -m compileall -q src tests
 "$PYTHON_COMMAND" -m json.tool schemas/agent_result.schema.json >/dev/null
 "$PYTHON_COMMAND" -m json.tool schemas/timestep_result.schema.json >/dev/null
+"$PYTHON_COMMAND" -m json.tool schemas/force_coeffs_discovery.schema.json >/dev/null
 
 MODE_TEST_DIR=$(mktemp -d)
 trap 'rm -rf "$MODE_TEST_DIR"' EXIT

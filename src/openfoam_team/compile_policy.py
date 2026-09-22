@@ -6,6 +6,7 @@ import shutil
 import uuid
 from pathlib import Path
 from typing import Any, Dict, Iterable, List
+from .guard import _digest, _is_time_dir
 
 COMPILE_COMMAND = re.compile(
     r"(?:^|[;&|()\n]|\b(?:bash|sh)\s+-[A-Za-z]*c\s+['\"])\s*"
@@ -34,13 +35,16 @@ class SolverSourceGuard:
         self.backup = (
             self.case_dir / "task" / ".runtime" / f"solver-guard-{uuid.uuid4()}"
         )
-        self.before: dict[str, bytes] = {}
+        self.before: dict[str, str] = {}
 
     def capture(self) -> None:
         self.backup.mkdir(parents=True)
         for path in self._protected_files():
             relative = path.relative_to(self.case_dir).as_posix()
-            self.before[relative] = path.read_bytes()
+            self.before[relative] = _digest(path)
+            backup = self.backup / relative
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, backup)
 
     def restore_violations(self) -> List[str]:
         violations: List[str] = []
@@ -48,12 +52,12 @@ class SolverSourceGuard:
             path.relative_to(self.case_dir).as_posix(): path
             for path in self._protected_files()
         }
-        for relative, content in self.before.items():
+        for relative, digest in self.before.items():
             path = self.case_dir / relative
-            if relative not in current or path.read_bytes() != content:
+            if relative not in current or _digest(path) != digest:
                 violations.append(relative)
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(content)
+                shutil.copy2(self.backup / relative, path)
         for relative, path in current.items():
             if relative not in self.before:
                 violations.append(relative)
@@ -63,7 +67,7 @@ class SolverSourceGuard:
 
     def _protected_files(self) -> List[Path]:
         protected: List[Path] = []
-        for path in self.case_dir.rglob("*"):
+        for path in self._source_candidates():
             if not path.is_file():
                 continue
             relative = path.relative_to(self.case_dir)
@@ -78,6 +82,16 @@ class SolverSourceGuard:
             ):
                 protected.append(path)
         return protected
+
+    def _source_candidates(self):
+        for current, directories, files in os.walk(self.case_dir, followlinks=False):
+            if Path(current) == self.case_dir:
+                directories[:] = [name for name in directories
+                                  if name not in {"task", "log", "postProcessing"}
+                                  and not name.startswith("processor")
+                                  and (name == "0" or not _is_time_dir(name))]
+            for name in files:
+                yield Path(current) / name
 
 
 def enforce_coder_policy(

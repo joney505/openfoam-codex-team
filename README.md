@@ -74,9 +74,13 @@ writer 准备好三个固定脚本后，使用编排器自身的契约检查器�
 
 ```bash
 openfoam-team script-check --case /absolute/path/to/CASE
+openfoam-team preflight --case /absolute/path/to/CASE
 ```
 
-该命令一次列出全部脚本问题；返回 0 后才允许交给 runner。
+脚本检查一次列出全部问题；随后 preflight 在独立副本执行字典、网格和有界串行 smoke
+检查。两者通过后才允许交给只读 runner。任何输入、网格或脚本变化都会使验证失效。
+preflight 仅证明数值启动检查通过；工程结论仍需要按算例进行收敛、守恒、独立性和基准验证。
+本轮可靠性修复、迁移说明和验证范围见 [可靠性说明](docs/reliability.md)。
 
 ## 可选多核基准
 
