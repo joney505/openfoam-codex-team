@@ -192,7 +192,7 @@ ranks 可通过同名 `PARALLEL_BENCHMARK_*` 环境变量在执行时覆盖。
 脚本生成临时三维 `blockMesh + simpleFoam` 标准算例，测试串行以及多个 MPI ranks，每个配置先预热再
 重复计时。完成后在项目根目录 `performance_profile/` 写入 `parallel_profile.json`、中文
 `parallel_profile.md` 和 `logs/`。失败不会替换已有机器报告；成功的新测试会替换旧报告。
-机器允许时，候选核数固定包含 6 ranks。默认还会用 `taskset` 对每个可用逻辑 CPU 执行短负载，
+候选核数根据可用 CPU、物理核心数和最大 ranks 自动生成。默认还会用 `taskset` 对每个可用逻辑 CPU 执行短负载，
 生成平均值为 1.0 的相对计算权重和优先 CPU 顺序；该结果用于亲和性参考，不会自动写入网格分区。
 报告同时给出各候选 ranks 的整数 `processorWeights` 候选及 rank-to-CPU 顺序，但必须核对当前
 OpenFOAM 版本和 MPI 绑核方式后才能人工采用。

@@ -388,8 +388,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(selected["fastest_ranks"], 8)
         self.assertEqual(selected["resource_efficient_ranks"], 4)
 
-    def test_parallel_benchmark_always_includes_six_and_normalizes_core_weights(self):
-        self.assertEqual(rank_candidates(8, 4), [1, 2, 4, 6, 8])
+    def test_parallel_benchmark_uses_general_rank_candidates_and_normalizes_core_weights(self):
+        self.assertEqual(rank_candidates(8, 4), [1, 2, 4, 8])
         value = core_compute_weights({0: [10.0, 10.0], 1: [20.0, 20.0]})
         self.assertEqual(value["preferred_cpu_order"], [0, 1])
         self.assertAlmostEqual(

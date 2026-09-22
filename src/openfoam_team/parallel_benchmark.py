@@ -29,8 +29,6 @@ def rank_candidates(max_ranks: int, physical_cores: int) -> list[int]:
         rank *= 2
     if 1 < physical_cores <= max_ranks:
         values.add(physical_cores)
-    if max_ranks >= 6:
-        values.add(6)
     values.add(max_ranks)
     return sorted(values)
 

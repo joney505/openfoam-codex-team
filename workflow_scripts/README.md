@@ -226,7 +226,7 @@ PARALLEL_BENCHMARK_MAX_RANKS=0
 
 `PARALLEL_BENCHMARK_MAX_RANKS=0` 表示测试到当前进程可用的逻辑 CPU 数。较大机器可先设置较小上限，
 控制测试成本。在项目根目录人工执行 `./benchmark_parallel.sh` 后，脚本构建临时三维标准算例，依次运行串行和
-候选 MPI ranks（只要环境允许便固定包含 `6 ranks`），计算中位耗时、加速比、并行效率、最快配置及
+候选 MPI ranks 根据可用 CPU、物理核心数和最大 ranks 自动生成，计算中位耗时、加速比、并行效率、最快配置及
 资源效率配置。启用核心权重时，脚本还以 `taskset` 将短负载轮流绑定到每个当前可用逻辑 CPU，按
 吞吐量生成平均值为 1.0 的相对计算权重、优先 CPU 顺序和异构提示。输出固定为：
 
