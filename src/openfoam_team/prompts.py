@@ -35,6 +35,8 @@ reader 获准读取的目录：{reader_directories}
 本轮 MinerU/回退解析结果：{reader_parsed_files}
 本轮原始材料与解析结果映射：{reader_source_map}
 完整生产计算重构策略：{reconstruct_policy}
+当前机器 MPI 性能报告（仅供建议，不得视为强制核数）：
+{parallel_profile}
 本任务已有机器事件：
 {events}
 """.strip()
@@ -65,6 +67,7 @@ ROLE_PROMPTS = {
 21. 当前重构策略为 `{reconstruct_policy}`。latest 使用 `reconstructPar -latestTime -newTimes`，all 使用 `reconstructPar -newTimes`，none 明确记录 skipped。串行计算明确记录 skipped。processor 已到 endTime 而根目录尚未重构时跳过求解并执行重构；根目录最新完整时间已存在时跳过，若同名根时间不完整或与 processor 冲突则拒绝覆盖。求解成功但重构失败必须非零退出并标记 reconstruct failed。
 22. 必须维护固定的人类可读工况文档 `task/case_conditions.md`。首次建例以及修改 `0/`、`0.orig/`、`constant/`、`system/` 或 `simulation_spec.json` 时，必须核对实际字典并同步更新对应固定章节，将该文件列入 files_changed。只更新章节正文，不得改名、删改标题、调换章节或追加第二套自由格式说明；资料不足时明确写“待确认”，不得猜测。
 23. 工况文档只保存当前有效值，变更过程由编排器写入 history.md。每个关键参数须给出单位和来源状态，来源状态仅使用“用户指定、文献确定、Agent 推导、默认设置、待确认”；文献参数还须给出文件及页码、章节、图表或公式位置。文档更新应先写同目录临时文件再原子替换。该文档是人类视图，不得以其代替对 `simulation_spec.json` 和实际 OpenFOAM 字典的核对。
+24. 如当前机器 MPI 性能报告可用，只能将其作为与标准 simpleFoam 负载相近时的并行配置参考。必须结合当前网格规模、物理模型、内存和用户资源授权说明是否采用；燃烧、多相、颗粒、动网格、自定义求解器或规模差异较大时应建议实际算例短程 scaling test，不得把报告核数作为强制值。
 """.strip(),
     "coder": """
 职责边界：
@@ -142,6 +145,7 @@ def build_prompt(
     reconstruct_policy: str = "latest",
     solver_catalog: list[dict[str, Any]] | None = None,
     solver_artifact_id: str = "",
+    parallel_profile: Dict[str, Any] | None = None,
 ) -> str:
     compact_events = json.dumps(events[-12:], ensure_ascii=False, indent=2)
     common = COMMON.format(
@@ -163,6 +167,10 @@ def build_prompt(
         reader_parsed_files=json.dumps(reader_parsed_files or [], ensure_ascii=False),
         reader_source_map=json.dumps(reader_source_map or [], ensure_ascii=False),
         reconstruct_policy=reconstruct_policy,
+        parallel_profile=json.dumps(
+            parallel_profile or {"enabled": False, "status": "未启用"},
+            ensure_ascii=False,
+        ),
         chinese_output_requirement=CHINESE_OUTPUT_REQUIREMENT,
     )
     role_text = ROLE_PROMPTS[role].format(

@@ -86,6 +86,8 @@ def initialize_case(
     mineru_max_file_mb: int = 512,
     mineru_max_batch_files: int = 20,
     reconstruct_policy: str = "latest",
+    use_parallel_profile: bool = False,
+    parallel_profile_file: str = "",
 ) -> Dict[str, Path]:
     if not case_dir.is_dir():
         raise ValueError(f"Case directory does not exist: {case_dir}")
@@ -128,6 +130,20 @@ def initialize_case(
         raise ValueError("MinerU retry max delay must cover the initial delay")
     if reconstruct_policy not in {"latest", "all", "none"}:
         raise ValueError("reconstruct policy must be one of: latest, all, none")
+    workflow_scripts = Path(__file__).resolve().parents[2] / "workflow_scripts"
+    profile_path = (
+        Path(parallel_profile_file).expanduser().resolve()
+        if parallel_profile_file
+        else workflow_scripts / "performance_profile" / "parallel_profile.json"
+    )
+    try:
+        profile_path.relative_to(workflow_scripts / "performance_profile")
+    except ValueError as exc:
+        raise ValueError(
+            "parallel profile file must be inside workflow_scripts/performance_profile"
+        ) from exc
+    if profile_path.name != "parallel_profile.json":
+        raise ValueError("parallel profile filename must be parallel_profile.json")
     output_relative = validate_case_relative(mineru_output_dir, "MinerU output directory")
     if output_relative.parts[0] in PROTECTED_CASE_DIRECTORIES:
         raise ValueError("MinerU output directory must not overlap protected directories")
@@ -238,6 +254,8 @@ def initialize_case(
         "mineru_max_file_mb": mineru_max_file_mb,
         "mineru_max_batch_files": mineru_max_batch_files,
         "reconstruct_policy": reconstruct_policy,
+        "use_parallel_profile": use_parallel_profile,
+        "parallel_profile_file": str(profile_path),
         "run_events": "task/runs.jsonl",
         "state_database": "task/workflow.sqlite3",
         "runs_database": "task/runs.sqlite3",

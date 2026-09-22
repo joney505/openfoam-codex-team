@@ -78,6 +78,13 @@ openfoam-team script-check --case /absolute/path/to/CASE
 
 该命令一次列出全部脚本问题；返回 0 后才允许交给 runner。
 
+## 可选多核基准
+
+`workflow_scripts/benchmark_parallel.sh` 会创建临时三维标准算例，扫描串行和多个 MPI ranks，并把
+机器 JSON、中文总结和固定测试日志写入 `workflow_scripts/performance_profile/`。普通工作流默认完全
+不读取结果；在 `workflow.local.conf` 设置 `USE_PARALLEL_PROFILE=true` 后重新执行 `initialize.sh`，
+才会向 Agent 提供压缩建议。报告没有自动过期时间，只在人工重新运行完整基准成功后替换。
+
 ## 共享 LocalSolver
 
 同一算例集合使用一个共享目录：

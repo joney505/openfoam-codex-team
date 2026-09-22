@@ -174,6 +174,24 @@ processor 数量/编号和各 rank 最新时间，证据不完整时拒绝运行
 
 人工运行不会登记 watcher 状态或自动唤醒 analyzer。计算结束后可将日志拉回，再显式设置：
 
+## 可选的单机 MPI 多核性能基准
+
+基准不属于日常任务必需步骤，也不调用 Agent。确认当前 OpenFOAM 环境和配置后执行：
+
+```bash
+cd /path/to/openfoam-codex-team/workflow_scripts
+./benchmark_parallel.sh
+```
+
+脚本生成临时三维 `blockMesh + simpleFoam` 标准算例，测试串行以及多个 MPI ranks，每个配置先预热再
+重复计时。完成后在 `performance_profile/` 写入 `parallel_profile.json`、中文
+`parallel_profile.md` 和 `logs/`。失败不会替换已有机器报告；成功的新测试会替换旧报告。
+
+默认 `USE_PARALLEL_PROFILE=false`，workflow 完全不读取报告。需要用于后续算例时，在
+`workflow.local.conf` 改为 `true` 并执行 `./initialize.sh`。结果长期有效，不按日期自动失效；硬件、
+WSL 资源、OpenFOAM 或 MPI 变化后是否重测由人类决定。报告只代表标准 `simpleFoam` 负载，复杂物理
+或不同规模算例仍应做短程扩展测试。
+
 ```bash
 ANALYZER_LOG_FILE="log/run-direct.log"
 ./analyze_log.sh

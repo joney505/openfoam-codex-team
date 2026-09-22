@@ -198,6 +198,35 @@ CODEX_RETRY_MAX_TOTAL_SECONDS=180
 修改 `0/`、`0.orig/`、`constant/`、`system/`、`simulation_spec.json` 后必须同步更新对应章节；
 缺少同步记录时编排器阻止交接。该文件保存当前有效值，历史过程仍只追加到 `history.md`。
 
+## 可选多核性能基准
+
+默认配置不会读取或运行基准：
+
+```bash
+USE_PARALLEL_PROFILE=false
+PARALLEL_PROFILE_FILE="$WORKFLOW_SCRIPTS_DIR/performance_profile/parallel_profile.json"
+PARALLEL_BENCHMARK_CELLS=1000000
+PARALLEL_BENCHMARK_ITERATIONS=100
+PARALLEL_BENCHMARK_REPETITIONS=3
+PARALLEL_BENCHMARK_MAX_RANKS=0
+```
+
+`PARALLEL_BENCHMARK_MAX_RANKS=0` 表示测试到当前进程可用的逻辑 CPU 数。较大机器可先设置较小上限，
+控制测试成本。人工执行 `./benchmark_parallel.sh` 后，脚本构建临时三维标准算例，依次运行串行和
+候选 MPI ranks，计算中位耗时、加速比、并行效率、最快配置及资源效率配置。输出固定为：
+
+```text
+workflow_scripts/performance_profile/
+├── parallel_profile.json   # workflow 读取的压缩来源
+├── parallel_profile.md     # 人类总结
+└── logs/                   # 当前一轮固定测试日志
+```
+
+测试完全成功后才以 JSON 作为最后提交标记替换旧报告。结果不按日期自动过期，下一次人工完整测试会
+替换它。要让普通任务读取结果，在 `workflow.local.conf` 设置 `USE_PARALLEL_PROFILE=true`，然后执行
+`./initialize.sh`；关闭时不读文件、不增加 Agent 上下文。Agent 只能把结论作为标准 `simpleFoam`
+负载参考，不能强制核数或代替复杂算例的短程 scaling test。
+
 `submit_adjustment.sh` 的首个 Agent 由 `workflow.local.conf` 控制：
 
 ```bash

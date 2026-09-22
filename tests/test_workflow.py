@@ -37,6 +37,8 @@ from openfoam_team.log_policy import prune_workflow_logs
 from openfoam_team.log_analysis import analyze_existing_log, resolve_log_file
 from openfoam_team.lifecycle import resume_workflow, shutdown_workflow
 from openfoam_team.mineru import prepare_reader_materials
+from openfoam_team.parallel_benchmark import rank_candidates, recommendations
+from openfoam_team.parallel_profile import load_parallel_profile
 from openfoam_team.solver_evidence import collect_solver_evidence, write_run_evidence
 from openfoam_team.solver_registry import catalog_summary, register_solver_result
 from openfoam_team.stage_index import write_stage_index
@@ -294,6 +296,53 @@ class FakeForceDiscoveryBackend:
 
 
 class WorkflowTests(unittest.TestCase):
+    def test_parallel_profile_is_opt_in_and_compacted_for_agents(self):
+        with tempfile.TemporaryDirectory() as temp:
+            profile = Path(temp) / "parallel_profile.json"
+            profile.write_text(
+                json.dumps(
+                    {
+                        "schema": "openfoam-parallel-profile/v1",
+                        "status": "completed",
+                        "generated_at": "2026-09-22T10:00:00+08:00",
+                        "scope": "standard",
+                        "hardware": {"logical_cpus_available": 16},
+                        "openfoam": {"WM_PROJECT_VERSION": "10"},
+                        "benchmark": {
+                            "solver": "simpleFoam",
+                            "cells": 1000000,
+                            "iterations": 100,
+                            "repetitions": 3,
+                            "tested_ranks": [1, 2, 4, 8],
+                            "results": [{"large": "must not enter prompt"}],
+                        },
+                        "recommendations": {"resource_efficient_ranks": 8},
+                        "limitations": ["standard workload only"],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            disabled = load_parallel_profile(
+                {"use_parallel_profile": False, "parallel_profile_file": str(profile)}
+            )
+            self.assertFalse(disabled["enabled"])
+            enabled = load_parallel_profile(
+                {"use_parallel_profile": True, "parallel_profile_file": str(profile)}
+            )
+            self.assertEqual(enabled["recommendations"]["resource_efficient_ranks"], 8)
+            self.assertNotIn("results", enabled["benchmark"])
+
+    def test_parallel_benchmark_rank_selection_and_recommendation(self):
+        self.assertEqual(rank_candidates(12, 6), [1, 2, 4, 6, 8, 12])
+        values = [
+            {"status": "completed", "ranks": 1, "cells": 1000, "median_seconds": 100.0},
+            {"status": "completed", "ranks": 4, "cells": 1000, "median_seconds": 30.0},
+            {"status": "completed", "ranks": 8, "cells": 1000, "median_seconds": 28.0},
+        ]
+        selected = recommendations(values)
+        self.assertEqual(selected["fastest_ranks"], 8)
+        self.assertEqual(selected["resource_efficient_ranks"], 4)
+
     def test_case_conditions_template_is_created_and_preserved(self):
         with tempfile.TemporaryDirectory() as temp:
             case = Path(temp) / "case-a"
