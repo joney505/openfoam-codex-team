@@ -177,31 +177,20 @@ processor 数量/编号和各 rank 最新时间，证据不完整时拒绝运行
 
 人工运行不会登记 watcher 状态或自动唤醒 analyzer。计算结束后可将日志拉回，再显式设置：
 
-## 可选的单机 MPI 多核性能基准
+## 可选的 CPU/MPI/OpenFOAM 性能报告
 
-基准不属于日常任务必需步骤，也不调用 Agent。确认当前 OpenFOAM 环境和配置后执行：
+基准测试已独立到 `cpu_openfoam_benchmark` 项目。该项目运行后会在固定的
+`results/agent_report/report.json` 生成 Agent 可读报告，同时保留上级目录中的原始证据。
+本工作流默认不读取；如需参考，在 `workflow.local.conf` 中设置：
 
 ```bash
-cd /path/to/openfoam-codex-team
-./benchmark_parallel.sh
+USE_PERFORMANCE_REPORT=true
+PERFORMANCE_REPORT_DIR="/absolute/path/to/cpu_openfoam_benchmark/results"
+./initialize.sh
 ```
 
-该脚本不读取算例的 `workflow.conf` 或 `workflow.local.conf`；测试规模、重复次数、逐核测试和最大
-ranks 可通过同名 `PARALLEL_BENCHMARK_*` 环境变量在执行时覆盖。
-
-脚本生成临时三维 `blockMesh + simpleFoam` 标准算例，测试串行以及多个 MPI ranks，每个配置先预热再
-重复计时。完成后在项目根目录 `performance_profile/` 写入 `parallel_profile.json`、中文
-`parallel_profile.md` 和 `logs/`。失败不会替换已有机器报告；成功的新测试会替换旧报告。
-候选核数根据可用 CPU、物理核心数和最大 ranks 自动生成。默认还会用 `taskset` 对每个可用逻辑 CPU 执行短负载，
-生成平均值为 1.0 的相对计算权重和优先 CPU 顺序；该结果用于亲和性参考，不会自动写入网格分区。
-报告同时给出各候选 ranks 的整数 `processorWeights` 候选及 rank-to-CPU 顺序，但必须核对当前
-OpenFOAM 版本和 MPI 绑核方式后才能人工采用。
-
-基准脚本和报告不放入 `workflow_scripts/`，复制该目录到新算例时不会产生重复文件。默认
-`USE_PARALLEL_PROFILE=false`，workflow 完全不读取报告。需要用于后续算例时，在
-`workflow.local.conf` 改为 `true` 并执行 `./initialize.sh`。结果长期有效，不按日期自动失效；硬件、
-WSL 资源、OpenFOAM 或 MPI 变化后是否重测由人类决定。报告只代表标准 `simpleFoam` 负载，复杂物理
-或不同规模算例仍应做短程扩展测试。
+报告目录必须是绝对路径。缺失或无效的报告不会阻止工作流；推荐 ranks 仅供规划，必须核对
+`validated_by_openfoam_scaling` 与 `binding_verified`。机器或 MPI 环境变化后应在独立项目重新测试。
 
 ```bash
 ANALYZER_LOG_FILE="log/run-direct.log"

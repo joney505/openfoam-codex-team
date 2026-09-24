@@ -37,13 +37,7 @@ from openfoam_team.log_policy import prune_workflow_logs
 from openfoam_team.log_analysis import analyze_existing_log, resolve_log_file
 from openfoam_team.lifecycle import resume_workflow, shutdown_workflow
 from openfoam_team.mineru import prepare_reader_materials
-from openfoam_team.parallel_benchmark import (
-    core_compute_weights,
-    processor_weight_candidates,
-    rank_candidates,
-    recommendations,
-)
-from openfoam_team.parallel_profile import load_parallel_profile
+from openfoam_team.performance_report import load_performance_report
 from openfoam_team.solver_evidence import collect_solver_evidence, write_run_evidence
 from openfoam_team.solver_registry import catalog_summary, register_solver_result
 from openfoam_team.stage_index import write_stage_index
@@ -322,86 +316,52 @@ class FakeForceDiscoveryBackend:
 
 
 class WorkflowTests(unittest.TestCase):
-    def test_parallel_profile_is_opt_in_and_compacted_for_agents(self):
+    def test_performance_report_is_opt_in_and_compacted_for_agents(self):
         with tempfile.TemporaryDirectory() as temp:
-            profile = Path(temp) / "parallel_profile.json"
+            profile = Path(temp) / "agent_report" / "report.json"
+            profile.parent.mkdir()
             profile.write_text(
                 json.dumps(
                     {
-                        "schema": "openfoam-parallel-profile/v1",
-                        "status": "completed",
+                        "schema": "cpu-openfoam-benchmark/agent-report/v1",
+                        "status": "partial",
                         "generated_at": "2026-09-22T10:00:00+08:00",
-                        "scope": "standard",
-                        "hardware": {"logical_cpus_available": 16},
-                        "openfoam": {"WM_PROJECT_VERSION": "10"},
-                        "benchmark": {
-                            "solver": "simpleFoam",
-                            "cells": 1000000,
-                            "iterations": 100,
-                            "repetitions": 3,
-                            "tested_ranks": [1, 2, 4, 8],
-                            "results": [{"large": "must not enter prompt"}],
-                        },
-                        "recommendations": {"resource_efficient_ranks": 8},
-                        "limitations": ["standard workload only"],
+                        "topology": {"available_logical_cpus": 16},
+                        "openfoam": {"status": "PARTIAL", "scaling": []},
+                        "recommendation": {"ranks": 8, "validated_by_openfoam_scaling": False},
+                        "unrelated_payload": "must not enter prompt",
                     }
                 ),
                 encoding="utf-8",
             )
-            disabled = load_parallel_profile(
-                {"use_parallel_profile": False, "parallel_profile_file": str(profile)}
+            disabled = load_performance_report(
+                {"use_performance_report": False, "performance_report_dir": temp}
             )
             self.assertFalse(disabled["enabled"])
-            enabled = load_parallel_profile(
-                {"use_parallel_profile": True, "parallel_profile_file": str(profile)}
+            enabled = load_performance_report(
+                {"use_performance_report": True, "performance_report_dir": temp}
             )
-            self.assertEqual(enabled["recommendations"]["resource_efficient_ranks"], 8)
-            self.assertNotIn("results", enabled["benchmark"])
+            self.assertEqual(enabled["recommendation"]["ranks"], 8)
+            self.assertFalse(enabled["recommendation"]["validated_by_openfoam_scaling"])
+            self.assertNotIn("unrelated_payload", enabled)
 
-    def test_parallel_profile_path_is_fixed_at_project_root(self):
+    def test_performance_report_directory_is_configurable(self):
         with tempfile.TemporaryDirectory() as temp:
             case = Path(temp) / "case"
             case.mkdir()
-            paths = initialize_case(case, [], use_parallel_profile=False)
-            project_root = Path(__file__).resolve().parents[1]
+            paths = initialize_case(case, [], use_performance_report=True, performance_report_dir=temp)
             self.assertEqual(
-                load_config(case)["parallel_profile_file"],
-                str(project_root / "performance_profile" / "parallel_profile.json"),
+                load_config(case)["performance_report_dir"], temp,
             )
             self.assertFalse(paths["case_conditions"].is_symlink())
 
-    def test_parallel_benchmark_lives_only_at_project_root(self):
-        project_root = Path(__file__).resolve().parents[1]
-        self.assertTrue((project_root / "benchmark_parallel.sh").is_file())
-        self.assertTrue((project_root / "performance_profile" / ".gitkeep").is_file())
-        self.assertFalse((project_root / "workflow_scripts" / "benchmark_parallel.sh").exists())
-        self.assertFalse((project_root / "workflow_scripts" / "performance_profile").exists())
-
-    def test_parallel_benchmark_rank_selection_and_recommendation(self):
-        self.assertEqual(rank_candidates(12, 6), [1, 2, 4, 6, 8, 12])
-        values = [
-            {"status": "completed", "ranks": 1, "cells": 1000, "median_seconds": 100.0},
-            {"status": "completed", "ranks": 4, "cells": 1000, "median_seconds": 30.0},
-            {"status": "completed", "ranks": 8, "cells": 1000, "median_seconds": 28.0},
-        ]
-        selected = recommendations(values)
-        self.assertEqual(selected["fastest_ranks"], 8)
-        self.assertEqual(selected["resource_efficient_ranks"], 4)
-
-    def test_parallel_benchmark_uses_general_rank_candidates_and_normalizes_core_weights(self):
-        self.assertEqual(rank_candidates(8, 4), [1, 2, 4, 8])
-        value = core_compute_weights({0: [10.0, 10.0], 1: [20.0, 20.0]})
-        self.assertEqual(value["preferred_cpu_order"], [0, 1])
-        self.assertAlmostEqual(
-            sum(item["relative_compute_weight"] for item in value["cores"]),
-            2.0,
-            places=3,
-        )
-        self.assertTrue(value["heterogeneous_hint"])
-        candidates = processor_weight_candidates(value | {"enabled": True}, [2, 6])
-        self.assertEqual(candidates[0]["cpu_ids_in_rank_order"], [0, 1])
-        self.assertEqual(candidates[0]["processor_weights"], [133, 67])
-        self.assertEqual(len(candidates), 1)
+    def test_performance_report_missing_is_non_fatal(self):
+        with tempfile.TemporaryDirectory() as temp:
+            report = load_performance_report(
+                {"use_performance_report": True, "performance_report_dir": temp}
+            )
+            self.assertTrue(report["enabled"])
+            self.assertIn("不存在", report["status"])
 
     def test_case_conditions_template_is_created_and_preserved(self):
         with tempfile.TemporaryDirectory() as temp:

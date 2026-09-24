@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import unittest
 
-from openfoam_team.parallel_benchmark import _write_case, _foam_header
+from foam_fixture import write_case, foam_header
 from openfoam_team.storage import initialize_case
 from openfoam_team.validation import preflight, check_preflight, case_manifest
 from openfoam_team.run_store import RunStore
@@ -30,7 +30,7 @@ class OpenFOAMIntegration(unittest.TestCase):
         self.case = Path(self.temp.name) / "case"
         self.case.mkdir()
         initialize_case(self.case, [])
-        _write_case(self.case, 1000, 10)
+        write_case(self.case)
         mesh = subprocess.run(
             ["blockMesh", "-case", str(self.case)],
             capture_output=True,
@@ -54,7 +54,7 @@ class OpenFOAMIntegration(unittest.TestCase):
     def test_mpi_solver_runs_through_watcher(self):
         self.assertIsNotNone(shutil.which("mpirun"))
         (self.case / "system/decomposeParDict").write_text(
-            _foam_header("decomposeParDict")
+            foam_header("decomposeParDict")
             + "numberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (2 1 1); delta 0.001; }\n"
         )
         (self.case / "run_case.sh").write_text(

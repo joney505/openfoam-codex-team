@@ -66,7 +66,8 @@ fi
 : "${READER_ENABLED:=false}"
 : "${ADJUSTMENT_TARGET_AGENT:=auto}"
 : "${CASE_COLLECTION_DIR:=}"
-: "${USE_PARALLEL_PROFILE:=false}"
+: "${USE_PERFORMANCE_REPORT:=false}"
+: "${PERFORMANCE_REPORT_DIR:=}"
 : "${CODER_MODE:=auto}"
 : "${SOLVER_ARTIFACT_ID:=}"
 : "${TIMESTEP_APPLY:=false}"
@@ -161,7 +162,9 @@ validate_config() {
     validate_boolean AUTO_INITIALIZE "$AUTO_INITIALIZE"
     validate_boolean ALLOW_SOLVER_COMPILE "$ALLOW_SOLVER_COMPILE"
     validate_boolean READER_ENABLED "$READER_ENABLED"
-    validate_boolean USE_PARALLEL_PROFILE "$USE_PARALLEL_PROFILE"
+    validate_boolean USE_PERFORMANCE_REPORT "$USE_PERFORMANCE_REPORT"
+    [[ -z "$PERFORMANCE_REPORT_DIR" || "$PERFORMANCE_REPORT_DIR" == /* ]] || \
+        die "PERFORMANCE_REPORT_DIR 必须是绝对路径或留空。"
     validate_boolean ALLOW_ADJUSTMENT_DURING_ACTIVE_RUN \
         "$ALLOW_ADJUSTMENT_DURING_ACTIVE_RUN"
     validate_boolean TIMESTEP_APPLY "$TIMESTEP_APPLY"
@@ -346,7 +349,8 @@ initialize_workflow() {
         --mineru-max-file-mb "$MINERU_MAX_FILE_MB"
         --mineru-max-batch-files "$MINERU_MAX_BATCH_FILES"
         --reconstruct-policy "$RECONSTRUCT_POLICY"
-        --use-parallel-profile "$USE_PARALLEL_PROFILE"
+        --use-performance-report "$USE_PERFORMANCE_REPORT"
+        --performance-report-dir "$PERFORMANCE_REPORT_DIR"
     )
     local runner_script
     for runner_script in "${RUNNER_SCRIPTS[@]}"; do
@@ -378,9 +382,9 @@ require_workflow_contract() {
     configured_scripts=$(
         openfoam-team status --case "$CASE_DIR" | \
             "$PYTHON_COMMAND" -c \
-            'import json,sys; c=json.load(sys.stdin); print("\t".join((c["primary_run_script"], c["mesh_validation_script"], c["clean_script"], c["reconstruct_policy"], str(c.get("use_parallel_profile", False)).lower())))'
+            'import json,sys; c=json.load(sys.stdin); print("\t".join((c["primary_run_script"], c["mesh_validation_script"], c["clean_script"], c["reconstruct_policy"], str(c.get("use_performance_report", False)).lower(), c.get("performance_report_dir", ""))))'
     )
-    [[ "$configured_scripts" == "$RUN_SCRIPT"$'\t'"$MESH_SCRIPT"$'\t'"$CLEAN_SCRIPT"$'\t'"$RECONSTRUCT_POLICY"$'\t'"$USE_PARALLEL_PROFILE" ]] || \
+    [[ "$configured_scripts" == "$RUN_SCRIPT"$'\t'"$MESH_SCRIPT"$'\t'"$CLEAN_SCRIPT"$'\t'"$RECONSTRUCT_POLICY"$'\t'"$USE_PERFORMANCE_REPORT"$'\t'"$PERFORMANCE_REPORT_DIR" ]] || \
         die "脚本、重构或性能报告契约与 workflow.json 不一致；请执行 ./initialize.sh 同步。"
 }
 

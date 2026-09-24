@@ -82,16 +82,19 @@ openfoam-team preflight --case /absolute/path/to/CASE
 preflight 仅证明数值启动检查通过；工程结论仍需要按算例进行收敛、守恒、独立性和基准验证。
 本轮可靠性修复、迁移说明和验证范围见 [可靠性说明](docs/reliability.md)。
 
-## 可选多核基准
+## 可选性能报告
 
-项目根目录的 `benchmark_parallel.sh` 会创建临时三维标准算例，扫描串行和多个 MPI ranks，并把
-机器 JSON、中文总结和固定测试日志写入根目录 `performance_profile/`。普通工作流默认完全
-不读取结果；在 `workflow.local.conf` 设置 `USE_PARALLEL_PROFILE=true` 后重新执行 `initialize.sh`，
-才会向 Agent 提供压缩建议。报告没有自动过期时间，只在人工重新运行完整基准成功后替换。
-基准脚本和报告不属于 `workflow_scripts/`，因此复制脚本到新算例时不会重复复制。
-基准脚本不读取算例配置；测试参数通过根脚本支持的 `PARALLEL_BENCHMARK_*` 环境变量设置。
-候选根据可用 CPU、物理核心数和最大 ranks 自动生成；可选逐核亲和性测试会输出平均值为 1.0 的相对计算权重，
-用于异构核心识别和绑核参考，不自动转换为 OpenFOAM 网格分区权重。
+CPU/MPI/OpenFOAM 测试由独立项目 `cpu_openfoam_benchmark` 执行。此工作流只在显式启用后读取
+该项目 `results/agent_report/report.json` 的精简报告，不运行基准，也不会强制采用推荐 ranks。
+在 `workflow_scripts/workflow.local.conf` 设置：
+
+```bash
+USE_PERFORMANCE_REPORT=true
+PERFORMANCE_REPORT_DIR="/absolute/path/to/cpu_openfoam_benchmark/results"
+```
+
+然后运行 `./initialize.sh` 更新算例配置。目录留空、文件缺失或报告无效时，普通工作流继续运行。
+报告中的 OpenFOAM scaling 和 MPI 绑核验证状态必须与 rank 建议一起阅读。
 
 ## 共享 LocalSolver
 

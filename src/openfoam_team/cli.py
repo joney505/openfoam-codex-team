@@ -86,8 +86,9 @@ def parser() -> argparse.ArgumentParser:
         default="latest",
     )
     init.add_argument(
-        "--use-parallel-profile", choices=("true", "false"), default="false"
+        "--use-performance-report", choices=("true", "false"), default="false"
     )
+    init.add_argument("--performance-report-dir", default="")
     run = commands.add_parser("submit", help="submit a condition and requirement")
     run.add_argument("--case", required=True, type=Path)
     request_group = run.add_mutually_exclusive_group(required=True)
@@ -317,7 +318,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                 mineru_max_file_mb=args.mineru_max_file_mb,
                 mineru_max_batch_files=args.mineru_max_batch_files,
                 reconstruct_policy=args.reconstruct_policy,
-                use_parallel_profile=args.use_parallel_profile == "true",
+                use_performance_report=args.use_performance_report == "true",
+                performance_report_dir=args.performance_report_dir,
             )
         except ValueError as exc:
             raise SystemExit(str(exc)) from exc

@@ -201,53 +201,19 @@ CODEX_RETRY_MAX_TOTAL_SECONDS=180
 修改 `0/`、`0.orig/`、`constant/`、`system/`、`simulation_spec.json` 后必须同步更新对应章节；
 缺少同步记录时编排器阻止交接。该文件保存当前有效值，历史过程仍只追加到 `history.md`。
 
-## 可选多核性能基准
+## 可选性能报告接口
 
-默认配置不会读取或运行基准：
-
-```bash
-USE_PARALLEL_PROFILE=false
-```
-
-基准本身是项目根目录的独立工具，不读取本算例的 `workflow.conf` 或 `workflow.local.conf`。
-需要控制测试成本时，在执行命令前设置环境变量：
+默认 `USE_PERFORMANCE_REPORT=false`。独立运行 `cpu_openfoam_benchmark` 后，在
+`workflow.local.conf` 指定其 `results` 目录：
 
 ```bash
-cd /path/to/openfoam-codex-team
-PARALLEL_BENCHMARK_CELLS=1000000
-PARALLEL_BENCHMARK_ITERATIONS=100
-PARALLEL_BENCHMARK_REPETITIONS=3
-PARALLEL_BENCHMARK_CORE_WEIGHTS=true
-PARALLEL_BENCHMARK_CORE_WEIGHT_ITERATIONS=20
-PARALLEL_BENCHMARK_CORE_WEIGHT_REPETITIONS=2
-PARALLEL_BENCHMARK_MAX_RANKS=0
-./benchmark_parallel.sh
+USE_PERFORMANCE_REPORT=true
+PERFORMANCE_REPORT_DIR="/absolute/path/to/cpu_openfoam_benchmark/results"
+./initialize.sh
 ```
 
-`PARALLEL_BENCHMARK_MAX_RANKS=0` 表示测试到当前进程可用的逻辑 CPU 数。较大机器可先设置较小上限，
-控制测试成本。在项目根目录人工执行 `./benchmark_parallel.sh` 后，脚本构建临时三维标准算例，依次运行串行和
-候选 MPI ranks 根据可用 CPU、物理核心数和最大 ranks 自动生成，计算中位耗时、加速比、并行效率、最快配置及
-资源效率配置。启用核心权重时，脚本还以 `taskset` 将短负载轮流绑定到每个当前可用逻辑 CPU，按
-吞吐量生成平均值为 1.0 的相对计算权重、优先 CPU 顺序和异构提示。输出固定为：
-
-```text
-/path/to/openfoam-codex-team/performance_profile/
-├── parallel_profile.json   # workflow 读取的压缩来源
-├── parallel_profile.md     # 人类总结
-└── logs/                   # 当前一轮固定测试日志
-```
-
-测试完全成功后才以 JSON 作为最后提交标记替换旧报告。结果不按日期自动过期，下一次人工完整测试会
-替换它。要让普通任务读取结果，在 `workflow.local.conf` 设置 `USE_PARALLEL_PROFILE=true`，然后执行
-`./initialize.sh`；关闭时不读文件、不增加 Agent 上下文。Agent 只能把结论作为标准 `simpleFoam`
-负载参考，不能强制核数或代替复杂算例的短程 scaling test。
-若测试失败，旧有效报告保持不变，本轮诊断日志固定保存在 `performance_profile/failed-logs/`。
-路径由已安装项目固定确定，不提供算例侧路径配置；复制 `workflow_scripts/` 不会复制基准脚本或报告。
-
-逐核权重会受睿频、温度、后台负载和 WSL 调度影响，只用于 CPU 亲和性参考，不能自动当成 OpenFOAM
-网格分区权重。报告会为每个候选 ranks（包括 6）列出按性能排序的 CPU ID 和整数
-`scotchCoeffs.processorWeights` 候选；只有 MPI rank 严格按相同顺序绑核、当前 OpenFOAM 版本确认
-支持该键且实际算例短程测试获益时才可采用。本工具不会自动修改 `decomposeParDict`。
+工作流固定读取 `agent_report/report.json`。缺失或 schema 不匹配时跳过；报告仅提供建议，
+`validated_by_openfoam_scaling` 与 `binding_verified` 表示建议和绑核是否得到实测验证。
 
 `submit_adjustment.sh` 的首个 Agent 由 `workflow.local.conf` 控制：
 

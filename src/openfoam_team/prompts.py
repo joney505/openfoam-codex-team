@@ -35,8 +35,8 @@ reader 获准读取的目录：{reader_directories}
 本轮 MinerU/回退解析结果：{reader_parsed_files}
 本轮原始材料与解析结果映射：{reader_source_map}
 完整生产计算重构策略：{reconstruct_policy}
-当前机器 MPI 性能报告（仅供建议，不得视为强制核数）：
-{parallel_profile}
+当前机器 CPU/MPI/OpenFOAM 性能报告（仅供建议，不得视为强制核数）：
+{performance_report}
 本任务已有机器事件：
 {events}
 """.strip()
@@ -146,7 +146,7 @@ def build_prompt(
     reconstruct_policy: str = "latest",
     solver_catalog: list[dict[str, Any]] | None = None,
     solver_artifact_id: str = "",
-    parallel_profile: Dict[str, Any] | None = None,
+    performance_report: Dict[str, Any] | None = None,
 ) -> str:
     compact_events = json.dumps(events[-12:], ensure_ascii=False, indent=2)
     common = COMMON.format(
@@ -168,8 +168,8 @@ def build_prompt(
         reader_parsed_files=json.dumps(reader_parsed_files or [], ensure_ascii=False),
         reader_source_map=json.dumps(reader_source_map or [], ensure_ascii=False),
         reconstruct_policy=reconstruct_policy,
-        parallel_profile=json.dumps(
-            parallel_profile or {"enabled": False, "status": "未启用"},
+        performance_report=json.dumps(
+            performance_report or {"enabled": False, "status": "未启用"},
             ensure_ascii=False,
         ),
         chinese_output_requirement=CHINESE_OUTPUT_REQUIREMENT,

@@ -21,7 +21,7 @@ from .guard import RunnerGuard
 from .prompts import build_prompt
 from .run_store import RunStore
 from .mineru import prepare_reader_materials
-from .parallel_profile import load_parallel_profile
+from .performance_report import load_performance_report
 from .solver_evidence import write_run_evidence
 from .solver_registry import build_lock, catalog_summary, register_solver_result
 from .storage import (
@@ -575,7 +575,7 @@ def build_workflow(
                 Path(config["solver_library"]), state.get("solver_artifact_id", "")
             ),
             state.get("solver_artifact_id", ""),
-            load_parallel_profile(config),
+            load_performance_report(config),
         )
         guard: Optional[RunnerGuard] = None
         solver_guard: Optional[SolverSourceGuard] = None

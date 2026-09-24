@@ -87,7 +87,8 @@ def initialize_case(
     mineru_max_file_mb: int = 512,
     mineru_max_batch_files: int = 20,
     reconstruct_policy: str = "latest",
-    use_parallel_profile: bool = False,
+    use_performance_report: bool = False,
+    performance_report_dir: str = "",
     agent_timeout_seconds: int = 1800,
 ) -> Dict[str, Path]:
     if not case_dir.is_dir():
@@ -133,8 +134,8 @@ def initialize_case(
         raise ValueError("MinerU retry max delay must cover the initial delay")
     if reconstruct_policy not in {"latest", "all", "none"}:
         raise ValueError("reconstruct policy must be one of: latest, all, none")
-    project_root = Path(__file__).resolve().parents[2]
-    profile_path = project_root / "performance_profile" / "parallel_profile.json"
+    if performance_report_dir and not Path(performance_report_dir).expanduser().is_absolute():
+        raise ValueError("performance report directory must be an absolute path")
     output_relative = validate_case_relative(mineru_output_dir, "MinerU output directory")
     if output_relative.parts[0] in PROTECTED_CASE_DIRECTORIES:
         raise ValueError("MinerU output directory must not overlap protected directories")
@@ -246,8 +247,8 @@ def initialize_case(
         "mineru_max_file_mb": mineru_max_file_mb,
         "mineru_max_batch_files": mineru_max_batch_files,
         "reconstruct_policy": reconstruct_policy,
-        "use_parallel_profile": use_parallel_profile,
-        "parallel_profile_file": str(profile_path),
+        "use_performance_report": use_performance_report,
+        "performance_report_dir": str(Path(performance_report_dir).expanduser()) if performance_report_dir else "",
         "run_events": "task/runs.jsonl",
         "state_database": "task/workflow.sqlite3",
         "runs_database": "task/runs.sqlite3",
