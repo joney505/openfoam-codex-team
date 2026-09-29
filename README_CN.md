@@ -234,7 +234,8 @@ SOLVER_ARTIFACT_ID=""         # 留空自动检索；非空严格核对指定 ar
 必须经过 writer 的算例脚本审计。提交后建议恢复 `auto`。
 
 `CODER_MODE=auto` 只在 writer 返回 `need_solver` 时唤醒 coder；`always` 会在入口先审查共享库；
-`disabled` 禁止自动或显式进入 coder。编译仍必须单次设置 `ALLOW_SOLVER_COMPILE=true`。
+`disabled` 禁止自动或显式进入 coder。编译需设置 `ALLOW_SOLVER_COMPILE=true` 并执行
+`./initialize.sh`；授权写入算例配置，对后续提交持续有效。
 
 ## 父目录共享 LocalSolver
 
@@ -260,7 +261,8 @@ manifest 会记录 `WM_PROJECT`、版本、`WM_OPTIONS`、编译器和产物 SHA
 摘要并在当前算例执行 smoke test。旧 `CASE/localSolver` 不会自动移动或登记，重新初始化后
 `task/workflow.json` 的 `legacy_case_solver_detected` 会提示其存在。
 
-编译采用逐任务授权：自然语言中的“允许编译”不能替代 `ALLOW_SOLVER_COMPILE=true`。任务结束后
+编译采用算例配置授权：自然语言中的“允许编译”不能替代 `ALLOW_SOLVER_COMPILE=true`。
+改为 `false` 并重新执行 `./initialize.sh` 可撤销后续提交的授权。任务结束后
 应恢复为 `false`。指定 `SOLVER_ARTIFACT_ID` 后不允许静默改用其他产物。
 
 ## 按需启用 Reader

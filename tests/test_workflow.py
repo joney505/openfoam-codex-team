@@ -15,6 +15,7 @@ from openfoam_team.codex_backend import (
     CodexInvocationError,
     _read_trace_commands,
 )
+from openfoam_team.cli import main as cli_main
 from openfoam_team.case_conditions import (
     CASE_CONDITIONS_HEADINGS,
     enforce_case_conditions_contract,
@@ -39,7 +40,7 @@ from openfoam_team.lifecycle import resume_workflow, shutdown_workflow
 from openfoam_team.mineru import prepare_reader_materials
 from openfoam_team.performance_report import load_performance_report
 from openfoam_team.solver_evidence import collect_solver_evidence, write_run_evidence
-from openfoam_team.solver_registry import catalog_summary, register_solver_result
+from openfoam_team.solver_registry import catalog_summary, record_build_attempt, register_solver_result
 from openfoam_team.stage_index import write_stage_index
 from openfoam_team.postprocessing_evidence import collect_postprocessing_evidence
 from openfoam_team.prompts import CHINESE_OUTPUT_REQUIREMENT, build_prompt
@@ -952,6 +953,7 @@ class WorkflowTests(unittest.TestCase):
                 path
                 for path in scripts.iterdir()
                 if path.is_file() and path.suffix in {".sh", ".md", ".conf"}
+                and path.name != "workflow.local.conf"
             ],
             root / "README_CN.md",
             root / "完整操作手册.md",
@@ -1088,6 +1090,24 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn("- ` system/control_Dict `", history)
             self.assertIn("- ` foamDictionary <active dictionaries> -expand `", history)
             self.assertIn("后台运行命令：` bash run_case.sh `", history)
+
+            verbose = dict(
+                result,
+                summary="编译完成，算例尚未验证",
+                status="blocked",
+                next_request="需要对当前算例进行有界 smoke test。",
+                details=[f"检查项 {index}" for index in range(12)],
+                files_changed=[f"src/demo/file{index}.C" for index in range(20)],
+                commands=[f"command {index}" for index in range(9)],
+                log_files=[f"logs/{index}.log" for index in range(7)],
+            )
+            append_history(case, "coder", verbose)
+            entry = paths["history"].read_text().split("## ")[-1]
+            self.assertLess(entry.index("后续动作："), entry.index("说明："))
+            self.assertLess(entry.index("说明："), entry.index("证据-文件"))
+            self.assertIn("证据-文件（20 项）", entry)
+            self.assertIn("其余 15 项见 `task/events.jsonl`", entry)
+            self.assertNotIn("src/demo/file19.C", entry)
 
     def test_reader_initial_route_writes_evidence_and_human_report(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -1574,6 +1594,45 @@ class WorkflowTests(unittest.TestCase):
             events = (case / "task" / "events.jsonl").read_text().splitlines()
             self.assertEqual(json.loads(events[-1])["kind"], "submission_stale_worker")
             self.assertIn("submission worker 已退出", (case / "task" / "history.md").read_text())
+
+    def test_status_does_not_recover_locked_worker_hidden_from_process_lookup(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            schema = Path(__file__).resolve().parents[1] / "schemas" / "agent_result.schema.json"
+            with patch("openfoam_team.submission.subprocess.Popen", return_value=Mock(pid=987654)):
+                queued = queue_submission(case, "prepare", schema, 3, None, 60, False)
+            runtime = case / "task" / ".runtime"
+            job_path = runtime / f"submission-{queued['task_id']}.json"
+            job_before = job_path.read_bytes()
+            events_before = (case / "task" / "events.jsonl").read_bytes()
+            with (runtime / "submission.lock").open("r") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with patch("openfoam_team.submission._process_exists", return_value=False):
+                    human_status(case)
+                self.assertEqual(job_path.read_bytes(), job_before)
+                self.assertEqual((case / "task" / "events.jsonl").read_bytes(), events_before)
+                with self.assertRaisesRegex(RuntimeError, "已有 agent 提交工作流"):
+                    queue_submission(case, "duplicate", schema, 3, None, 60, False)
+
+    def test_status_reports_failed_record_with_busy_lock_without_overwriting_it(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            write_agent_status(case, task_id="conflict", phase="failed", previous_agent="writer")
+            runtime = case / "task" / ".runtime"
+            before = (runtime / "agent-status.json").read_bytes()
+            with (runtime / "submission.lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                display = human_status(case)
+                self.assertIn("提交锁仍被占用（状态记录不一致）", display)
+                self.assertIn("不要删除锁文件", display)
+                self.assertNotIn("工作流：工作流异常", display)
+                self.assertEqual((runtime / "agent-status.json").read_bytes(), before)
+                with self.assertRaises(BlockingIOError):
+                    with (runtime / "submission.lock").open("r") as probe:
+                        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertIn("工作流：工作流异常", human_status(case))
 
     def test_primary_run_script_contract_and_legacy_config(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -2780,6 +2839,8 @@ class WorkflowTests(unittest.TestCase):
                 "capabilities": ["不可压缩瞬态流动"],
                 "algorithms": ["PIMPLE"],
                 "implementation": "基于已安装版本源码扩展一个输运方程。",
+                "build_purpose": "提供瞬态输运方程求解能力。",
+                "build_rationale": "现有求解器缺少当前算例需要的输运方程。",
                 "applicability": ["Foundation 10，当前 WM_OPTIONS"],
                 "references": ["reader evidence：paper.pdf 第 3 节"],
                 "validation_status": "build_verified",
@@ -2796,6 +2857,69 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(manifest_path, "registry/solvers/demo-v1.json")
             self.assertTrue(catalog[0]["environment_match"])
             self.assertTrue((library / "docs" / "solvers" / "demo-v1.md").is_file())
+            document = (library / "docs" / "solvers" / "demo-v1.md").read_text()
+            self.assertIn("提供瞬态输运方程求解能力", document)
+            self.assertIn("现有求解器缺少", document)
+
+    def test_build_attempts_record_purpose_and_missing_information(self):
+        with tempfile.TemporaryDirectory() as temp:
+            collection = Path(temp)
+            case = collection / "case"
+            case.mkdir()
+            initialize_case(case, [], case_collection_dir=str(collection))
+            library = Path(load_config(case)["solver_library"])
+            completed = result("solver_ready", "编译完成")
+            completed["solver_manifest"] = {
+                "artifact_id": "demo-v1",
+                "build_purpose": "提供气泡矩闭合模型。",
+                "build_rationale": "原生库没有当前所需闭合关系。",
+            }
+            record_build_attempt(library, case, "task-1", completed, ["wmake libso"])
+            self.assertEqual(completed["status"], "solver_ready")
+            self.assertIn("编译代码功能：提供气泡矩闭合模型。", completed["details"])
+            self.assertIn("需要编译的原因：原生库没有当前所需闭合关系。", completed["details"])
+            append_history(case, "coder", completed)
+            history = (case / "task" / "history.md").read_text()
+            self.assertIn("编译代码功能：提供气泡矩闭合模型。", history)
+            self.assertIn("共享编译记录：registry/builds.jsonl", history)
+
+            failed = result("issue", "wmake 失败")
+            failed["details"] = ["编译代码功能：生成气泡矩库。", "需要编译的原因：现有库缺少该模型。"]
+            record_build_attempt(library, case, "task-2", failed, ["wmake libso"])
+            self.assertEqual(failed["status"], "issue")
+
+            incomplete = result("issue", "wmake 失败")
+            record_build_attempt(library, case, "task-3", incomplete, ["wmake libso"])
+            self.assertEqual(incomplete["status"], "blocked")
+            self.assertIn("补充", incomplete["next_request"])
+            records = [json.loads(line) for line in (library / "registry" / "builds.jsonl").read_text().splitlines()]
+            self.assertEqual([entry["task_id"] for entry in records], ["task-1", "task-2", "task-3"])
+            self.assertEqual(records[1]["build_purpose"], "生成气泡矩库。")
+            self.assertEqual(records[2]["build_rationale"], "")
+
+    def test_new_solver_manifest_requires_build_explanation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp) / "case"
+            case.mkdir()
+            initialize_case(case, [])
+            library = Path(load_config(case)["solver_library"])
+            artifact = library / "artifacts" / "demo-v1" / "demoFoam"
+            artifact.parent.mkdir(parents=True)
+            artifact.write_bytes(b"\x7fELFdemo")
+            artifact.chmod(0o755)
+            value = result("solver_ready", "构建完成")
+            value["solver_manifest"] = {
+                "artifact_id": "demo-v1", "solver_name": "demoFoam",
+                "kind": "application", "artifact_path": "artifacts/demo-v1/demoFoam",
+                "capabilities": ["瞬态流动"], "algorithms": ["PIMPLE"],
+                "implementation": "扩展求解器", "applicability": ["本地环境"],
+                "references": ["安装源码"],
+            }
+            identity = {"WM_PROJECT": "OpenFOAM", "WM_PROJECT_VERSION": "10",
+                        "WM_OPTIONS": "linux64GccDPInt32Opt", "WM_COMPILER": "Gcc"}
+            with patch.dict(os.environ, identity, clear=False):
+                with self.assertRaisesRegex(ValueError, "build_purpose and build_rationale"):
+                    register_solver_result(library, value)
 
     def test_disabled_coder_routes_solver_gap_to_human(self):
         class SolverGapBackend:
@@ -3017,6 +3141,72 @@ class WorkflowTests(unittest.TestCase):
             compiler["commands"] = ["cd solvers/demo && gcc demo.C -o demo"]
             enforce_coder_policy(case, compiler, str(Path(load_config(case)["solver_library"])), True)
             self.assertEqual(compiler["status"], "blocked")
+
+    def test_compile_policy_correlates_unscoped_trace_with_local_output(self):
+        with tempfile.TemporaryDirectory() as temp:
+            collection = Path(temp)
+            case = collection / "case"
+            case.mkdir()
+            initialize_case(
+                case, [], case_collection_dir=str(collection),
+                solver_compile_allowed=True,
+            )
+            library = Path(load_config(case)["solver_library"])
+            project = library / "solvers" / "demo"
+            (project / "Make").mkdir(parents=True)
+            target = library / "artifacts" / "demo" / "demo"
+            target.parent.mkdir(parents=True)
+            (project / "Make" / "files").write_text(f"demo.C\nEXE = {target}\n")
+            target.write_bytes(b"\x7fELF")
+            target.chmod(0o755)
+            log = library / "logs" / "demo.log"
+
+            allowed = result("ready_for_run", "编译完成，待 smoke")
+            allowed["files_changed"] = ["solvers/demo/Make/files"]
+            allowed["_trace_commands"] = [
+                f"/bin/bash -lc 'wmake -j 2 >> {log} 2>&1'"
+            ]
+            enforce_coder_policy(case, allowed, str(library), True)
+            self.assertEqual(allowed["status"], "ready_for_run")
+
+            outside = result("ready_for_run", "external build")
+            outside["files_changed"] = allowed["files_changed"]
+            outside["commands"] = ["cd /tmp/outside && wmake"]
+            enforce_coder_policy(case, outside, str(library), True)
+            self.assertEqual(outside["status"], "blocked")
+
+            unrelated = result("ready_for_run", "no project")
+            unrelated["commands"] = ["wmake"]
+            enforce_coder_policy(case, unrelated, str(library), True)
+            self.assertEqual(unrelated["status"], "blocked")
+
+            target.unlink()
+            missing = result("ready_for_run", "missing output")
+            missing["files_changed"] = allowed["files_changed"]
+            missing["commands"] = ["wmake"]
+            enforce_coder_policy(case, missing, str(library), True)
+            self.assertEqual(missing["status"], "blocked")
+
+    def test_submit_uses_persisted_compile_authorization(self):
+        with tempfile.TemporaryDirectory() as temp:
+            collection = Path(temp)
+            case = collection / "case"
+            case.mkdir()
+            initialize_case(
+                case, [], case_collection_dir=str(collection),
+                solver_compile_allowed=True,
+            )
+            with patch("openfoam_team.cli.queue_submission", return_value={"task_id": "test"}) as queued:
+                cli_main(["submit", "--case", str(case), "--request", "prepare", "--detach"])
+            self.assertTrue(queued.call_args.kwargs["compile_allowed"])
+
+            initialize_case(
+                case, [], case_collection_dir=str(collection),
+                solver_compile_allowed=False,
+            )
+            with patch("openfoam_team.cli.queue_submission", return_value={"task_id": "test"}) as queued:
+                cli_main(["submit", "--case", str(case), "--request", "prepare", "--detach"])
+            self.assertFalse(queued.call_args.kwargs["compile_allowed"])
 
     def test_compile_policy_ignores_dormant_make_projects(self):
         with tempfile.TemporaryDirectory() as temp:

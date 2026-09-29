@@ -193,6 +193,8 @@ class SafetyRegressions(unittest.TestCase):
             "capabilities": ["fixture"],
             "algorithms": ["fixture"],
             "implementation": "fixture",
+            "build_purpose": "Provide fixture solver behavior.",
+            "build_rationale": "Exercise artifact integrity checks.",
             "applicability": ["fixture"],
             "references": ["fixture"],
             "validation_status": "build_verified",

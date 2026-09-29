@@ -89,6 +89,7 @@ def parser() -> argparse.ArgumentParser:
         "--use-performance-report", choices=("true", "false"), default="false"
     )
     init.add_argument("--performance-report-dir", default="")
+    init.add_argument("--allow-solver-compile", action="store_true")
     run = commands.add_parser("submit", help="submit a condition and requirement")
     run.add_argument("--case", required=True, type=Path)
     request_group = run.add_mutually_exclusive_group(required=True)
@@ -320,6 +321,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                 reconstruct_policy=args.reconstruct_policy,
                 use_performance_report=args.use_performance_report == "true",
                 performance_report_dir=args.performance_report_dir,
+                solver_compile_allowed=args.allow_solver_compile,
             )
         except ValueError as exc:
             raise SystemExit(str(exc)) from exc
@@ -506,7 +508,10 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         "max_cycles": args.max_cycles,
         "model": args.model,
         "run_timeout": args.run_timeout,
-        "compile_allowed": args.allow_solver_compile,
+        "compile_allowed": bool(
+            args.allow_solver_compile
+            or load_config(case_dir).get("solver_compile_allowed", False)
+        ),
         "allow_active_run": args.allow_active_run,
         "reader_directories": args.reader_dir,
         "is_adjustment": args.adjustment,

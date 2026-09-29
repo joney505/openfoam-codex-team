@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import fcntl
 import os
 import sqlite3
 from datetime import datetime
@@ -114,6 +115,10 @@ def human_status(case_dir: Path) -> str:
         "processing_result",
     }
     phase_label = PHASE_LABELS.get(phase, phase)
+    submission_locked = _submission_lock_held(case_dir)
+    conflicting_status = submission_locked and phase in {"failed", "completed", "idle"}
+    if conflicting_status:
+        phase_label = "提交锁仍被占用（状态记录不一致）"
     if live_worker_phase and worker_pid and not worker_alive:
         phase_label += "（状态可能已过期）"
     lines = [
@@ -123,6 +128,11 @@ def human_status(case_dir: Path) -> str:
     ]
     if suspended:
         lines.append("恢复方式：执行 ./resume_workflow.sh；已中止的 Agent 回合需重新提交。")
+    if conflicting_status:
+        lines.append(
+            "警告：状态记录不能证明后台任务已退出。请核对 worker 进程和 Agent 跟踪日志；"
+            "不要删除锁文件或重复启动任务。"
+        )
     task_id = status.get("task_id", "")
     if task_id:
         lines.append(f"任务 ID：{task_id}")
@@ -199,6 +209,21 @@ def human_status(case_dir: Path) -> str:
     else:
         lines.append("尚无 Agent 提交记录。")
     return "\n".join(lines) + "\n"
+
+
+def _submission_lock_held(case_dir: Path) -> bool:
+    """Probe the existing lock without replacing it or changing job records."""
+    path = case_paths(case_dir)["runtime"] / "submission.lock"
+    try:
+        stream = path.open("r")
+    except FileNotFoundError:
+        return False
+    with stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
 
 
 def _submission_records(case_dir: Path) -> list[dict[str, Any]]:

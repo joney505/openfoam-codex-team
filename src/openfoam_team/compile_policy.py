@@ -107,6 +107,7 @@ def enforce_coder_policy(
     violations: List[str] = []
     active_projects: set[Path] = set()
     built_projects: set[Path] = set()
+    unscoped_wmake: list[str] = []
     configured_workspace = Path(solver_library)
     for directory in (
         configured_workspace,
@@ -137,11 +138,16 @@ def enforce_coder_policy(
                     command, workspace, tool
                 )
             ):
-                violations.append(
-                    f"{tool} 必须在共享 localSolver/solvers/<project>（求解器）或 "
-                    "localSolver/src/<project>（其他模型）中执行："
-                    f"{_short(command)}"
-                )
+                if _unscoped_local_wmake(command, tool, workspace):
+                    # Codex command traces omit the tool workdir. Correlate
+                    # these calls with this turn's projects and build outputs.
+                    unscoped_wmake.append(command)
+                else:
+                    violations.append(
+                        f"{tool} 必须在共享 localSolver/solvers/<project>（求解器）或 "
+                        "localSolver/src/<project>（其他模型）中执行："
+                        f"{_short(command)}"
+                    )
             else:
                 active_projects.add(project)
                 if tool == "wmake":
@@ -177,6 +183,19 @@ def enforce_coder_policy(
         violations.extend(target_violations)
         if project in built_projects and not target_violations:
             violations.extend(_validate_built_target(make_files))
+
+    if unscoped_wmake:
+        if not active_projects:
+            violations.append("wmake/wclean 命令未关联任何 localSolver 工程。")
+        else:
+            if any(re.search(r"\bwmake\b", item) for item in unscoped_wmake):
+                if not any(
+                    not list(_validate_built_target(project / "Make" / "files"))
+                    for project in active_projects
+                    if (project / "Make" / "files").is_file()
+                    and not list(_validate_make_files(project / "Make" / "files", solver_artifacts))
+                ):
+                    violations.append("wmake 后本轮工程均未生成 localSolver/artifacts 内的有效产物。")
 
     if violations:
         result["status"] = "blocked"
@@ -288,6 +307,26 @@ def _local_wmake_project(command: str, absolute: Path, tool: str) -> Path | None
     project = project.resolve()
     source_roots = [(absolute / name).resolve() for name in ("src", "solvers")]
     return project if any(project != root and _inside(project, root) for root in source_roots) else None
+
+
+def _unscoped_local_wmake(command: str, tool: str, workspace: Path) -> bool:
+    command = command.strip()
+    wrapper = re.fullmatch(r"/bin/bash -lc (['\"])(.*?)\1", command, re.DOTALL)
+    if wrapper:
+        command = wrapper.group(2).strip()
+    # A trace may contain a setup heredoc followed by wmake. Only a final,
+    # standalone invocation is eligible; an explicit cd must remain local.
+    if re.search(r"(?:^|[;&\n])\s*cd\s+([^\s;&|]+)", command):
+        return False
+    final_line = command.splitlines()[-1].strip()
+    match = re.fullmatch(
+        rf"{tool}(?:\s+(?:-j\s*\d+|libso|[0-9]+))*"
+        r"(?:\s*>>?\s*([^\s;&|]+)\s*2>&1)?", final_line
+    )
+    if not match:
+        return False
+    log_path = match.group(1)
+    return not log_path or _inside(Path(log_path).resolve(), (workspace / "logs").resolve())
 
 
 def _build_project_for_path(path: Path, workspace: Path) -> Path | None:

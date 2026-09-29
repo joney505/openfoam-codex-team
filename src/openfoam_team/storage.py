@@ -90,6 +90,7 @@ def initialize_case(
     use_performance_report: bool = False,
     performance_report_dir: str = "",
     agent_timeout_seconds: int = 1800,
+    solver_compile_allowed: bool = False,
 ) -> Dict[str, Path]:
     if not case_dir.is_dir():
         raise ValueError(f"Case directory does not exist: {case_dir}")
@@ -260,6 +261,8 @@ def initialize_case(
         "solver_registry": str((solver_root / "registry").resolve()),
         "solver_docs": str((solver_root / "docs").resolve()),
         "solver_compile_logs": str((solver_root / "logs").resolve()),
+        "solver_compile_allowed": bool(solver_compile_allowed),
+        "solver_compile_root": str(solver_root.resolve()),
         "legacy_case_solver_detected": (case_dir / "localSolver").is_dir(),
         "git_remote_upload_allowed": False,
     }
@@ -284,6 +287,8 @@ def load_config(case_dir: Path) -> Dict[str, Any]:
     if solver_library != collection_root / "localSolver" or solver_library.is_symlink():
         raise ValueError("shared solver library must be CASE_COLLECTION_DIR/localSolver")
     config["solver_library"] = str(solver_library)
+    config.setdefault("solver_compile_allowed", False)
+    config["solver_compile_root"] = str(solver_library)
     editable = list(config.get("runner_editable_scripts", []))
     primary = config.get("primary_run_script")
     if not primary:
@@ -464,22 +469,30 @@ def _markdown_list_value(value: Any, technical: bool = False) -> str:
 def append_history(case_dir: Path, agent: str, result: Dict[str, Any]) -> None:
     summary = _markdown_text(result["summary"]) or "无摘要"
     body: List[str] = []
-    for key, label in (
-        ("details", "详情"),
-        ("files_changed", "文件"),
-        ("commands", "命令"),
-        ("log_files", "日志"),
-    ):
-        values = result.get(key) or []
-        if values:
-            body.append(f"{label}：")
-            technical = key in {"files_changed", "commands", "log_files"}
-            body.extend(
-                f"- {_markdown_list_value(value, technical=technical)}"
-                for value in values
-            )
     if result.get("next_request"):
-        body.append(f"下一步：{_markdown_text(result['next_request'])}")
+        body.append(f"后续动作：{_markdown_text(result['next_request'])}")
+    details = result.get("details") or []
+    if details:
+        body.append("说明：")
+        body.extend(f"- {_markdown_list_value(value)}" for value in details[:8])
+        if len(details) > 8:
+            body.append(f"- 其余 {len(details) - 8} 条详情见机器事件记录。")
+
+    def evidence_list(key: str, label: str, limit: int = 5) -> None:
+        values = result.get(key) or []
+        if not values:
+            return
+        body.append(f"证据-{label}（{len(values)} 项）：")
+        body.extend(
+            f"- {_markdown_list_value(value, technical=True)}"
+            for value in values[:limit]
+        )
+        if len(values) > limit:
+            body.append(f"- 其余 {len(values) - limit} 项见 `task/events.jsonl` 对应事件。")
+
+    evidence_list("files_changed", "文件")
+    evidence_list("commands", "命令")
+    evidence_list("log_files", "日志")
     if result.get("run_command"):
         body.append(f"后台运行命令：{_markdown_code(result['run_command'])}")
     if result.get("timeout_seconds"):

@@ -352,6 +352,8 @@ initialize_workflow() {
         --use-performance-report "$USE_PERFORMANCE_REPORT"
         --performance-report-dir "$PERFORMANCE_REPORT_DIR"
     )
+    [[ "$ALLOW_SOLVER_COMPILE" != "true" ]] || \
+        init_args+=(--allow-solver-compile)
     local runner_script
     for runner_script in "${RUNNER_SCRIPTS[@]}"; do
         [[ -z "$runner_script" ]] || init_args+=(--runner-script "$runner_script")

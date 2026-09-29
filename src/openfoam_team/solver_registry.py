@@ -11,6 +11,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from .compile_policy import COMPILE_COMMAND
+
 
 ARTIFACT_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{2,79}$")
 
@@ -24,6 +26,7 @@ def initialize_solver_library(root: Path) -> None:
         "src",
         "artifacts",
         "registry/solvers",
+        "registry",
         "docs/solvers",
         "logs",
         "validation",
@@ -40,6 +43,7 @@ def initialize_solver_library(root: Path) -> None:
             "本目录由 OpenFOAM Agent 工作流维护。`solvers/` 存放自定义求解器工程，"
             "`src/` 存放运行时库和其他模型；每个构建工程的最终产物进入 `artifacts/`。"
             "`registry/` 是机器事实来源，"
+            "`registry/builds.jsonl` 记录每次编译尝试及其用途、原因和结果；"
             "`docs/solvers/` 是由 manifest 生成的人类可读说明。\n",
             encoding="utf-8",
         )
@@ -161,6 +165,8 @@ def register_solver_result(root: Path, result: dict[str, Any]) -> str:
                     raise ValueError(f"artifact_id has immutable {key}; rebuild under a new ID")
             verify_artifact(root, artifact_id)
             return manifest_path.relative_to(root).as_posix()
+        if not all(str(manifest.get(key, "")).strip() for key in ("build_purpose", "build_rationale")):
+            raise ValueError("new solver manifest requires build_purpose and build_rationale")
         _atomic_json(manifest_path, record)
         _write_index(root)
         _write_human_doc(root, record)
@@ -170,6 +176,73 @@ def register_solver_result(root: Path, result: dict[str, Any]) -> str:
             os.fsync(stream.fileno())
         fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
     return manifest_path.relative_to(root).as_posix()
+
+
+def record_build_attempt(
+    root: Path, case_dir: Path, task_id: str, result: dict[str, Any],
+    commands: list[str],
+) -> str:
+    build_commands = [
+        command for command in commands
+        if any(match.group("tool").lower() != "wclean"
+               for match in COMPILE_COMMAND.finditer(command))
+    ]
+    if not build_commands:
+        return ""
+    manifest = result.get("solver_manifest") or {}
+    details = result.get("details") or []
+
+    def description(key: str, label: str) -> str:
+        value = manifest.get(key) if isinstance(manifest, dict) else ""
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+        for detail in details:
+            if isinstance(detail, str) and detail.startswith(label):
+                return detail[len(label):].strip()
+        return ""
+
+    purpose = description("build_purpose", "编译代码功能：")
+    rationale = description("build_rationale", "需要编译的原因：")
+    missing = []
+    if not purpose:
+        missing.append("代码功能")
+    if not rationale:
+        missing.append("编译原因")
+    if missing:
+        result["status"] = "blocked"
+        result["summary"] = "编译记录不完整：缺少" + "、".join(missing) + "。"
+        result["next_request"] = "coder 需补充本次编译代码的功能和编译原因后重新提交；无需重复授权。"
+        result.setdefault("details", []).insert(
+            0, "编译记录缺少" + "、".join(missing) + "；不得视为已通过算例验证。"
+        )
+    root = root.resolve()
+    initialize_solver_library(root)
+    record = {
+        "schema": "openfoam-build-attempt/v1",
+        "time": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "task_id": task_id,
+        "case_dir": str(case_dir.resolve()),
+        "status": result["status"],
+        "artifact_id": manifest.get("artifact_id", "") if isinstance(manifest, dict) else "",
+        "build_purpose": purpose,
+        "build_rationale": rationale,
+        "commands": build_commands,
+        "log_files": result.get("log_files") or [],
+        "summary": result.get("summary", ""),
+    }
+    path = root / "registry" / "builds.jsonl"
+    with (root / ".locks" / "registry.lock").open("a+") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+    if purpose:
+        result.setdefault("details", []).insert(0, f"编译代码功能：{purpose}")
+    if rationale:
+        result.setdefault("details", []).insert(1 if purpose else 0, f"需要编译的原因：{rationale}")
+    result.setdefault("details", []).insert(2, "共享编译记录：registry/builds.jsonl")
+    return "registry/builds.jsonl"
 
 
 def _write_index(root: Path) -> None:
@@ -205,6 +278,8 @@ def _write_human_doc(root: Path, record: dict[str, Any]) -> None:
         f"- 验证状态：`{record['validation_status']}`\n"
         f"- OpenFOAM：`{identity['project']} {identity['version']} {identity['options']}`\n"
         f"- 编译器：`{identity['compiler']}`\n\n"
+        f"## 代码功能\n\n{record.get('build_purpose', '历史产物未记录')}\n\n"
+        f"## 编译原因\n\n{record.get('build_rationale', '历史产物未记录')}\n\n"
         "## 功能\n\n" + lines(record["capabilities"]) + "\n\n"
         "## 算法\n\n" + lines(record["algorithms"]) + "\n\n"
         f"## 实现方法\n\n{record['implementation']}\n\n"

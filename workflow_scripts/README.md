@@ -103,18 +103,24 @@ ALLOW_SOLVER_COMPILE=true
 `Make/files` 必须且只能声明一个指向 `localSolver/artifacts/<artifact-id>/` 的绝对 `EXE` 或
 `LIB` 目标；共享库应使用
 `LIB`，不得添加虚假 `EXE`。`EXE` 通过本地 `-help` 检查，`LIB` 通过宿主求解器 `-libs`
-加载检查；当前算例的有界 smoke test 由 writer 完成。任务结束后建议将开关恢复为 `false`。
+加载检查；当前算例的有界 smoke test 由 writer 完成。执行 `./initialize.sh` 后，授权会写入
+`task/workflow.json` 并对后续提交持续有效。要撤销，改为 `false` 并重新执行 `./initialize.sh`；
+已在运行的提交仍使用提交时记录的授权值。
 
 coder 路由和产物选择只有三个日常接口：
 
 ```bash
 CODER_MODE="auto"          # auto、always、disabled
 SOLVER_ARTIFACT_ID=""      # 非空时严格核对该 artifact
-ALLOW_SOLVER_COMPILE=false # 仅授权当前提交编译
+ALLOW_SOLVER_COMPILE=false # 持久授权开关；修改后执行 ./initialize.sh
 ```
 
 机器清单位于 `localSolver/registry/solvers/`，人类说明位于 `localSolver/docs/solvers/`，二者由
-编排器在 coder 返回 `solver_ready` 后原子更新。
+编排器在 coder 返回 `solver_ready` 后更新。新编译产物必须说明代码功能及本任务为何需要编译，
+这两项会写入算例 `task/history.md` 和共享库的人类说明。每次编译尝试（含失败或审计阻塞）
+还会写入 `localSolver/registry/builds.jsonl`，记录代码功能、编译原因、命令、状态及任务来源；
+说明缺失时交接被阻塞，history 会提示补充。构建通过只表示产物已生成，算例 smoke
+及生产验证仍须分别完成。
 
 然后在本目录执行对应脚本：
 
@@ -196,6 +202,8 @@ CODEX_RETRY_MAX_TOTAL_SECONDS=180
 证据说明、计算过程和风险说明均要求使用中文；命令、文件路径、配置键、变量名、单位、模型/求解器名
 以及必须逐字保留的 OpenFOAM 原始报错不翻译，外文原始报错应附简短中文说明。该规则只作用于更新
 后的新记录，不会重写既有 `history.md` 或 `events.jsonl`，也不会改变机器事件的 JSON Schema。
+新 `history.md` 记录先显示状态和后续动作，再显示简要说明；文件、命令和日志仅展示前几项及
+总数。完整证据保留在 `task/events.jsonl`，历史记录中的“就绪”不等于算例 smoke 或生产验证完成。
 
 初始化会在缺失时创建 `task/case_conditions.md` 固定模板，且不会覆盖已有内容。writer 首次建例或
 修改 `0/`、`0.orig/`、`constant/`、`system/`、`simulation_spec.json` 后必须同步更新对应章节；

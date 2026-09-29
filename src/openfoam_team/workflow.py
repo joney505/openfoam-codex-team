@@ -23,7 +23,7 @@ from .run_store import RunStore
 from .mineru import prepare_reader_materials
 from .performance_report import load_performance_report
 from .solver_evidence import write_run_evidence
-from .solver_registry import build_lock, catalog_summary, register_solver_result
+from .solver_registry import build_lock, catalog_summary, record_build_attempt, register_solver_result
 from .storage import (
     append_event,
     append_history,
@@ -702,6 +702,7 @@ def build_workflow(
                 if failures:
                     result = empty_result("blocked", "生产准入失败：" + " ".join(failures))
         elif role == "coder":
+            build_commands = list(result.get("commands") or []) + list(result.get("_trace_commands") or [])
             result = enforce_coder_policy(
                 case_dir,
                 result,
@@ -727,12 +728,21 @@ def build_workflow(
                     Path(config["solver_library"]), result
                 )
                 if manifest_path:
-                    result.setdefault("details", []).append(
-                        f"共享求解器 manifest：{manifest_path}"
-                    )
+                    result.setdefault("details", []).insert(0, f"共享求解器 manifest：{manifest_path}")
             except (OSError, ValueError) as exc:
-                result = empty_result("blocked", f"共享求解器登记失败：{exc}")
+                result["status"] = "blocked"
+                result["summary"] = f"共享求解器登记失败：{exc}"
+                result.setdefault("details", []).append(f"登记失败：{exc}")
                 result["next_request"] = "修正 artifact 或 manifest 后重新提交 coder。"
+            try:
+                record_build_attempt(
+                    Path(config["solver_library"]), case_dir, state["task_id"],
+                    result, build_commands,
+                )
+            except OSError as exc:
+                result["status"] = "blocked"
+                result["summary"] = f"共享编译记录写入失败：{exc}"
+                result["next_request"] = "检查 localSolver/registry 写权限后重新提交。"
         else:
             result.pop("_trace_commands", None)
         if role == "reader":

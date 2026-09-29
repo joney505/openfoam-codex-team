@@ -44,11 +44,13 @@
         "capabilities": {"type": "array", "items": {"type": "string"}},
         "algorithms": {"type": "array", "items": {"type": "string"}},
         "implementation": {"type": "string"},
+        "build_purpose": {"type": "string"},
+        "build_rationale": {"type": "string"},
         "applicability": {"type": "array", "items": {"type": "string"}},
         "references": {"type": "array", "items": {"type": "string"}},
         "validation_status": {"type": "string"}
       },
-      "required": ["artifact_id", "solver_name", "kind", "artifact_path", "capabilities", "algorithms", "implementation", "applicability", "references", "validation_status"],
+      "required": ["artifact_id", "solver_name", "kind", "artifact_path", "capabilities", "algorithms", "implementation", "build_purpose", "build_rationale", "applicability", "references", "validation_status"],
       "additionalProperties": false
     }
   },
