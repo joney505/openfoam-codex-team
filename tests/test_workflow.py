@@ -53,7 +53,12 @@ from openfoam_team.storage import (
     save_reader_materials_manifest,
     validate_reader_directories,
 )
-from openfoam_team.submission import list_submissions, queue_submission, run_job
+from openfoam_team.submission import (
+    list_submissions,
+    queue_submission,
+    recover_stale_submissions,
+    run_job,
+)
 from openfoam_team.timestep import (
     assess_risks,
     collect_timestep_reference_evidence,
@@ -1538,6 +1543,37 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn("当前等待：coder 返回结构化结果", display)
             self.assertIn("后台 worker：PID", display)
             self.assertIn("（运行中）", display)
+
+    def test_status_query_recovers_exited_submission_worker(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            schema = (
+                Path(__file__).resolve().parents[1]
+                / "schemas"
+                / "agent_result.schema.json"
+            )
+            with patch(
+                "openfoam_team.submission.subprocess.Popen", return_value=Mock(pid=987654)
+            ):
+                queued = queue_submission(case, "prepare", schema, 3, None, 60, False)
+            write_agent_status(
+                case,
+                task_id=queued["task_id"],
+                phase="waiting_for_agent",
+                current_agent="writer",
+                waiting_for="writer 返回结构化结果",
+                worker_pid=987654,
+            )
+            with patch("openfoam_team.submission.os.kill", side_effect=ProcessLookupError):
+                display = human_status(case)
+            job = list_submissions(case)[0]
+            self.assertEqual(job["status"], "failed")
+            self.assertIn("工作流异常", display)
+            self.assertIn("人类检查提交日志", display)
+            events = (case / "task" / "events.jsonl").read_text().splitlines()
+            self.assertEqual(json.loads(events[-1])["kind"], "submission_stale_worker")
+            self.assertIn("submission worker 已退出", (case / "task" / "history.md").read_text())
 
     def test_primary_run_script_contract_and_legacy_config(self):
         with tempfile.TemporaryDirectory() as temp:

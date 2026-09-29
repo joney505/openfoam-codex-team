@@ -87,6 +87,10 @@ def read_agent_status(case_dir: Path) -> dict[str, Any]:
 
 
 def human_status(case_dir: Path) -> str:
+    # A status query is also the recovery boundary for abruptly exited workers.
+    from .submission import recover_stale_submissions
+
+    recover_stale_submissions(case_dir)
     suspended = case_paths(case_dir)["shutdown"].is_file()
     status = read_agent_status(case_dir)
     submissions = _submission_records(case_dir)

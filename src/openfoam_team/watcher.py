@@ -269,9 +269,11 @@ def request_stop(case_dir: Path, run_id: str) -> Dict[str, Any]:
 
 def recover_active(case_dir: Path) -> Dict[str, int]:
     from .lifecycle import is_workflow_suspended
+    from .submission import recover_stale_submissions
 
     if is_workflow_suspended(case_dir):
         return {"recovered": 0, "interrupted": 0, "suspended": 1}
+    recover_stale_submissions(case_dir)
     store = RunStore(case_dir)
     recovered = 0
     interrupted = 0

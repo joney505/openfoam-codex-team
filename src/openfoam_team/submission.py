@@ -11,7 +11,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence
 
-from .agent_status import write_agent_status
+from .agent_status import read_agent_status, write_agent_status
 from .lifecycle import is_workflow_suspended
 from .log_policy import prune_workflow_logs, workflow_log_dir
 from .storage import (
@@ -184,6 +184,92 @@ def list_submissions(case_dir: Path) -> list[Dict[str, Any]]:
         value.pop("schema_path", None)
         values.append(value)
     return sorted(values, key=lambda item: item.get("created_at", ""), reverse=True)
+
+
+def recover_stale_submissions(case_dir: Path) -> list[str]:
+    """Finalize queued/running submissions whose worker process has exited."""
+    case_dir = case_dir.resolve()
+    runtime = case_paths(case_dir)["runtime"]
+    if not runtime.is_dir():
+        return []
+    lock_fd = os.open(runtime / "submission.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return []
+        return _recover_stale_submissions_locked(case_dir)
+    finally:
+        os.close(lock_fd)
+
+
+def _recover_stale_submissions_locked(case_dir: Path) -> list[str]:
+    recovered: list[str] = []
+    for path in case_paths(case_dir)["runtime"].glob("submission-*.json"):
+        try:
+            job = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if job.get("status") not in {"queued", "running"}:
+            continue
+        pid = job.get("worker_pid")
+        if pid and _process_exists(pid):
+            continue
+        reason = "后台 submission worker 已退出，未返回结构化结果。"
+        job.update(status="failed", ended_at=now_iso(), error=reason)
+        _write_job(path, job)
+        recovered.append(str(job.get("task_id", path.stem)))
+        append_event(
+            case_dir,
+            {
+                "task_id": job.get("task_id", ""),
+                "run_id": "",
+                "from": "orchestrator",
+                "to": "human",
+                "kind": "submission_stale_worker",
+                "status": "failed",
+                "summary": reason,
+                "details": [],
+                "files_changed": [],
+                "commands": [],
+                "log_files": [job.get("log_path", "")],
+                "next_request": "检查提交日志后重新提交任务。",
+                "run_command": "",
+                "timeout_seconds": 0,
+                "request_or_discovery": [],
+                "source_analysis": [],
+            },
+        )
+        append_history(
+            case_dir,
+            "orchestrator",
+            {
+                "status": "failed",
+                "summary": reason,
+                "next_request": "检查提交日志后重新提交任务。",
+            },
+        )
+        current = read_agent_status(case_dir)
+        if current.get("task_id") == job.get("task_id"):
+            write_agent_status(
+                case_dir,
+                task_id=job.get("task_id", ""),
+                phase="failed",
+                current_agent="",
+                previous_agent=current.get("current_agent", "orchestrator"),
+                next_agent="human",
+                waiting_for="人类检查提交日志",
+                summary=reason,
+            )
+    return recovered
+
+
+def _process_exists(pid: Any) -> bool:
+    try:
+        os.kill(int(pid), 0)
+    except (OSError, TypeError, ValueError):
+        return False
+    return True
 
 
 def run_job(job_path: Path, lock_fd: int) -> int:
