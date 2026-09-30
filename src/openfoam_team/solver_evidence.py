@@ -20,6 +20,8 @@ DEFAULT_TOTAL_SCAN_BYTES = 16 * 1024 * 1024 * 1024
 DEFAULT_MAX_SCAN_SECONDS = 900
 READ_CHUNK_BYTES = 4 * 1024 * 1024
 MAX_PARSE_LINE_BYTES = 64 * 1024
+FAILURE_HEAD_BYTES = 8 * 1024
+FAILURE_TAIL_BYTES = 64 * 1024
 FATAL_PATTERNS = {
     "foam_fatal": re.compile(rb"FOAM FATAL", re.I),
     "floating_point_exception": re.compile(rb"Floating point exception", re.I),
@@ -380,16 +382,24 @@ def write_run_evidence(
     max_scan_seconds: int = DEFAULT_MAX_SCAN_SECONDS,
 ) -> tuple[Path, dict[str, Any]]:
     preferred = case_dir / run["log_path"]
-    log_path = find_solver_log(case_dir, preferred)
-    evidence = collect_solver_evidence(
-        log_path,
-        target_steps=target_steps,
-        batch_scan_bytes=batch_scan_bytes,
-        total_scan_bytes=total_scan_bytes,
-        max_scan_seconds=max_scan_seconds,
-        cursor_path=evidence_cursor_path(case_dir, log_path),
-    )
-    evidence["log"]["path"] = str(log_path.relative_to(case_dir))
+    if (
+        preferred.is_symlink()
+        or not preferred.is_file()
+        or case_dir.resolve() not in preferred.resolve().parents
+    ):
+        raise ValueError("run log must be a regular file inside the case")
+    if not _has_solver_steps(preferred):
+        evidence = _pre_solver_failure_evidence(case_dir, run, preferred, target_steps)
+    else:
+        evidence = collect_solver_evidence(
+            preferred,
+            target_steps=target_steps,
+            batch_scan_bytes=batch_scan_bytes,
+            total_scan_bytes=total_scan_bytes,
+            max_scan_seconds=max_scan_seconds,
+            cursor_path=evidence_cursor_path(case_dir, preferred),
+        )
+    evidence["log"]["path"] = str(preferred.relative_to(case_dir))
     evidence["run"] = {
         key: run.get(key)
         for key in (
@@ -406,11 +416,12 @@ def write_run_evidence(
     evidence["configuration"] = configuration_evidence(case_dir)
     evidence["postprocessing"] = collect_postprocessing_evidence(case_dir)
     evidence["log_usage"] = log_usage(case_dir)
-    evidence["analysis_limits"] = [
-        "The raw log was reverse-scanned in bounded resumable batches.",
-        "coverage_limited=true means the target was not reached before a total, time, or source limit.",
-        "Result field files were not bulk-read; use explicit post-processing evidence when needed.",
-    ]
+    if evidence["schema"] == "openfoam-solver-evidence/v1":
+        evidence["analysis_limits"] = [
+            "The raw log was reverse-scanned in bounded resumable batches.",
+            "coverage_limited=true means the target was not reached before a total, time, or source limit.",
+            "Result field files were not bulk-read; use explicit post-processing evidence when needed.",
+        ]
     output = case_dir / "task" / "evidence" / f"run-{run['run_id']}-analysis.json"
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(
@@ -421,6 +432,74 @@ def write_run_evidence(
         temporary = Path(stream.name)
     temporary.replace(output)
     return output, evidence
+
+
+def _has_solver_steps(path: Path) -> bool:
+    with path.open("rb") as stream:
+        size = stream.seek(0, os.SEEK_END)
+        stream.seek(max(0, size - 512 * 1024))
+        sample = stream.read()
+    return b"Time =" in sample and (
+        b"Courant Number" in sample or b"ExecutionTime" in sample
+    )
+
+
+def _pre_solver_failure_evidence(
+    case_dir: Path, run: dict[str, Any], path: Path, target_steps: int,
+) -> dict[str, Any]:
+    size = path.stat().st_size
+    with path.open("rb") as stream:
+        head = stream.read(FAILURE_HEAD_BYTES)
+        stream.seek(max(0, size - FAILURE_TAIL_BYTES))
+        tail = stream.read(FAILURE_TAIL_BYTES)
+    tail_text = tail.decode("utf-8", errors="replace")
+    error = re.search(
+        r"FOAM FATAL|MPI_ABORT|(?:^|\n).*?(?:error:|failed|not found)",
+        tail_text, re.IGNORECASE,
+    )
+    context = tail_text[max(0, error.start() - 160):error.start() + 1600] if error else ""
+    stage_path = case_dir / "log" / "workflow" / f"run-{run['run_id']}-stages.json"
+    stages: dict[str, Any] = {}
+    if (
+        stage_path.is_file()
+        and not stage_path.is_symlink()
+        and stage_path.stat().st_size <= 1024 * 1024
+    ):
+        try:
+            candidate = json.loads(stage_path.read_text(encoding="utf-8"))
+            if (
+                isinstance(candidate, dict)
+                and candidate.get("run_id") == run["run_id"]
+                and candidate.get("log_file") == str(path.relative_to(case_dir))
+            ):
+                stages = candidate
+        except (OSError, ValueError):
+            pass
+    return {
+        "schema": "openfoam-run-failure-evidence/v1",
+        "log": {"path": str(path), "size_bytes": size},
+        "coverage": {
+            "target_steps": target_steps,
+            "steps_found": 0,
+            "bytes_examined": min(size, FAILURE_HEAD_BYTES + FAILURE_TAIL_BYTES),
+            "coverage_limited": True,
+            "stop_reason": "solver_steps_not_detected_in_recent_log",
+        },
+        "failure_context": {
+            "head": head.decode("utf-8", errors="replace"),
+            "tail": tail_text,
+            "first_error_in_tail": context,
+            "truncated": size > FAILURE_HEAD_BYTES + FAILURE_TAIL_BYTES,
+        },
+        "stage_index": {
+            "path": str(stage_path.relative_to(case_dir)) if stages else "",
+            "latest_status": stages.get("latest_status", {}),
+        },
+        "analysis_limits": [
+            "No solver time steps were detected in the recent log window; inspect the stage and fatal error before requesting more evidence.",
+            "Only bounded head and tail excerpts of the current run log are included.",
+        ],
+    }
 
 
 def configuration_evidence(case_dir: Path) -> dict[str, Any]:

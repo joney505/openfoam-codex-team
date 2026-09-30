@@ -2163,6 +2163,59 @@ class WorkflowTests(unittest.TestCase):
             )
             self.assertIsNotNone(store.get(run["run_id"])["handled_at"])
 
+    def test_pre_solver_failure_uses_current_log_and_hands_off_to_writer(self):
+        class RepairBackend:
+            def __init__(self):
+                self.roles = []
+
+            def invoke(self, role, case_dir, prompt):
+                self.roles.append(role)
+                if role == "analyzer":
+                    self.assert_evidence(case_dir)
+                    return result("proposal_ready", "修复 scotch 分解库配置")
+                return result("blocked", "测试到达 writer")
+
+            def assert_evidence(self, case_dir):
+                evidence_files = list((case_dir / "task" / "evidence").glob("run-*-analysis.json"))
+                self_evidence = json.loads(evidence_files[0].read_text())
+                assert self_evidence["schema"] == "openfoam-run-failure-evidence/v1"
+                assert self_evidence["log"]["path"].startswith("log/run-")
+                assert "scotchDecomp" in self_evidence["failure_context"]["tail"]
+                assert self_evidence["stage_index"]["latest_status"]["decompose"] == "failed"
+
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            (case / "log" / "old-solver.log").write_text(
+                self._solver_steps(0, 4, 0.4, 1e-7)
+            )
+            store = RunStore(case)
+            run = store.create("task", "repair", "true", 0, 3, 0, None)
+            current_log = case / run["log_path"]
+            current_log.write_text(
+                "OPENFOAM_TEAM_STAGE stage=decompose status=start\n"
+                "FOAM FATAL ERROR: Attempted to use <scotch> without the scotchDecomp library loaded\n"
+                "OPENFOAM_TEAM_STAGE stage=decompose status=failed\n"
+            )
+            write_stage_index(case, current_log, run_id=run["run_id"])
+            store.update(run["run_id"], status="failed", exit_code=1,
+                         termination_reason="decomposePar failed")
+            backend = RepairBackend()
+            final = continue_after_run(case, run["run_id"], backend)
+            self.assertEqual(backend.roles, ["analyzer", "writer"])
+            self.assertEqual(final["last_agent"], "writer")
+            self.assertEqual(final["last_status"], "blocked")
+            evidence = json.loads(
+                (case / "task" / "evidence" / f"run-{run['run_id']}-analysis.json").read_text()
+            )
+            self.assertEqual(evidence["log"]["path"], run["log_path"])
+            self.assertEqual(evidence["coverage"]["steps_found"], 0)
+            self.assertEqual(
+                evidence["coverage"]["stop_reason"],
+                "solver_steps_not_detected_in_recent_log",
+            )
+            self.assertIn("No solver time steps", evidence["analysis_limits"][0])
+
     def test_watcher_classifies_success_and_failure(self):
         with tempfile.TemporaryDirectory() as temp:
             case = Path(temp)
@@ -2519,6 +2572,21 @@ class WorkflowTests(unittest.TestCase):
             self.assertTrue(output.is_file())
             self.assertEqual(evidence["coverage"]["steps_found"], 4)
             self.assertIn("system/controlDict", evidence["configuration"])
+
+    def test_pre_solver_evidence_survives_invalid_stage_index(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            log = case / "log" / "run-test.log"
+            log.write_text("FOAM FATAL ERROR: missing library\n")
+            index = case / "log" / "workflow" / "run-test-stages.json"
+            index.write_text("{invalid")
+            run = {"run_id": "test", "log_path": "log/run-test.log",
+                   "status": "failed", "exit_code": 1}
+            _, evidence = write_run_evidence(case, run)
+            self.assertEqual(evidence["schema"], "openfoam-run-failure-evidence/v1")
+            self.assertEqual(evidence["stage_index"]["latest_status"], {})
+            self.assertIn("FOAM FATAL ERROR", evidence["failure_context"]["tail"])
 
     def test_existing_log_analysis_auto_or_explicit_invokes_analyzer(self):
         class HistoricalAnalyzer:
