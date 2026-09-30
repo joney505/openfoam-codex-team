@@ -1010,6 +1010,57 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(_destination("coder", "need_evidence"), "reader")
         self.assertEqual(_destination("analyzer", "need_evidence"), "reader")
 
+    def test_authorized_compile_status_retries_coder_without_human_handoff(self):
+        class AuthorizedCompileBackend:
+            def __init__(self):
+                self.roles = []
+
+            def invoke(self, role, case_dir, prompt):
+                self.roles.append(role)
+                if role == "writer":
+                    return result("need_solver", "需要已授权的修复构建。")
+                if self.roles.count("coder") == 1:
+                    return result(
+                        "compile_authorization_required",
+                        "误将已有授权识别为缺失授权。",
+                    )
+                return result("solver_not_required", "现有产物可继续使用。")
+
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            backend = AuthorizedCompileBackend()
+            final = build_workflow(backend).invoke(
+                {
+                    "case_dir": str(case),
+                    "task_id": "authorized-compile-retry",
+                    "request": "继续任务",
+                    "cycle": 0,
+                    "max_cycles": 3,
+                    "last_agent": "human",
+                    "last_status": "submitted",
+                    "finished": False,
+                    "result_summary": "",
+                    "run_id": "",
+                    "model": None,
+                    "run_timeout": -1,
+                    "compile_allowed": True,
+                    "solver_library": str(case.parent / "localSolver"),
+                    "coder_mode": "auto",
+                    "solver_artifact_id": "",
+                    "coder_calls": 0,
+                    "reader_directories": [],
+                    "reader_request": "",
+                    "reader_return_to": "writer",
+                    "reader_requester": "human",
+                    "reader_calls": 0,
+                    "reader_parsed_files": [],
+                }
+            )
+            self.assertEqual(backend.roles[:3], ["writer", "coder", "coder"])
+            self.assertNotEqual(backend.roles[1], "human")
+            self.assertEqual(final["last_status"], "blocked")
+
     def test_storage_and_history_signature(self):
         with tempfile.TemporaryDirectory() as temp:
             case = Path(temp)

@@ -838,6 +838,17 @@ def build_workflow(
         else:
             destination = _destination(role, result["status"])
         if (
+            role == "coder"
+            and result.get("status") == "compile_authorization_required"
+            and state.get("compile_allowed")
+            and state.get("coder_calls", 0) < state["max_cycles"]
+        ):
+            result["details"] = list(result.get("details") or []) + [
+                "编译授权已由本任务配置提供；coder 将自动重试，不需要再次请求人类授权。"
+            ]
+            result["next_request"] = "请 coder 继续使用本轮已有授权完成构建或返回可验证的 solver_not_required。"
+            destination = "coder"
+        if (
             role == "writer"
             and result["status"] == "need_solver"
             and state.get("coder_mode", "auto") == "disabled"
@@ -989,10 +1000,15 @@ def build_workflow(
         return END
 
     def after_coder(state: WorkflowState) -> str:
-        if state["finished"] or state["last_status"] in {
-            "blocked",
-            "compile_authorization_required",
-        }:
+        if state["finished"] or state["last_status"] == "blocked":
+            return END
+        # A coder must not hand an already-authorized build back to a human
+        # merely because its response used the authorization-required status.
+        # Give it another autonomous turn to honor the persisted permission;
+        # the call limit remains the final guard against an endless loop.
+        if state["last_status"] == "compile_authorization_required":
+            if state.get("compile_allowed") and state.get("coder_calls", 0) < state["max_cycles"]:
+                return "coder"
             return END
         if state["last_status"] == "need_evidence":
             return "reader"
@@ -1035,7 +1051,7 @@ def build_workflow(
     graph.add_conditional_edges(
         "writer", after_writer, ["coder", "runner", "analyzer", "reader", END]
     )
-    graph.add_conditional_edges("coder", after_coder, ["writer", "reader", END])
+    graph.add_conditional_edges("coder", after_coder, ["coder", "writer", "reader", END])
     graph.add_conditional_edges("runner", after_runner, ["writer", "analyzer", END])
     graph.add_conditional_edges("analyzer", after_analyzer, ["writer", "reader", END])
     graph.add_conditional_edges(
