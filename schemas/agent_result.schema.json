@@ -12,6 +12,7 @@
         "solver_not_required",
         "compile_authorization_required",
         "need_analysis",
+        "need_writer",
         "need_evidence",
         "completed",
         "issue",

@@ -824,7 +824,9 @@ def build_workflow(
             except (OSError, ValueError, sqlite3.Error) as exc:
                 result = empty_result("issue", f"后台运行启动失败：{exc}")
 
-        cycle = state["cycle"] + (1 if role == "analyzer" else 0)
+        cycle = state["cycle"] + (
+            1 if role == "analyzer" or (role == "runner" and result["status"] == "need_writer") else 0
+        )
         coder_calls = state.get("coder_calls", 0) + (1 if role == "coder" else 0)
         reader_calls = state.get("reader_calls", 0) + (1 if role == "reader" else 0)
         if role == "reader":
@@ -849,7 +851,15 @@ def build_workflow(
             result["next_request"] = "计算由人类停止；分析后等待新任务，不自动修改或重启。"
         if cycle >= state["max_cycles"] and destination not in {"watcher", "human"}:
             destination = "human"
-            result["next_request"] = "已达到最大分析循环次数，需要人类检查后重新提交。"
+            if result["status"] == "need_writer":
+                result["details"] = list(result["details"]) + [
+                    f"原接力请求：{result['next_request']}"
+                ]
+                result["status"] = "blocked"
+                result["summary"] = "runner 请求 writer 修复，但已达到最大接力循环次数。"
+                result["next_request"] = "检查重复出现的配置问题后重新提交任务。"
+            else:
+                result["next_request"] = "已达到最大分析循环次数，需要人类检查后重新提交。"
         evidence_file = ""
         if role == "reader":
             try:
@@ -997,6 +1007,8 @@ def build_workflow(
             "blocked",
         }:
             return END
+        if state["last_status"] == "need_writer":
+            return "writer"
         return "analyzer" if state["last_status"] == "issue" else END
 
     def after_analyzer(state: WorkflowState) -> str:
@@ -1024,7 +1036,7 @@ def build_workflow(
         "writer", after_writer, ["coder", "runner", "analyzer", "reader", END]
     )
     graph.add_conditional_edges("coder", after_coder, ["writer", "reader", END])
-    graph.add_conditional_edges("runner", after_runner, ["analyzer", END])
+    graph.add_conditional_edges("runner", after_runner, ["writer", "analyzer", END])
     graph.add_conditional_edges("analyzer", after_analyzer, ["writer", "reader", END])
     graph.add_conditional_edges(
         "reader", after_reader, ["writer", "coder", "analyzer", END]
@@ -1340,6 +1352,7 @@ def _destination(role: str, status: str) -> str:
         ("runner", "launch_requested"): "watcher",
         ("runner", "completed"): "human",
         ("runner", "issue"): "analyzer",
+        ("runner", "need_writer"): "writer",
         ("analyzer", "proposal_ready"): "writer",
         ("analyzer", "need_evidence"): "reader",
         ("analyzer", "validated"): "human",

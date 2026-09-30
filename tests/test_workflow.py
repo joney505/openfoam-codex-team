@@ -1002,6 +1002,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(_destination("writer", "need_solver"), "coder")
         self.assertEqual(_destination("coder", "solver_ready"), "writer")
         self.assertEqual(_destination("runner", "issue"), "analyzer")
+        self.assertEqual(_destination("runner", "need_writer"), "writer")
         self.assertEqual(_destination("runner", "launch_requested"), "watcher")
         self.assertEqual(_destination("analyzer", "proposal_ready"), "writer")
         self.assertEqual(_destination("analyzer", "validated"), "human")
@@ -1963,6 +1964,84 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(final["last_status"], "blocked")
             self.assertIn("scripts/production.sh", backend.prompt)
             self.assertIn("主运行脚本不存在", final["result_summary"])
+
+    def test_runner_hands_known_configuration_fix_to_writer(self):
+        class RepairBackend:
+            def __init__(self):
+                self.roles = []
+
+            def invoke(self, role, case_dir, prompt):
+                self.roles.append(role)
+                if role == "writer":
+                    write_contract_scripts(case_dir)
+                    return result("ready_for_run", "case ready")
+                if role == "runner" and self.roles.count("runner") == 1:
+                    value = result("need_writer", "endTime remains 200")
+                    value["next_request"] = "Set system/controlDict endTime to 100"
+                    return value
+                if role == "runner":
+                    return result("completed", "run complete")
+                raise AssertionError(f"unexpected role: {role}")
+
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            backend = RepairBackend()
+            state = {
+                "case_dir": str(case),
+                "task_id": "runner-repair",
+                "request": "run to 100 seconds",
+                "cycle": 0,
+                "max_cycles": 2,
+                "last_agent": "human",
+                "last_status": "submitted",
+                "finished": False,
+                "result_summary": "",
+                "run_id": "",
+                "model": None,
+                "run_timeout": -1,
+                "compile_allowed": False,
+                "solver_library": str(case.parent / "localSolver"),
+            }
+            final = build_workflow(backend).invoke(state)
+            self.assertEqual(backend.roles, ["writer", "runner", "writer", "runner"])
+            self.assertEqual(final["last_status"], "completed")
+            self.assertEqual(final["cycle"], 1)
+            events = [json.loads(line) for line in (case / "task" / "events.jsonl").read_text().splitlines()]
+            self.assertEqual(next(item for item in events if item["from"] == "runner")["to"], "writer")
+
+    def test_runner_writer_handoff_stops_at_cycle_limit(self):
+        class RepeatedRepairBackend(FakeBackend):
+            def invoke(self, role, case_dir, prompt):
+                if role == "runner":
+                    value = result("need_writer", "endTime remains 200")
+                    value["next_request"] = "Set system/controlDict endTime to 100"
+                    return value
+                return super().invoke(role, case_dir, prompt)
+
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            state = {
+                "case_dir": str(case),
+                "task_id": "runner-repair-limit",
+                "request": "run to 100 seconds",
+                "cycle": 0,
+                "max_cycles": 1,
+                "last_agent": "human",
+                "last_status": "submitted",
+                "finished": False,
+                "result_summary": "",
+                "run_id": "",
+                "model": None,
+                "run_timeout": -1,
+                "compile_allowed": False,
+                "solver_library": str(case.parent / "localSolver"),
+            }
+            final = build_workflow(RepeatedRepairBackend()).invoke(state)
+            self.assertEqual(final["last_status"], "blocked")
+            self.assertIn("最大接力循环次数", final["result_summary"])
+            self.assertIn("原接力请求：Set system/controlDict endTime to 100", (case / "task" / "history.md").read_text())
 
     def test_runner_cannot_launch_after_breaking_primary_script(self):
         class BrokenRunnerBackend(FakeBackend):
