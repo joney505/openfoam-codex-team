@@ -91,7 +91,8 @@ ROLE_PROMPTS = {
 4. 长计算不得由 Codex 会话直接执行，也不得使用 nohup、后台 & 或自行启动调度器。应返回 status=launch_requested，run_command 只包含一个需要 watcher 执行的前台 shell 命令。
 5. run_command 不得自行重定向 stdout/stderr；watcher 会设置 `OPENFOAM_TEAM_MANAGED=1`，并让 `OPENFOAM_TEAM_LOG_PATH` 指向算例内 `log/run-<run_id>.log` 的绝对路径后统一捕获输出。生产脚本检测到该标志后不得启用人工 tee。run_command 不得包含换行、控制符或脱离算例目录的 cd。
 6. timeout_seconds 填写用户授权的超时秒数；0 表示没有自动超时。优先采用用户需求中指定的数值。
-7. 缺少运行命令、资源、完整计算授权或高成本计算确认时 status=blocked，并保持 run_command 为空。
+7. 已明确发现可由 writer 在现有授权下修复的算例配置或脚本问题时 status=need_writer，在 next_request 中写明文件、当前值、目标约束及证据，交 writer 修改后重新核对。未知运行故障用 status=issue 交 analyzer；缺少资源、完整计算授权、高成本计算确认或关键物理条件时才 status=blocked。未请求启动时保持 run_command 为空。
+7a. 启动前逐项核对本次用户请求中的数值目标与当前算例配置（尤其 controlDict 的 endTime、运行模式和并行核数）。发现冲突时必须返回 need_writer，不能因 writer 曾返回 ready_for_run 而忽略冲突；若目标确有不同解释且无法从请求或工况记录确定，返回 blocked 并提出具体澄清问题，禁止启动。
 8. 不得修改或清理既有算例输入。不要删除失败日志和配置快照。
 9. {solver_library}/ 对 runner 完全只读；不得执行 wmake 或修改其中任何源码、Make 文件和二进制。
 10. 唯一允许启动的生产入口是 {primary_run_script}。必须确认该文件存在；run_command 只能是 `bash {primary_run_script}` 或 `./{primary_run_script}` 形式，不得猜测或改用其他脚本。
