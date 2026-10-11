@@ -65,16 +65,19 @@ def prepare_reader_materials(
     manifest = _load_json(manifest_path, {"sources": {}})
     results: list[dict[str, Any]] = []
     details: list[str] = []
-    for source in sources[: int(config["mineru_max_batch_files"])]:
-        key = _source_key(case_dir, source)
-        cached = manifest.get("sources", {}).get(key)
-        if cached and _cached_outputs_exist(case_dir, cached):
-            results.append(cached)
-            continue
-        result = _parse_one(case_dir, source, output_root, config)
-        manifest.setdefault("sources", {})[key] = result
-        results.append(result)
-        details.extend(result.get("details", []))
+    batch_size = int(config["mineru_max_batch_files"])
+    for batch_start in range(0, len(sources), batch_size):
+        batch = sources[batch_start : batch_start + batch_size]
+        for source in batch:
+            key = _source_key(case_dir, source)
+            cached = manifest.get("sources", {}).get(key)
+            if cached and _cached_outputs_exist(case_dir, source, cached):
+                results.append(cached)
+                continue
+            result = _parse_one(case_dir, source, output_root, config)
+            manifest.setdefault("sources", {})[key] = result
+            results.append(result)
+            details.extend(result.get("details", []))
     _atomic_json(manifest_path, manifest)
     parsed_files = [
         item["output_file"]
@@ -268,6 +271,7 @@ def _decode_mcp_body(body: str) -> Any:
 
 
 def _materialize_response(output_dir: Path, source: str, response: Any) -> Path:
+    _validate_response(response)
     candidates = _find_output_files(output_dir)
     if candidates:
         return candidates[0]
@@ -277,8 +281,39 @@ def _materialize_response(output_dir: Path, source: str, response: Any) -> Path:
         raise ValueError("MinerU response did not contain saved output or text")
     target = output_dir / (Path(source).stem or "url")
     target = target.with_suffix(".md")
-    target.write_text(text, encoding="utf-8")
+    target.write_text(text.strip() + "\n", encoding="utf-8")
     return target
+
+
+def _validate_response(response: Any) -> None:
+    """Reject MCP/tool error envelopes before accepting any extracted text."""
+    errors: list[str] = []
+
+    def visit(value: Any, path: str = "response") -> None:
+        if isinstance(value, dict):
+            if value.get("isError") is True:
+                errors.append(f"{path}: isError=true")
+            status = value.get("status")
+            if isinstance(status, str) and status.lower() in {
+                "error", "failed", "failure", "timeout", "timed_out",
+            }:
+                errors.append(f"{path}.status={status}")
+            for key, child in value.items():
+                visit(child, f"{path}.{key}")
+        elif isinstance(value, list):
+            for index, child in enumerate(value):
+                visit(child, f"{path}[{index}]")
+        elif isinstance(value, str):
+            candidate = value.strip()
+            if candidate.startswith("{") or candidate.startswith("["):
+                try:
+                    visit(json.loads(candidate), f"{path}.json")
+                except json.JSONDecodeError:
+                    pass
+
+    visit(response)
+    if errors:
+        raise RuntimeError("MinerU returned an error response: " + "; ".join(errors[:5]))
 
 
 def _extract_text(value: Any) -> str:
@@ -355,13 +390,34 @@ def _source_hash(case_dir: Path, source: str) -> str:
     return hashlib.sha256(value).hexdigest()[:20]
 
 
-def _cached_outputs_exist(case_dir: Path, value: dict[str, Any]) -> bool:
+def _cached_outputs_exist(
+    case_dir: Path, source: str, value: dict[str, Any]
+) -> bool:
     output = value.get("output_file")
-    return bool(output and (case_dir / output).is_file())
+    if value.get("status") not in {"success", "fallback"}:
+        return False
+    if value.get("source_sha256") != _source_hash(case_dir, source):
+        return False
+    if value.get("parser") not in {"mineru", "fallback"}:
+        return False
+    path = case_dir / output if isinstance(output, str) else Path()
+    return bool(
+        output
+        and path.is_file()
+        and path.suffix.lower() == ".md"
+        and path.stat().st_size > 0
+    )
 
 
 def _find_output_files(output_dir: Path) -> list[Path]:
-    return sorted(path for path in output_dir.rglob("*") if path.is_file())
+    markdown = [
+        path for path in output_dir.rglob("*.md")
+        if path.is_file() and path.stat().st_size > 0
+    ]
+    return sorted(
+        markdown,
+        key=lambda path: (path.name.lower() != "full.md", path.as_posix()),
+    )
 
 
 def _inside_case(path: Path, case_dir: Path) -> bool:

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .run_store import RunStore, process_start_ticks, same_process
+from .process_control import terminate_process_group
 from .storage import case_paths, now_iso
 
 
@@ -127,7 +128,7 @@ def _stop_runs(case_dir: Path, grace_seconds: int) -> list[str]:
         if run["status"] == "running" and same_process(
             case_dir, run.get("pid"), run.get("process_start_ticks")
         ):
-            _terminate_process_group(run, grace_seconds)
+            terminate_process_group(run, grace_seconds)
         store.update(
             run_id,
             status="stopped",
@@ -153,24 +154,6 @@ def _stop_watchers_and_handlers(case_dir: Path, grace_seconds: int) -> list[int]
                 _terminate_session(int(pid), grace_seconds)
                 stopped.append(int(pid))
     return stopped
-
-
-def _terminate_process_group(run: dict[str, Any], grace_seconds: int) -> None:
-    pgid = run.get("pgid")
-    if not pgid:
-        return
-    try:
-        os.killpg(int(pgid), signal.SIGTERM)
-    except ProcessLookupError:
-        return
-    _wait_dead(run.get("pid"), grace_seconds)
-    if same_process(
-        Path(run["case_dir"]), run.get("pid"), run.get("process_start_ticks")
-    ):
-        try:
-            os.killpg(int(pgid), signal.SIGKILL)
-        except ProcessLookupError:
-            pass
 
 
 def _terminate_session(pid: int, grace_seconds: int) -> None:

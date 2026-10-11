@@ -1,5 +1,11 @@
 # 更新记录
 
+## 2026-10-11
+
+- 强化 MinerU 结果校验：拒绝嵌套错误响应，缓存绑定原始材料哈希，主输出只接受非空 Markdown，并跨受限批次处理全部材料。
+- 收紧 reader 引用审计，解析文件只能作为辅助检索来源，不能替代原始获准材料；合并 lifecycle 和 watcher 的进程组终止实现。
+- 新增 [文献对照说明](docs/research-alignment.md)，记录 Foam-Agent、MetaOpenFOAM 和 OpenFOAMGPT 文献及已核验开源仓库引用。
+
 本文件记录项目级功能、修复、配置和文档变更，按日期倒序排列。每次项目更新应在同一次
 Git 提交中更新本文件，并推送到 `main`，使记录可在 GitHub 仓库页面直接查看。
 
