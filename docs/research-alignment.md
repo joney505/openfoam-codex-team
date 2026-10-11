@@ -4,9 +4,10 @@ This note records the evidence used for the reliability changes in the OpenFOAM
  Codex Team workflow. The papers consistently separate executable completion from
 mesh, numerical, post-processing, and physical validation; they also use retrieval
 and review history to prevent repeated failed repairs. Document extraction is an
-input adapter, not the defining capability of these systems. The local workflow
-keeps its configured MinerU integration and fallback behavior, while treating it
-as optional infrastructure rather than the reader's conceptual center.
+input stage, not the validation authority. The local workflow keeps its configured
+MinerU integration and fallback behavior: parsed output is the reader's primary
+full-text input, while the original PDF or other source is reserved for precise
+evidence verification.
 
 ## More suitable ideas for this workflow
 
@@ -40,8 +41,8 @@ reviewed material, so no repository is attributed to them here.
 - Configured document-parser envelopes, cache entries, and selected output files
   are validated before reader evidence is accepted. This prevents a transport
   error, stale parse, image, or parsed-file citation from becoming authoritative
-  evidence. MinerU remains one supported adapter and is not required by the
-  workflow's evidence model.
+  evidence. MinerU remains the configured parsing adapter, while the evidence
+  model still requires the original source for verification.
 - All reader inputs are processed across bounded batches; the batch size limits
   request granularity and no longer silently drops documents.
 - The lifecycle and watcher use one identity-checked process-group termination
