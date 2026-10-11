@@ -1,11 +1,25 @@
 # Agent Literature Alignment
 
 This note records the evidence used for the reliability changes in the OpenFOAM
-Codex Team workflow. The papers consistently separate executable completion from
+ Codex Team workflow. The papers consistently separate executable completion from
 mesh, numerical, post-processing, and physical validation; they also use retrieval
-and review history to prevent repeated failed repairs. The local workflow already
-has those role boundaries and evidence gates, so this update strengthens their
-contracts instead of adding another agent or a large RAG dependency.
+and review history to prevent repeated failed repairs. Document extraction is an
+input adapter, not the defining capability of these systems. The local workflow
+keeps its configured MinerU integration and fallback behavior, while treating it
+as optional infrastructure rather than the reader's conceptual center.
+
+## More suitable ideas for this workflow
+
+| Source | Useful idea | Fit in the current project |
+|---|---|---|
+| Foam-Agent / 2.0 | Dependency-ordered case generation and repeated-error fingerprints | Strong fit: reinforce writer handoff and stop repeated repairs without adding an agent. |
+| MetaOpenFOAM 2.0 | Task decomposition plus Linux/Python post-processing and final numerical/physical review | Strong fit: align evidence packages and analyzer gates; keep execution under watcher. |
+| OpenFOAMGPT | Tutorial retrieval and iterative correction for solver/dictionary choices | Moderate fit: use authorized references and solver registry; avoid a mandatory new vector database. |
+| OpenFOAMGPT 2.0 | Mesh quality checks, parameter studies, reproducible environments, and post-processing | Strong fit: expand validation contracts and explicit parameter-study workflows incrementally. |
+
+The common limitation is also relevant: benchmark execution success does not
+prove physical fidelity, and human oversight remains necessary for complex
+geometry, boundary conditions, and acceptance decisions.
 
 ## Sources
 
@@ -23,9 +37,11 @@ reviewed material, so no repository is attributed to them here.
 
 ## Local changes justified by the sources
 
-- MinerU tool envelopes, cache entries, and selected output files are validated
-  before reader evidence is accepted. This prevents a transport error, stale
-  parse, image, or parsed-file citation from becoming authoritative evidence.
+- Configured document-parser envelopes, cache entries, and selected output files
+  are validated before reader evidence is accepted. This prevents a transport
+  error, stale parse, image, or parsed-file citation from becoming authoritative
+  evidence. MinerU remains one supported adapter and is not required by the
+  workflow's evidence model.
 - All reader inputs are processed across bounded batches; the batch size limits
   request granularity and no longer silently drops documents.
 - The lifecycle and watcher use one identity-checked process-group termination
