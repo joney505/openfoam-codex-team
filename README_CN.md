@@ -278,13 +278,12 @@ READER_DIRECTORIES=("references/papers" "references/datasets")
 旧算例内 `localSolver` 重叠。同时在 `request.md` 或 `adjustment.md` 写明分析目标；任务结束后建议
 恢复 `READER_ENABLED=false`。
 
-reader 获准运行时，编排器会优先调用 WSL 本地 MinerU MCP 解析 PDF、Word、PPT、Excel、图片、HTML
-和显式允许的网页 URL，再把解析结果交给 reader。输出固定放在算例内的
-`papers/mineru_output/`，MinerU 不可用时有限重试后回退到本地解析器。详细配置和数据外传说明见
-`workflow_scripts/README.md`。
+reader 以获准的原始材料目录为权威来源，并以编排器生成的 MinerU/回退解析输出作为全文检索和通读主输入。
+解析输出固定放在算例内的 `papers/mineru_output/`；对已有解析结果，reader 不再整篇重复读取原始 PDF、
+Office、图片或 HTML。原始材料只在解析文本形成候选证据后，用于核验页、节、图、表、公式、上下文和原始位置。
+MinerU MCP 的启用、回退和离线配置见 `workflow_scripts/README.md`。
 
-解析文本是 reader 的主要工作输入；原始文件只在解析结果已经定位出候选证据后，按页、节、图、表、
-公式、幻灯片或单元格做最小范围复核，不再整篇重复读取。无解析结果的数据集或解析失败材料除外。
+解析文件不能替代原始来源：每项证据仍必须引用原始材料及精确定位，并可同时注明对应 parsed_file。
 
 reader 通过 `task/evidence/*.json` 向其他 Agent 提供证据，并将高可读记录追加到
 `task/reader_report.md`。每项结论必须指出材料相对路径及页、节、图、表、公式、行、列或键。

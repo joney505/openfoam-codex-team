@@ -485,12 +485,18 @@ def enforce_reader_result(
 
 
 def _source_has_allowed_file(
-    case_dir: Path, source: str, reader_directories: list[str]
+    case_dir: Path,
+    source: str,
+    reader_directories: list[str],
+    excluded_files: set[str] | None = None,
 ) -> bool:
+    excluded_files = excluded_files or set()
     candidates = re.findall(r"`([^`]+)`", source)
     candidates.extend(re.findall(r"[^\s，,；;：:()（）\[\]]+/[^\s，,；;：:()（）\[\]]+", source))
     for raw_path in candidates:
         relative = Path(raw_path.strip("`'\".。"))
+        if relative.as_posix() in excluded_files:
+            continue
         if relative.is_absolute() or ".." in relative.parts:
             continue
         if not any(
@@ -510,13 +516,36 @@ def _source_has_original_reference(
     reader_directories: list[str],
     reader_source_map: list[dict[str, str]],
 ) -> bool:
-    if _source_has_allowed_file(case_dir, source_analysis, reader_directories):
+    parsed_files = {
+        item.get("parsed_file", "")
+        for item in reader_source_map
+        if item.get("parsed_file")
+    }
+    referenced_files = _referenced_relative_files(source_analysis)
+    if referenced_files & parsed_files:
+        # MinerU output is retrieval material, never the authoritative source.
+        referenced_files -= parsed_files
+    if referenced_files and _source_has_allowed_file(
+        case_dir, source_analysis, reader_directories, parsed_files
+    ):
         return True
     return any(
         re.match(r"https?://", item.get("source", ""), re.IGNORECASE)
         and item["source"] in source_analysis
         for item in reader_source_map
     )
+
+
+def _referenced_relative_files(source_analysis: str) -> set[str]:
+    candidates = re.findall(r"`([^`]+)`", source_analysis)
+    candidates.extend(
+        re.findall(r"[^\s，,；;：:()（）\[\]]+/[^\s，,；;：:()（）\[\]]+", source_analysis)
+    )
+    return {
+        raw.strip("`'\".。")
+        for raw in candidates
+        if not raw.startswith(("http://", "https://"))
+    }
 
 
 def build_workflow(

@@ -32,8 +32,8 @@ COMMON = """
 本任务是否启用 reader：{reader_enabled}
 reader 获准读取的目录：{reader_directories}
 当前 reader 证据需求：{reader_request}
-本轮 MinerU/回退解析结果：{reader_parsed_files}
-本轮原始材料与解析结果映射：{reader_source_map}
+本轮文档解析结果（全文主输入）：{reader_parsed_files}
+本轮原始材料与解析结果映射（原始材料用于验证）：{reader_source_map}
 完整生产计算重构策略：{reconstruct_policy}
 当前机器 CPU/MPI/OpenFOAM 性能报告（仅供建议，不得视为强制核数）：
 {performance_report}

@@ -20,6 +20,7 @@ from .run_store import (
     same_process,
 )
 from .stage_index import write_stage_index
+from .process_control import terminate_process_group
 from .validation import case_manifest, check_preflight
 from .storage import case_paths, load_config, now_iso
 
@@ -195,7 +196,7 @@ def _monitor_owned(
     while True:
         run = store.get(run_id)
         if run["status"] == "stop_requested":
-            _terminate_process_group(run, grace_seconds=10, child=child)
+            terminate_process_group(run, grace_seconds=10, child=child)
             exit_code = child.wait() if child is not None else None
             store.update(
                 run_id,
@@ -209,7 +210,7 @@ def _monitor_owned(
             run["timeout_seconds"] > 0
             and _elapsed_seconds(run) >= run["timeout_seconds"]
         ):
-            _terminate_process_group(run, grace_seconds=10, child=child)
+            terminate_process_group(run, grace_seconds=10, child=child)
             exit_code = child.wait() if child is not None else None
             store.update(
                 run_id,
@@ -417,39 +418,6 @@ def _write_managed_stage_index(case_dir: Path, run_id: str) -> None:
         RunStore(case_dir).append_event(
             run_id, "stage_index_failed", {"error": str(exc)}
         )
-
-
-def _terminate_process_group(
-    run: Dict[str, Any],
-    grace_seconds: int,
-    child: Optional[subprocess.Popen[Any]] = None,
-) -> None:
-    pgid = run.get("pgid")
-    if not pgid or not same_process(
-        Path(run["case_dir"]), run.get("pid"), run.get("process_start_ticks")
-    ):
-        return
-    try:
-        os.killpg(pgid, signal.SIGTERM)
-    except ProcessLookupError:
-        return
-    if child is not None:
-        try:
-            child.wait(timeout=grace_seconds)
-            return
-        except subprocess.TimeoutExpired:
-            pass
-    deadline = time.monotonic() + grace_seconds
-    while time.monotonic() < deadline:
-        if not same_process(
-            Path(run["case_dir"]), run.get("pid"), run.get("process_start_ticks")
-        ):
-            return
-        time.sleep(0.2)
-    try:
-        os.killpg(pgid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
 
 
 def _handle(case_dir: Path, run_id: str, invoke_handler: bool) -> Dict[str, Any]:
