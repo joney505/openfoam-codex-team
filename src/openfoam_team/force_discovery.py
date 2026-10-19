@@ -315,9 +315,11 @@ def _record_discovery(
         "commands": [],
         "log_files": [],
         "next_request": (
-            "在 workflow.local.conf 填写歧义参数后重新发现。"
+            "请确认参数：" + ", ".join(value.get("ambiguous_parameters") or [])
+            + "。候选依据与风险见下方；请在 workflow.local.conf 填写选定值后重新执行发现。"
             if value.get("status") == "needs_confirmation"
-            else ""
+            else ("请按以下阻塞原因补充工况、参数或来源证据后重新执行发现；不能确定的参数请明确标为待确认。"
+                  if value.get("status") == "blocked" and destination == "human" else "")
         ),
         "run_command": "",
         "timeout_seconds": 0,
@@ -333,7 +335,7 @@ def _record_discovery(
             **payload,
         },
     )
-    append_history(case_dir, role, payload)
+    append_history(case_dir, role, payload, destination=destination)
 
 
 def _record_configuration(
@@ -366,7 +368,7 @@ def _record_configuration(
             **payload,
         },
     )
-    append_history(case_dir, "orchestrator", payload)
+    append_history(case_dir, "orchestrator", payload, destination="human")
 
 
 def _blocked(summary: str) -> dict[str, Any]:

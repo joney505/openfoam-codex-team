@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from .agent_status import human_status
+from .mineru import document_status
 from .force_discovery import discover_force_coeffs
 from .log_analysis import analyze_existing_log
 from .lifecycle import resume_workflow, shutdown_workflow
@@ -70,6 +71,8 @@ def parser() -> argparse.ArgumentParser:
     init.add_argument("--codex-retry-max-total-seconds", type=int, default=180)
     init.add_argument("--agent-timeout-seconds", type=int, default=1800)
     init.add_argument("--mineru-enabled", choices=("true", "false"), default="true")
+    init.add_argument("--reader-document-mode", choices=("preprocess", "preparsed"), default="preprocess",
+                      help="preprocess documents or directly read an already parsed directory")
     init.add_argument("--mineru-mcp-url", default="http://127.0.0.1:8001/mcp")
     init.add_argument("--mineru-output-dir", default="papers/mineru_output")
     init.add_argument("--mineru-retry-max-attempts", type=int, default=3)
@@ -170,6 +173,10 @@ def parser() -> argparse.ArgumentParser:
         "agent-status", help="show a human-readable live Agent and calculation status"
     )
     agent_status.add_argument("--case", required=True, type=Path)
+    documents = commands.add_parser("document-status", help="inspect document mode and reader inputs without modifying workflow state")
+    documents.add_argument("--case", required=True, type=Path)
+    documents.add_argument("--reader-dir", action="append", default=[],
+                           help="case-relative input directory; defaults to latest submission")
     stop = commands.add_parser("stop", help="request a monitored run to stop")
     stop.add_argument("--case", required=True, type=Path)
     stop.add_argument("--run-id", required=True)
@@ -308,6 +315,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                 codex_retry_max_total_seconds=args.codex_retry_max_total_seconds,
                 agent_timeout_seconds=args.agent_timeout_seconds,
                 mineru_enabled=args.mineru_enabled == "true",
+                reader_document_mode=args.reader_document_mode,
                 mineru_mcp_url=args.mineru_mcp_url,
                 mineru_output_dir=args.mineru_output_dir,
                 mineru_retry_max_attempts=args.mineru_retry_max_attempts,
@@ -330,6 +338,13 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         return
     if args.command == "status":
         print(json.dumps(load_config(case_dir), ensure_ascii=False, indent=2))
+        return
+    if args.command == "document-status":
+        try:
+            value = document_status(case_dir, args.reader_dir or None)
+        except (OSError, ValueError) as exc:
+            raise SystemExit(str(exc)) from exc
+        print(json.dumps(value, ensure_ascii=False, indent=2))
         return
     if args.command == "script-check":
         try:

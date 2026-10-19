@@ -91,7 +91,10 @@ def initialize_case(
     performance_report_dir: str = "",
     agent_timeout_seconds: int = 1800,
     solver_compile_allowed: bool = False,
+    reader_document_mode: str = "preprocess",
 ) -> Dict[str, Path]:
+    if reader_document_mode not in {"preprocess", "preparsed"}:
+        raise ValueError("reader document mode must be preprocess or preparsed")
     if not case_dir.is_dir():
         raise ValueError(f"Case directory does not exist: {case_dir}")
     if (
@@ -237,6 +240,7 @@ def initialize_case(
         "codex_retry_max_total_seconds": codex_retry_max_total_seconds,
         "agent_timeout_seconds": agent_timeout_seconds,
         "mineru_enabled": mineru_enabled,
+        "reader_document_mode": reader_document_mode,
         "mineru_mcp_url": mineru_mcp_url,
         "mineru_output_dir": output_relative.as_posix(),
         "mineru_retry_max_attempts": mineru_retry_max_attempts,
@@ -324,6 +328,9 @@ def load_config(case_dir: Path) -> Dict[str, Any]:
     config.setdefault("codex_retry_max_total_seconds", 180)
     config.setdefault("agent_timeout_seconds", 1800)
     config.setdefault("mineru_enabled", True)
+    config.setdefault("reader_document_mode", "preprocess")
+    if config["reader_document_mode"] not in {"preprocess", "preparsed"}:
+        raise ValueError("reader document mode must be preprocess or preparsed")
     config.setdefault("mineru_mcp_url", "http://127.0.0.1:8001/mcp")
     config.setdefault("mineru_output_dir", "papers/mineru_output")
     config.setdefault("mineru_retry_max_attempts", 3)
@@ -354,7 +361,8 @@ def reader_materials_manifest(
 ) -> Dict[str, Any]:
     """Build a content-addressed manifest for the authorized reader directories."""
     case_dir = case_dir.resolve()
-    generated_root = (case_dir / load_config(case_dir).get("mineru_output_dir", "papers/mineru_output")).resolve()
+    config = load_config(case_dir)
+    generated_root = (case_dir / config["mineru_output_dir"]).resolve()
     directories = sorted(set(reader_directories))
     files: List[Dict[str, Any]] = []
     digest = hashlib.sha256()
@@ -368,7 +376,7 @@ def reader_materials_manifest(
         for path in sorted(root.rglob("*"), key=lambda item: item.as_posix()):
             if not path.is_file():
                 continue
-            if path == generated_root or generated_root in path.parents:
+            if config["reader_document_mode"] != "preparsed" and (path == generated_root or generated_root in path.parents):
                 continue
             relative = path.relative_to(case_dir).as_posix()
             stat = path.stat()
@@ -466,23 +474,36 @@ def _markdown_list_value(value: Any, technical: bool = False) -> str:
     return _markdown_text(raw)
 
 
-def append_history(case_dir: Path, agent: str, result: Dict[str, Any]) -> None:
+def _markdown_prose(value: Any) -> str:
+    # Preserve paragraphs and lists, but prevent narrative content creating headings.
+    return "\n".join(
+        re.sub(r"^(\s*)([#>])", r"\1\\\2", _markdown_text(line))
+        for line in str(value).splitlines()
+    )
+
+
+def append_history(
+    case_dir: Path, agent: str, result: Dict[str, Any], *, destination: str = ""
+) -> None:
     summary = _markdown_text(result["summary"]) or "无摘要"
     body: List[str] = []
+    if destination:
+        body.append(f"交接对象：{'人类' if destination == 'human' else _markdown_text(destination)}")
     if result.get("next_request"):
-        body.append(f"后续动作：{_markdown_text(result['next_request'])}")
+        label = "面向人类的需求或后续说明" if destination == "human" else "后续接力"
+        body.append(f"后续动作：{label}\n\n{_markdown_prose(result['next_request'])}\n")
+    elif destination == "human":
+        body.append("后续动作：未提出额外操作要求，请查看以下结论与说明。")
     details = result.get("details") or []
     if details:
-        body.append("说明：")
-        body.extend(f"- {_markdown_list_value(value)}" for value in details[:8])
-        if len(details) > 8:
-            body.append(f"- 其余 {len(details) - 8} 条详情见机器事件记录。")
+        body.append("说明：\n")
+        body.extend("- " + _markdown_prose(value).replace("\n", "\n  ") for value in details)
 
     def evidence_list(key: str, label: str, limit: int = 5) -> None:
         values = result.get(key) or []
         if not values:
             return
-        body.append(f"证据-{label}（{len(values)} 项）：")
+        body.append(f"证据-{label}（{len(values)} 项）：\n")
         body.extend(
             f"- {_markdown_list_value(value, technical=True)}"
             for value in values[:limit]
@@ -513,6 +534,46 @@ def append_history(case_dir: Path, agent: str, result: Dict[str, Any]) -> None:
         fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
 
 
+def render_reader_report(result: Dict[str, Any], evidence_file: str) -> str:
+    """Render a human handoff without changing the machine evidence or its meaning."""
+    status = result["status"]
+    label = {"acknowledged": "请求已确认", "evidence_ready": "资料核对通过", "insufficient": "资料不足", "blocked": "暂不能继续"}.get(status, status)
+    if status == "acknowledged":
+        return "\n".join([
+            f"### {_markdown_text(result['summary']) or '请求已确认'}", "",
+            "**处理结果：请求已确认（acknowledged）**", "",
+            _markdown_prose(result.get("next_request") or "无需人类操作；本轮确认已完成。"), "",
+            *("- " + _markdown_prose(item).replace("\n", "\n  ")
+              for item in result.get("request_or_discovery", []) + result.get("details", [])),
+            "", "本次未交付文献证据，不用于建模或参数验证。", "",
+            f"机器记录：{_markdown_code(evidence_file)}", "",
+        ])
+    lines = [
+        f"### {_markdown_text(result['summary']) or '无摘要'}",
+        "", f"**处理结果：{label}（{status}）**", "",
+        "#### 下一步要求", "",
+        "\n\n".join(_markdown_text(line) for line in str(result.get("next_request", "")).splitlines() if line.strip())
+        or "未提供下一步要求；请结合下列证据确认后续处理。",
+        "", "#### 本次需求与发现", "", "需求/发现：", "",
+        *(f"- {_markdown_list_value(item)}" for item in result["request_or_discovery"]),
+        "", "#### 逐项证据与来源", "",
+    ]
+    data = result["data_or_evidence"]
+    sources = result["source_analysis"]
+    for index in range(max(len(data), len(sources))):
+        lines.extend([
+            f"##### {index + 1}. 数据/证据：", "",
+            _markdown_text(data[index]) if index < len(data) else "此项未提供数据。",
+            "", "文档位置/分析：", "",
+            _markdown_text(sources[index]) if index < len(sources) else "此项未提供来源，不能作为已核实证据。",
+            "",
+        ])
+    if result.get("details"):
+        lines.extend(["#### 补充说明", "", *(f"- {_markdown_list_value(item)}" for item in result["details"]), ""])
+    lines.extend([f"机器证据包：{_markdown_code(evidence_file)}", ""])
+    return "\n".join(lines)
+
+
 def append_reader_evidence(
     case_dir: Path,
     task_id: str,
@@ -530,6 +591,8 @@ def append_reader_evidence(
         "requester": requester,
         "status": result["status"],
         "summary": result["summary"],
+        "next_request": result.get("next_request", ""),
+        "details": result.get("details", []),
         "request_or_discovery": result["request_or_discovery"],
         "data_or_evidence": result["data_or_evidence"],
         "source_analysis": result["source_analysis"],
@@ -540,28 +603,7 @@ def append_reader_evidence(
     with report.open("a", encoding="utf-8") as stream:
         fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
         stamp = datetime.now(TZ).strftime("%Y-%m-%d %H:%M:%S")
-        lines = [
-            f"## {stamp} reader",
-            f"### {_markdown_text(result['summary']) or '无摘要'}",
-            f"### 状态：({_markdown_single_line(result['status'])})",
-            "需求/发现：",
-            *(
-                f"- {_markdown_list_value(item)}"
-                for item in result["request_or_discovery"]
-            ),
-            "数据/证据：",
-            *(
-                f"- {_markdown_list_value(item)}"
-                for item in result["data_or_evidence"]
-            ),
-            "文档位置/分析：",
-            *(
-                f"- {_markdown_list_value(item)}"
-                for item in result["source_analysis"]
-            ),
-            f"机器证据包：{_markdown_code(relative)}",
-        ]
-        stream.write("\n".join(lines) + "\n\n")
+        stream.write(f"## {stamp} reader\n" + render_reader_report(result, relative) + "\n")
         stream.flush()
         os.fsync(stream.fileno())
         fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
@@ -595,7 +637,8 @@ def validate_case_script(value: str, label: str) -> Path:
 
 def validate_reader_directories(case_dir: Path, values: Iterable[str]) -> List[str]:
     case_root = case_dir.resolve()
-    generated_root = (case_root / load_config(case_dir).get("mineru_output_dir", "papers/mineru_output")).resolve()
+    config = load_config(case_dir)
+    generated_root = (case_root / config["mineru_output_dir"]).resolve()
     forbidden = {"task", "log", ".git", "localSolver"}
     validated: List[str] = []
     for value in values:
@@ -610,7 +653,7 @@ def validate_reader_directories(case_dir: Path, values: Iterable[str]) -> List[s
         resolved = candidate.resolve()
         if case_root not in resolved.parents:
             raise ValueError(f"reader directory resolves outside the case: {value}")
-        if resolved == generated_root or generated_root in resolved.parents:
+        if config["reader_document_mode"] != "preparsed" and (resolved == generated_root or generated_root in resolved.parents):
             raise ValueError(f"reader directory must not include MinerU generated output: {value}")
         for root, directories, files in os.walk(candidate, followlinks=False):
             for name in [*directories, *files]:

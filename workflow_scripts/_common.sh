@@ -44,6 +44,7 @@ fi
 : "${CODEX_RETRY_MAX_TOTAL_SECONDS:=180}"
 : "${AGENT_TIMEOUT_SECONDS:=1800}"
 : "${MINERU_ENABLED:=true}"
+: "${READER_DOCUMENT_MODE:=preprocess}"
 : "${MINERU_MCP_URL:=http://127.0.0.1:8001/mcp}"
 : "${MINERU_OUTPUT_DIR:=papers/mineru_output}"
 : "${MINERU_RETRY_MAX_ATTEMPTS:=3}"
@@ -145,6 +146,10 @@ validate_config() {
     (( CODEX_RETRY_MAX_DELAY >= CODEX_RETRY_INITIAL_DELAY )) || \
         die "CODEX_RETRY_MAX_DELAY 不得小于 CODEX_RETRY_INITIAL_DELAY。"
     validate_boolean MINERU_ENABLED "$MINERU_ENABLED"
+    case "$READER_DOCUMENT_MODE" in
+        preprocess|preparsed) ;;
+        *) die "READER_DOCUMENT_MODE 只能是 preprocess 或 preparsed。" ;;
+    esac
     validate_boolean MINERU_FALLBACK_ENABLED "$MINERU_FALLBACK_ENABLED"
     validate_boolean MINERU_ALLOW_URL "$MINERU_ALLOW_URL"
     [[ "$MINERU_MCP_URL" =~ ^https?:// ]] || die "MINERU_MCP_URL 必须是 http(s) URL。"
@@ -338,6 +343,7 @@ initialize_workflow() {
         --codex-retry-max-total-seconds "$CODEX_RETRY_MAX_TOTAL_SECONDS"
         --agent-timeout-seconds "$AGENT_TIMEOUT_SECONDS"
         --mineru-enabled "$MINERU_ENABLED"
+        --reader-document-mode "$READER_DOCUMENT_MODE"
         --mineru-mcp-url "$MINERU_MCP_URL"
         --mineru-output-dir "$MINERU_OUTPUT_DIR"
         --mineru-retry-max-attempts "$MINERU_RETRY_MAX_ATTEMPTS"

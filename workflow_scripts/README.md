@@ -9,6 +9,33 @@ Python 3.10-3.13。首次使用只编辑：
 
 两个需求模板包含 `EDIT_REQUIRED` 标记。填写完成后删除该标记，否则提交脚本会拒绝调用模型。
 
+文档读取方式在 `workflow.local.conf` 中选择：
+
+```bash
+READER_ENABLED=true
+READER_DOCUMENT_MODE="preparsed"
+READER_DIRECTORIES=("references/parsed_paper")
+```
+
+`preprocess`（默认）先通过 MinerU 解析原始资料，失败时按配置使用本地回退解析。
+`preparsed` 表示用户确认目录已经完整解析，直接读取非空 Markdown、TXT 或 HTML，
+保留目录内图片作为按需回查附件，完全跳过 MinerU 和本地回退解析。每个指定目录至少
+需要一份非空文本；仅有 PDF 或图片时会报错。已有 MinerU 输出目录也可在此模式下显式授权。
+存在文本仅说明有可读输入，完整性仍需用户确认。
+
+修改模式后执行 `./initialize.sh` 保存到该算例的 `task/workflow.json`，供后续任务使用。
+不要通过重新初始化来切换正在运行的任务。旧工作流没有此字段时保持 `preprocess`。
+`MINERU_ENABLED=false` 仅关闭 MinerU 调用，仍可能执行本地回退，与 `preparsed` 不同。
+
+`./document_status.sh` 显示指定算例已保存的模式和配置目录中的可读文本；
+`./agent_status.sh` 也会显示文档模式。也可从任意目录只读查询，省略 `--reader-dir` 时
+使用最新提交记录中的资料目录，不会调用恢复逻辑、修改状态或启动解析：
+
+```bash
+openfoam-team document-status --case /path/to/case
+openfoam-team document-status --case /path/to/case --reader-dir references/parsed_paper
+```
+
 首次执行：
 
 ```bash

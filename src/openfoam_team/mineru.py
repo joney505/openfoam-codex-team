@@ -15,7 +15,50 @@ from html import unescape
 from pathlib import Path
 from typing import Any, Iterable
 
-from .storage import case_paths, load_config, now_iso
+from .storage import case_paths, load_config, now_iso, validate_reader_directories
+
+
+PARSED_SUFFIXES = {".md", ".markdown", ".txt", ".html", ".htm"}
+
+
+def _parsed_documents(case_dir: Path, directories: Iterable[str]) -> list[str]:
+    files = set()
+    for directory in validate_reader_directories(case_dir, directories):
+        for path in (case_dir / directory).rglob("*"):
+            if path.is_file() and path.suffix.lower() in PARSED_SUFFIXES and path.stat().st_size:
+                files.add(path.relative_to(case_dir).as_posix())
+    return sorted(files)
+
+
+def document_status(case_dir: Path, directories: list[str] | None = None) -> dict[str, Any]:
+    """Read configuration and input inventory; never recover or launch a job."""
+    config = load_config(case_dir)
+    task_id = ""
+    if directories is None:
+        jobs = []
+        for path in case_paths(case_dir)["runtime"].glob("submission-*.json"):
+            value = _load_json(path, {})
+            if isinstance(value, dict) and value.get("task_id"):
+                jobs.append(value)
+        latest = max(jobs, key=lambda item: item.get("created_at", ""), default={})
+        directories = latest.get("reader_directories", [])
+        task_id = latest.get("task_id", "")
+    directories = validate_reader_directories(case_dir, directories)
+    parsed = _parsed_documents(case_dir, directories)
+    direct = config["reader_document_mode"] == "preparsed"
+    uses_mineru = bool(directories) and not direct and config["mineru_enabled"]
+    return {
+        "case_dir": str(case_dir.resolve()),
+        "task_id": task_id,
+        "reader_document_mode": config["reader_document_mode"],
+        "description": ("直接读取已完整解析的文档目录，跳过 MinerU 和本地回退解析。" if direct
+                        else "先调用 MinerU 预处理文档。" if config["mineru_enabled"]
+                        else "使用本地回退解析器预处理文档。"),
+        "uses_mineru": uses_mineru,
+        "reader_directories": directories,
+        "parsed_files": parsed,
+        "note": "可读文本的存在不代表内容完整；preparsed 模式由用户确认目录已完整解析。",
+    }
 
 SUPPORTED_SUFFIXES = {
     ".pdf",
@@ -50,6 +93,19 @@ def prepare_reader_materials(
     """
     case_dir = case_dir.resolve()
     config = load_config(case_dir)
+    if config["reader_document_mode"] == "preparsed":
+        directories = list(reader_directories)
+        parsed = _parsed_documents(case_dir, directories)
+        for directory in directories:
+            if not any(Path(directory) in Path(path).parents for path in parsed):
+                raise ValueError(f"已解析目录没有非空 Markdown/TXT/HTML 文档：{directory}")
+        return {
+            "status": "preparsed",
+            "sources": [],
+            "parsed_files": parsed,
+            "source_map": [],
+            "details": ["直接读取用户指定的已解析目录；未调用 MinerU 或本地回退解析器。"],
+        }
     output_root = case_dir / config["mineru_output_dir"]
     output_root.mkdir(parents=True, exist_ok=True)
     sources = _collect_sources(case_dir, reader_directories, request, config)

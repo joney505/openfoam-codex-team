@@ -9,13 +9,14 @@ from pathlib import Path
 from typing import Any, Optional
 
 from .run_store import RunStore
-from .storage import TZ, case_paths, now_iso
+from .storage import TZ, case_paths, now_iso, load_config
 
 
 PHASE_LABELS = {
     "idle": "空闲",
     "queued": "任务已排队",
     "routing": "正在路由下一 Agent",
+    "preparing_documents": "正在准备 reader 文档",
     "waking": "正在唤醒 Agent",
     "waiting_for_agent": "Agent 正在执行",
     "processing_result": "正在处理 Agent 返回结果",
@@ -110,6 +111,7 @@ def human_status(case_dir: Path) -> str:
     live_worker_phase = phase in {
         "queued",
         "routing",
+        "preparing_documents",
         "waking",
         "waiting_for_agent",
         "processing_result",
@@ -128,6 +130,12 @@ def human_status(case_dir: Path) -> str:
     ]
     if suspended:
         lines.append("恢复方式：执行 ./resume_workflow.sh；已中止的 Agent 回合需重新提交。")
+    if case_paths(case_dir)["config"].is_file():
+        config = load_config(case_dir)
+        mode = config["reader_document_mode"]
+        description = ("直接读取已解析目录；跳过 MinerU/回退解析" if mode == "preparsed"
+                       else "MinerU 预处理" if config["mineru_enabled"] else "本地回退预处理（MinerU 关闭）")
+        lines.append(f"文档模式：{mode}（{description}）")
     if conflicting_status:
         lines.append(
             "警告：状态记录不能证明后台任务已退出。请核对 worker 进程和 Agent 跟踪日志；"

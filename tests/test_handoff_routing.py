@@ -1,0 +1,126 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from openfoam_team.storage import initialize_case, load_config
+from openfoam_team.workflow import build_workflow, empty_result, normalize_handoff, _destination
+
+
+class HandoffRoutingTests(unittest.TestCase):
+    def state(self, case, role='writer', enabled=True):
+        return {
+            'case_dir': str(case), 'task_id': 'handoff', 'request': '请 reader 核验后返回人类',
+            'cycle': 0, 'max_cycles': 3, 'last_agent': 'human', 'last_status': 'submitted',
+            'finished': False, 'result_summary': '', 'run_id': '', 'model': None,
+            'run_timeout': -1, 'compile_allowed': False,
+            'solver_library': load_config(case)['solver_library'], 'coder_mode': 'auto',
+            'reader_directories': ['references'] if enabled else [], 'reader_request': '',
+            'reader_return_to': role, 'reader_requester': role, 'reader_calls': 0,
+        }
+
+    def dispatch(self, status='acknowledged'):
+        result = empty_result(status, '请交给 reader 核验。')
+        result['next_request'] = '编排器：请将本请求转交 reader，并在校验后将 reader 回复返回人类。'
+        return result
+
+    def test_all_safe_role_dispatches_normalize_terminal_mismatch(self):
+        for role, target, expected in [
+            ('writer', 'reader', 'need_evidence'), ('coder', 'reader', 'need_evidence'),
+            ('analyzer', 'reader', 'need_evidence'), ('writer', 'analyzer', 'need_analysis'),
+            ('writer', 'coder', 'need_solver'), ('runner', 'writer', 'need_writer'),
+            ('runner', 'analyzer', 'issue'), ('analyzer', 'writer', 'proposal_ready'),
+        ]:
+            with self.subTest(role=role, target=target):
+                value = self.dispatch()
+                value['next_request'] = f'编排器：请将本请求转交 {target}。'
+                fixed = normalize_handoff(role, value)
+                self.assertEqual(fixed['status'], expected)
+                self.assertEqual(_destination(role, fixed['status']), target)
+
+    def test_writer_really_calls_reader_and_reader_returns_to_human(self):
+        for role in ('writer', 'coder', 'analyzer'):
+            with tempfile.TemporaryDirectory() as temp:
+                case = Path(temp)
+                initialize_case(case, [])
+                reader = empty_result('evidence_ready', '证据已核验。')
+                (case / 'references').mkdir()
+                (case / 'references/paper.md').write_text('geometry')
+                reader.update(request_or_discovery=['核验几何'], data_or_evidence=['长度 1 m'],
+                              source_analysis=['`references/paper.md` 第1行'])
+                backend = Mock()
+                backend.invoke.side_effect = [self.dispatch(), reader]
+                with patch('openfoam_team.workflow.prepare_reader_materials', return_value={}):
+                    final = build_workflow(backend, entry_point=role).invoke(self.state(case, role))
+                self.assertEqual([c.args[0] for c in backend.invoke.call_args_list], [role, 'reader'])
+                self.assertEqual(final['last_status'], 'evidence_ready')
+                self.assertEqual(final['reader_return_to'], 'human')
+                self.assertTrue(final['finished'])
+                events = [json.loads(line) for line in (case / 'task/events.jsonl').read_text().splitlines()]
+                self.assertEqual([(e['from'], e['to']) for e in events], [(role, 'reader'), ('reader', 'human')])
+                self.assertIn('编排器路由纠正', (case / 'task/history.md').read_text())
+
+    def test_normalized_request_still_requires_reader_authorization(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            backend = Mock()
+            backend.invoke.return_value = self.dispatch()
+            final = build_workflow(backend).invoke(self.state(case, enabled=False))
+            self.assertEqual(final['last_status'], 'blocked')
+            backend.invoke.assert_called_once()
+            self.assertEqual(final['next_agent'], 'human')
+
+    def test_blocked_or_ambiguous_messages_do_not_start_agents(self):
+        for request in ['不要转交 reader。', '文献提到了 reader；请人类确认。',
+                        '请先询问人类是否转交 reader。', '请将本请求转交 runner。']:
+            value = self.dispatch()
+            value['next_request'] = request
+            self.assertEqual(normalize_handoff('writer', value)['status'], 'blocked')
+        value = self.dispatch('blocked')
+        self.assertEqual(normalize_handoff('writer', value)['status'], 'blocked')
+
+    def test_conflicting_canonical_route_fails_with_diagnostic(self):
+        value = self.dispatch('need_solver')
+        fixed = normalize_handoff('writer', value)
+        self.assertEqual(fixed['status'], 'blocked')
+        self.assertIn('next_request=', str(fixed['details']))
+
+    def test_normalized_solver_handoff_respects_disabled_coder(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            backend = Mock()
+            value = self.dispatch()
+            value['next_request'] = '编排器：请将本请求转交 coder。'
+            backend.invoke.return_value = value
+            state = self.state(case)
+            state['coder_mode'] = 'disabled'
+            final = build_workflow(backend).invoke(state)
+            self.assertEqual(final['last_status'], 'blocked')
+            self.assertEqual(final['next_agent'], 'human')
+            backend.invoke.assert_called_once()
+
+    def test_reader_can_reply_to_coder_without_false_status_conflict(self):
+        value = empty_result('evidence_ready', '原始证据已核验。')
+        value['next_request'] = '请转交 coder。'
+        fixed = normalize_handoff('reader', value, reader_return_to='coder')
+        self.assertEqual(fixed['status'], 'evidence_ready')
+
+    def test_cycle_limit_keeps_intended_handoff_and_reports_waiting(self):
+        from openfoam_team.agent_status import read_agent_status
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            backend = Mock()
+            backend.invoke.return_value = self.dispatch()
+            state = self.state(case)
+            state['cycle'] = state['max_cycles']
+            final = build_workflow(backend).invoke(state)
+            self.assertEqual(final['last_status'], 'blocked')
+            backend.invoke.assert_called_once()
+            history = (case / 'task/history.md').read_text()
+            self.assertIn('原接力对象：reader', history)
+            self.assertIn('原接力请求：编排器', history)
+            self.assertEqual(read_agent_status(case)['phase'], 'waiting_for_human')
