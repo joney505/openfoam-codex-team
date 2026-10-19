@@ -421,3 +421,5 @@ cd /path/to/openfoam-codex-team/workflow_scripts
 ```
 
 项目自测不依赖真实算例配置，会检查 Bash、Python、JSON Schema 和单元测试。
+
+当 `preparsed` 模式缺少 PPTX 对应解析输入而交还人类时，返回要求会明确列出已有解析目录、允许解析原件或手工提供工况三种回复方式。材料尚未核验时，不将其描述为已确认的参数缺失；只有重提任务后才继续处理。

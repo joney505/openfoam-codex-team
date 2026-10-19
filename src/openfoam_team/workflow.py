@@ -464,6 +464,7 @@ def _explicit_handoff(request: str) -> str:
 
 def _reader_returns_to_human(request: str) -> bool:
     # Explicit completion scope only; a later mention of humans is not a route.
+    request = re.sub(r"(?:本次)?(?:不要求|无需|不要|不得|不)(?:校验后|完成后)?(?:直接)?返回人类", "", request)
     return bool(re.search(
         r"(?:校验后|核验后|完成后)(?:请|将\s*reader\s*回复|将其回复|将回复|直接|再|并|\s)*返回人类"
         r"|(?:校验后|完成后)(?:请|直接|再|并|\s)*将\s*reader\s*回复返回人类",
@@ -503,6 +504,58 @@ def normalize_handoff(
         blocked["next_request"] = f"请按原任务重新调用 {role}，修正状态与交接对象的一致性；无需人类编辑机器 JSON。"
         return blocked
     return result
+
+
+def clarify_reader_human_request(
+    case_dir: Path, result: Dict[str, Any], config: Dict[str, Any], directories: list[str]
+) -> Dict[str, Any]:
+    """Explain a parsing-policy blocker as an actionable human choice."""
+    request = result.get("next_request", "")
+    if (config.get("reader_document_mode") != "preparsed"
+            or result.get("status") not in {"blocked", "insufficient"}
+            or not re.search(r"解析|逐页", request)
+            or not re.search(r"补齐|补充|提供|缺少", request)):
+        return result
+    documents = sorted({
+        path.relative_to(case_dir).as_posix()
+        for directory in directories for path in (case_dir / directory).rglob("*.pptx")
+        if path.is_file() and not path.is_symlink() and path.name in request
+    })
+    if not documents:
+        return result
+    value = dict(result)
+    value["details"] = list(result.get("details") or []) + [
+        "原 Agent 后续建议（未执行）：" + request,
+        "问题类型：解析输入无法定位，尚未确认原始材料是否缺少物理参数。",
+        "自动流程已停止；以下选项需要人类回复后才会继续，不会自动切换解析模式。",
+    ]
+    value["next_request"] = (
+        "需要人类接手：请选择材料补齐方式。\n\n"
+        "问题对象：" + "、".join(documents) + "。reader 报告尚未定位该材料对应的可读解析输入。\n"
+        "阻塞原因：当前 reader_document_mode=preparsed，只读取已有解析结果，编排器不会自动补解析。"
+        "这不是已确认的工况参数缺失。\n\n"
+        "1. 若已有完整解析结果，请回复：已有解析目录=<算例内相对路径>；"
+        "原文件与逐页文本/图片对应关系=<说明>。目录需要经后续任务明确授权给 reader。\n"
+        "2. 若尚未解析，请回复：允许解析上述 PPTX，并核对逐页文字、表格与图中标注。"
+        "后续任务再切换预处理方式，由编排器执行；当前不会自动解析。\n"
+        "3. 若选择直接提供工况，请回复每项数值、单位和适用边界；未知项写“未知”，"
+        "不要把论文条件默认当成用户方案。所需字段见下方清单。\n\n"
+        "手工工况清单：\n"
+        "- 几何：主通道、凹腔和喷孔尺寸（m 或 mm），各入口/出口位置与流向；"
+        "标注哪些属于用户模型及对应幻灯片页码。\n"
+        "- 主入口：温度（K，注明总温/静温）、压力（Pa，注明总压/静压）、气体组成及质量/摩尔分数定义；"
+        "已由人类明确指定的数值无需重复决策。\n"
+        "- 纯气喷孔：气体种类/组成、温度（K，总温/静温）、"
+        "质量流量（kg/s）或压力驱动条件（Pa，总压/静压及 Mach 数）、喷射方向；"
+        "涉及气固改纯气时不能以颗粒质量流量代替气体流量；已明确的入口保留及颗粒开关无需再确认。\n"
+        "- 其他边界和模型：出口压力（Pa，注明绝压/表压）、壁面热条件、"
+        "入口湍流参数（如强度 % 与长度尺度 m，或 k/ω）、用户指定的物性及湍流/反应模型。\n\n"
+        "所需数据用于区分用户方案与论文对照工况，确定几何和边界条件；目前不能确认哪些字段已写在 PPTX 中。"
+        "建议先选 1 或 2，完成材料核验后只询问实际缺项。\n"
+        "完成标准：用户方案能够逐项追溯到幻灯片或人类给定值，剩余未知量单列；"
+        "后续重提任务再调用 reader 核验，核验后按原任务要求交接。"
+    )
+    return value
 
 
 def enforce_reader_result(
@@ -1039,6 +1092,10 @@ def build_workflow(
                     f"本任务已用完 {state['max_cycles']} 次接力循环预算，尚未调用 {intended}。"
                     "请查看下方原接力请求；需要继续时，以该请求提交新任务并明确循环预算。"
                 )
+        if role == "reader" and destination == "human":
+            result = clarify_reader_human_request(
+                case_dir, result, config, state.get("reader_directories", [])
+            )
         evidence_file = ""
         if role == "reader":
             try:

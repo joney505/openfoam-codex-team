@@ -124,3 +124,27 @@ class HandoffRoutingTests(unittest.TestCase):
             self.assertIn('原接力对象：reader', history)
             self.assertIn('原接力请求：编排器', history)
             self.assertEqual(read_agent_status(case)['phase'], 'waiting_for_human')
+
+    def test_negative_human_return_does_not_override_writer_target(self):
+        from openfoam_team.workflow import _reader_returns_to_human
+        self.assertFalse(_reader_returns_to_human('取证完成后返回 writer；本次不要求校验后直接返回人类。'))
+        self.assertTrue(_reader_returns_to_human('请转交 reader，校验后直接返回人类。'))
+
+    def test_preparsed_blocker_addresses_human_with_choices_and_data_units(self):
+        from openfoam_team.workflow import clarify_reader_human_request
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            directory = case / 'references'
+            directory.mkdir()
+            (directory / '对比.pptx').write_bytes(b'placeholder')
+            value = empty_result('blocked', '缺少 PPTX 解析输入。')
+            value['next_request'] = '请编排器补齐对比.pptx 的逐页解析正文后继续。'
+            fixed = clarify_reader_human_request(case, value, {'reader_document_mode': 'preparsed'}, ['references'])
+            self.assertTrue(fixed['next_request'].startswith('需要人类接手'))
+            for text in ['已有解析目录=', '允许解析', '质量流量（kg/s）', '总温/静温', '未知', '不会自动解析']:
+                self.assertIn(text, fixed['next_request'])
+            self.assertIn('尚未确认', str(fixed['details']))
+            self.assertEqual(value['next_request'], '请编排器补齐对比.pptx 的逐页解析正文后继续。')
+            unchanged = clarify_reader_human_request(case, value, {'reader_document_mode': 'preprocess'}, ['references'])
+            self.assertIs(unchanged, value)
