@@ -9,6 +9,40 @@ from openfoam_team.workflow import build_workflow, empty_result, normalize_hando
 
 
 class HandoffRoutingTests(unittest.TestCase):
+    def test_compile_retry_respects_authorization_and_call_budget(self):
+        for authorized, resolves, expected_roles, expected_status in [
+            (False, False, ['coder'], 'compile_authorization_required'),
+            (True, True, ['coder', 'coder', 'writer'], 'blocked'),
+            (True, False, ['coder', 'coder', 'coder'], 'blocked'),
+        ]:
+            with self.subTest(authorized=authorized, resolves=resolves), tempfile.TemporaryDirectory() as temp:
+                case = Path(temp)
+                initialize_case(case, [])
+                roles = []
+
+                def invoke(role, case_dir, prompt):
+                    roles.append(role)
+                    if role == 'writer':
+                        return empty_result('blocked', '验证在 writer 处停止。')
+                    status = 'solver_not_required' if resolves and len(roles) == 2 else 'compile_authorization_required'
+                    return empty_result(status, '验证编译授权路由。')
+
+                backend = Mock()
+                backend.invoke.side_effect = invoke
+                state = self.state(case, enabled=False)
+                state.update(compile_allowed=authorized, coder_calls=0)
+                final = build_workflow(backend, entry_point='coder').invoke(state)
+                self.assertEqual(roles, expected_roles)
+                self.assertEqual(final['last_status'], expected_status)
+                self.assertTrue(final['finished'])
+                self.assertEqual(final['next_agent'], 'human')
+                events = [json.loads(line) for line in (case / 'task/events.jsonl').read_text().splitlines()]
+                if authorized:
+                    self.assertEqual((events[0]['from'], events[0]['to']), ('coder', 'coder'))
+                    self.assertIn('编译授权已由本任务配置提供', str(events[0]['details']))
+                else:
+                    self.assertEqual([(e['from'], e['to']) for e in events], [('coder', 'human')])
+
     def state(self, case, role='writer', enabled=True):
         return {
             'case_dir': str(case), 'task_id': 'handoff', 'request': '请 reader 核验后返回人类',
