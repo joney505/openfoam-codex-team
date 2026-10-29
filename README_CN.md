@@ -278,13 +278,16 @@ READER_DIRECTORIES=("references/papers" "references/datasets")
 旧算例内 `localSolver` 重叠。同时在 `request.md` 或 `adjustment.md` 写明分析目标；任务结束后建议
 恢复 `READER_ENABLED=false`。
 
-reader 获准运行时，编排器会优先调用 WSL 本地 MinerU MCP 解析 PDF、Word、PPT、Excel、图片、HTML
-和显式允许的网页 URL，再把解析结果交给 reader。输出固定放在算例内的
-`papers/mineru_output/`，MinerU 不可用时有限重试后回退到本地解析器。详细配置和数据外传说明见
-`workflow_scripts/README.md`。
+默认 `READER_DOCUMENT_MODE="preprocess"`：reader 以获准的原始材料目录为权威来源，并以编排器生成的 MinerU/回退解析输出作为全文检索和通读主输入。
+解析输出固定放在算例内的 `papers/mineru_output/`；对已有解析结果，reader 不再整篇重复读取原始 PDF、
+Office、图片或 HTML。原始材料只在解析文本形成候选证据后，用于核验页、节、图、表、公式、上下文和原始位置。
+若目录已完整解析，设置 `READER_DOCUMENT_MODE="preparsed"`，并将 `READER_DIRECTORIES`
+指向含非空 Markdown/TXT/HTML 及图表附件的目录。此模式直接使用这些文本并引用其路径与精确位置，
+跳过 MinerU 和本地回退解析；完整性由用户确认。修改配置后先初始化，再提交新任务。
+`openfoam-team document-status --case /path/to/case` 可只读查看该工作流的模式、是否使用 MinerU
+和最新提交的资料目录。其他配置与免参数查询脚本见 `workflow_scripts/README.md`。
 
-解析文本是 reader 的主要工作输入；原始文件只在解析结果已经定位出候选证据后，按页、节、图、表、
-公式、幻灯片或单元格做最小范围复核，不再整篇重复读取。无解析结果的数据集或解析失败材料除外。
+`preprocess` 模式下，解析文件不能替代原始来源：每项证据仍必须引用原始材料及精确定位，并可同时注明对应 parsed_file。
 
 reader 通过 `task/evidence/*.json` 向其他 Agent 提供证据，并将高可读记录追加到
 `task/reader_report.md`。每项结论必须指出材料相对路径及页、节、图、表、公式、行、列或键。
@@ -370,6 +373,19 @@ CASE/
 
 所有 Agent 禁止读取 `history.md` 和 `reader_report.md`。`case_conditions.md` 只允许 writer 更新，
 且不能代替实际字典核对。Agent 之间只使用 JSON/JSONL 通信。
+所有角色（writer、coder、runner、analyzer、reader）及专项审查返回人类需求时，必须说明待决定或
+待提供的内容、原因、单位/范围和回复方式，有依据的选项须说明建议与影响。编排器统一将这些
+需求追加到算例 `task/history.md`，标明交接对象，保留分段及全部需求说明；reader 报告作为证据阅读补充。
+正常 Agent 接力与人类处理分开标注，Agent 不得自行编辑历史。文件、命令和日志清单仍限制展示长度，
+完整技术证据保留在机器事件中。
+reader 仅确认请求时使用 `acknowledged`，证据与来源数组留空，直接返回人类；
+提取文献时使用 `evidence_ready`，继续执行逐项原始来源核对。审计失败须列明具体字段、原文、失败原因和修正责任。
+交接状态与对象必须一致：writer/coder/analyzer 请求 reader 使用 `need_evidence`，`acknowledged`
+仅供 reader 确认回执。为兼容已有返回，编排器会将完成/确认状态下开头明确的转交指令纠正为
+该角色允许的接力状态，再执行全部权限和调用预算检查；模糊、矛盾或不支持的请求明确报错，
+不会据正文推定生产运行授权。事件记录、历史与实际图执行使用同一最终审计路由。
+reader 默认回到请求方；要求“校验后直接返回人类”时保留该完成目标，避免重复回到 writer。
+预算或权限阻止交接时，历史会标明未调用的对象、原因和原始请求；不会把未完成的交接显示为成功完成。
 所有算例运行、分析和调试内容留在算例目录；自定义求解器源码、编译日志、manifest 和产物只留在
 算例父目录共享 `localSolver/`。
 
@@ -405,3 +421,5 @@ cd /path/to/openfoam-codex-team/workflow_scripts
 ```
 
 项目自测不依赖真实算例配置，会检查 Bash、Python、JSON Schema 和单元测试。
+
+当 `preparsed` 模式缺少 PPTX 对应解析输入而交还人类时，返回要求会明确列出已有解析目录、允许解析原件或手工提供工况三种回复方式。材料尚未核验时，不将其描述为已确认的参数缺失；只有重提任务后才继续处理。

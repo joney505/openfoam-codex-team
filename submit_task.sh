@@ -60,6 +60,8 @@ MAX_CYCLES=3
 
 # Reader 文档优先使用 WSL 本地 MinerU MCP；失败后有限重试并回退。
 MINERU_ENABLED=true
+# preprocess 先解析原始材料；preparsed 直接读取已完整解析目录，不再解析。
+READER_DOCUMENT_MODE="preprocess"
 MINERU_MCP_URL="http://127.0.0.1:8001/mcp"
 MINERU_OUTPUT_DIR="papers/mineru_output"
 MINERU_RETRY_MAX_ATTEMPTS=3
@@ -231,6 +233,10 @@ if (( CODEX_RETRY_MAX_DELAY < CODEX_RETRY_INITIAL_DELAY )); then
     printf 'CODEX_RETRY_MAX_DELAY 不得小于 CODEX_RETRY_INITIAL_DELAY。\n' >&2
     exit 2
 fi
+if [[ "$READER_DOCUMENT_MODE" != "preprocess" && "$READER_DOCUMENT_MODE" != "preparsed" ]]; then
+    printf 'READER_DOCUMENT_MODE 只能是 preprocess 或 preparsed。\n' >&2
+    exit 2
+fi
 if [[ "$MINERU_ENABLED" != "true" && "$MINERU_ENABLED" != "false" ||
       "$MINERU_FALLBACK_ENABLED" != "true" && "$MINERU_FALLBACK_ENABLED" != "false" ||
       "$MINERU_ALLOW_URL" != "true" && "$MINERU_ALLOW_URL" != "false" ]]; then
@@ -386,6 +392,7 @@ if [[ ! -f "$workflow_config" || "$INITIALIZE_ONLY" == "true" ]]; then
         --case-collection-dir "$CASE_COLLECTION_DIR"
         --openfoam-bashrc "$OPENFOAM_BASHRC"
         --mineru-enabled "$MINERU_ENABLED"
+        --reader-document-mode "$READER_DOCUMENT_MODE"
         --mineru-mcp-url "$MINERU_MCP_URL"
         --mineru-output-dir "$MINERU_OUTPUT_DIR"
         --mineru-retry-max-attempts "$MINERU_RETRY_MAX_ATTEMPTS"

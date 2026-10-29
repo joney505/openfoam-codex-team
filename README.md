@@ -27,6 +27,18 @@ OpenFOAM 原生日志、Agent 通信记录和人类记录均按固定边界管�
 几何、物性、物理模型、初始/边界条件、网格、时间推进、求解控制和验证依据。writer 是唯一写入者；
 相关字典发生变化时必须同步更新并通过交接审计。历次修改过程仍只追加到 `task/history.md`。
 
+## 文档与交接状态
+
+使用 `openfoam-team document-status --case /path/to/case` 可查看文档预处理方式及是否需要 MinerU。
+完整已解析目录可配置 `READER_DOCUMENT_MODE=preparsed`，跳过再次解析。
+
+所有 Agent 的人类需求统一追加到算例 `task/history.md`，包含问题对象、原因、修正责任和回复方式。
+reader 的请求确认使用 `acknowledged`，文献证据使用 `evidence_ready`；其他角色请求 reader 必须
+使用 `need_evidence`。编排器校正明确交接指令与完成状态的冲突，并让历史、事件与实际执行使用同一路由；
+reader 收到“校验后直接返回人类”要求时，完成后结束本轮交接。
+
+完整配置与边界见 [中文使用说明](README_CN.md)，本次变更见 [更新记录](CHANGELOG.md)。
+
 ## 快速开始
 
 要求 Python 3.10-3.13、Codex CLI，以及已经安装并可加载的目标 OpenFOAM 版本。

@@ -1129,41 +1129,38 @@ def _record_agent_result(
     role: str,
     result: Dict[str, Any],
 ) -> None:
-    destination = "writer" if role == "analyzer" and result["action"] != "keep" else "human"
-    append_event(
-        case_dir,
-        {
-            "task_id": task_id,
-            "run_id": run_id,
-            "from": role,
-            "to": destination,
-            "kind": "timestep_review",
-            "status": result["status"],
-            "summary": result["summary"],
-            "details": result.get("evidence", []),
-            "files_changed": [],
-            "commands": [],
-            "log_files": [],
-            "next_request": "",
-            "run_command": "",
-            "timeout_seconds": 0,
-        },
+    blocked = result["status"] == "blocked"
+    destination = "writer" if role == "analyzer" and result["action"] != "keep" and not blocked else "human"
+    details = list(result.get("evidence") or [])
+    action = {"keep": "保持当前设置", "reduce": "减小时间步", "increase": "增大时间步",
+              "rollback": "回滚设置"}.get(result["action"], result["action"])
+    details.append(
+        f"时间步建议：{action}；maxCo={result.get('max_co')}（无量纲）；"
+        f"deltaT={result.get('delta_t')} s；风险等级={result.get('risk_level', '未提供')}。"
     )
-    append_history(
-        case_dir,
-        role,
-        {
-            "status": result["status"],
-            "summary": result["summary"],
-            "details": result.get("evidence", []),
-            "files_changed": [],
-            "commands": [],
-            "log_files": [],
-            "next_request": "",
-            "run_command": "",
-            "timeout_seconds": 0,
-        },
-    )
+    reference = result.get("reference_constraint") or {}
+    if reference:
+        labels = {"status": "核验状态", "quantity": "约束物理量", "value": "数值", "unit": "单位",
+                  "applicability": "适用性", "source_path": "来源文件", "source_location": "原文位置"}
+        details.extend(
+            f"文献约束—{labels.get(key, key)}：{value if value is not None else '未提供'}"
+            for key, value in reference.items()
+        )
+    payload = {
+        "status": result["status"], "summary": result["summary"], "details": details,
+        "files_changed": [], "commands": [], "log_files": [],
+        "next_request": (
+            "请按以下阻塞原因和证据补充缺失的工况、时间步约束或日志，再重新执行时间步评估；"
+            "回复时注明参数值、单位及来源。不确定的约束请明确标为待确认。"
+            if blocked else ("writer 请审核以下时间步建议及文献约束。" if destination == "writer" else "")
+        ),
+        "run_command": "", "timeout_seconds": 0,
+    }
+    append_event(case_dir, {
+        "task_id": task_id, "run_id": run_id, "from": role, "to": destination,
+        "kind": "timestep_review", **payload,
+    })
+    append_history(case_dir, role, payload, destination=destination)
 
 
 def _record_application(
@@ -1207,7 +1204,7 @@ def _record_application(
             **payload,
         },
     )
-    append_history(case_dir, "writer", payload)
+    append_history(case_dir, "writer", payload, destination="human" if rolled_back else "timestep_verifier")
 
 
 def _record_verification_blocked(case_dir: Path, result: Dict[str, Any]) -> None:
@@ -1236,7 +1233,7 @@ def _record_verification_blocked(case_dir: Path, result: Dict[str, Any]) -> None
             **payload,
         },
     )
-    append_history(case_dir, "timestep_verifier", payload)
+    append_history(case_dir, "timestep_verifier", payload, destination="human")
 
 
 def _record_force_coeffs_configuration(
@@ -1269,7 +1266,7 @@ def _record_force_coeffs_configuration(
             **payload,
         },
     )
-    append_history(case_dir, "orchestrator", payload)
+    append_history(case_dir, "orchestrator", payload, destination="analyzer")
 
 
 def _select_active_run(store: RunStore, run_id: Optional[str]) -> Dict[str, Any]:

@@ -186,7 +186,7 @@ def _analyze_existing_log(
             "evidence_file": evidence_relative,
         },
     )
-    append_history(case_dir, "analyzer", result)
+    append_history(case_dir, "analyzer", result, destination="human")
     write_agent_status(
         case_dir,
         task_id=analysis_id,

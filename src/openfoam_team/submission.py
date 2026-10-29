@@ -248,6 +248,7 @@ def _recover_stale_submissions_locked(case_dir: Path) -> list[str]:
                 "summary": reason,
                 "next_request": "检查提交日志后重新提交任务。",
             },
+            destination="human",
         )
         current = read_agent_status(case_dir)
         if current.get("task_id") == job.get("task_id"):
@@ -351,7 +352,7 @@ def _record_failure(
             **result,
         },
     )
-    append_history(case_dir, "orchestrator", result)
+    append_history(case_dir, "orchestrator", result, destination="human")
 
 
 def _write_job(path: Path, value: Dict[str, Any]) -> None:

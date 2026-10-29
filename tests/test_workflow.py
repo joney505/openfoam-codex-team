@@ -37,7 +37,7 @@ from openfoam_team.run_store import RunStore
 from openfoam_team.log_policy import prune_workflow_logs
 from openfoam_team.log_analysis import analyze_existing_log, resolve_log_file
 from openfoam_team.lifecycle import resume_workflow, shutdown_workflow
-from openfoam_team.mineru import prepare_reader_materials
+from openfoam_team.mineru import _materialize_response, prepare_reader_materials
 from openfoam_team.performance_report import load_performance_report
 from openfoam_team.solver_evidence import collect_solver_evidence, write_run_evidence
 from openfoam_team.solver_registry import catalog_summary, record_build_attempt, register_solver_result
@@ -541,6 +541,55 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(sleep.call_count, 2)
             self.assertEqual(prepared["status"], "fallback")
             self.assertIn("fallback", prepared["sources"][0]["parser"])
+
+    def test_mineru_rejects_nested_error_response(self):
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "out"
+            output.mkdir()
+            response = {
+                "result": {
+                    "content": [
+                        {"type": "text", "text": '{"status":"error","message":"timed out"}'}
+                    ]
+                }
+            }
+            with self.assertRaises(RuntimeError):
+                _materialize_response(output, "paper.pdf", response)
+
+    def test_mineru_prefers_markdown_over_image_output(self):
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "out"
+            output.mkdir()
+            (output / "aaa_image.jpg").write_bytes(b"image")
+            (output / "full.md").write_text("# Paper\n", encoding="utf-8")
+            selected = _materialize_response(output, "paper.pdf", {"result": {}})
+            self.assertEqual(selected.name, "full.md")
+
+    def test_mineru_cache_invalidates_when_source_changes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [], mineru_retry_initial_delay=0, mineru_retry_max_delay=0)
+            references = case / "references"
+            references.mkdir()
+            source = references / "notes.html"
+            source.write_text("<p>first</p>", encoding="utf-8")
+            first = prepare_reader_materials(case, ["references"], "")
+            source.write_text("<p>second</p>", encoding="utf-8")
+            second = prepare_reader_materials(case, ["references"], "")
+            self.assertNotEqual(first["sources"][0]["source_sha256"], second["sources"][0]["source_sha256"])
+            self.assertNotEqual(first["parsed_files"][0], second["parsed_files"][0])
+
+    def test_mineru_batch_limit_does_not_drop_sources(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [], mineru_max_batch_files=1)
+            references = case / "references"
+            references.mkdir()
+            for name in ("one.html", "two.html", "three.html"):
+                (references / name).write_text(f"<p>{name}</p>", encoding="utf-8")
+            prepared = prepare_reader_materials(case, ["references"], "")
+            self.assertEqual(len(prepared["sources"]), 3)
+            self.assertEqual(len(prepared["parsed_files"]), 3)
 
     def test_codex_transient_model_error_retries_before_tools_run(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -1137,8 +1186,8 @@ class WorkflowTests(unittest.TestCase):
             history = paths["history"].read_text()
             self.assertIn("### literal &lt;summary&gt; \\_value\\_", history)
             self.assertNotIn("\n# not a heading\n", history)
-            self.assertIn("`` wmake 必须在", history)
-            self.assertIn("command -v wmake `probe` ``", history)
+            self.assertIn("- wmake 必须在", history)
+            self.assertIn(r"command -v wmake \`probe\`", history)
             self.assertIn("- ` system/control_Dict `", history)
             self.assertIn("- ` foamDictionary <active dictionaries> -expand `", history)
             self.assertIn("后台运行命令：` bash run_case.sh `", history)

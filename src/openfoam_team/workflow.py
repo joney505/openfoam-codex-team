@@ -50,6 +50,7 @@ class WorkflowState(TypedDict):
     max_cycles: int
     last_agent: str
     last_status: str
+    next_agent: str
     finished: bool
     result_summary: str
     run_id: str
@@ -435,6 +436,128 @@ def empty_result(status: str, summary: str) -> Dict[str, Any]:
     }
 
 
+# One source of truth for role/status routing; terminal statuses are explicit too.
+ROLE_ROUTES = {
+    "writer": {"ready_for_run": "runner", "need_analysis": "analyzer", "need_solver": "coder",
+               "need_evidence": "reader", "blocked": "human"},
+    "coder": {"solver_ready": "writer", "solver_not_required": "writer", "need_evidence": "reader",
+              "blocked": "human", "compile_authorization_required": "human"},
+    "runner": {"launch_requested": "watcher", "completed": "human", "issue": "analyzer",
+               "need_writer": "writer", "blocked": "human"},
+    "analyzer": {"proposal_ready": "writer", "need_evidence": "reader", "validated": "human",
+                 "blocked": "human"},
+    "reader": {"evidence_ready": "writer", "insufficient": "writer", "acknowledged": "human",
+               "blocked": "human"},
+}
+
+
+def _explicit_handoff(request: str) -> str:
+    """Recognize only a leading positive dispatch, never mentions later in prose."""
+    match = re.match(
+        r"^\s*(?:编排器\s*[：:]\s*)?(?:请\s*)?"
+        r"(?:将(?:本请求|本任务|该请求|此请求)\s*)?"
+        r"(?:转交|交给|转给|提交至|提交给|提交|交由|调用|返回)\s*"
+        r"(reader|writer|coder|runner|analyzer)\b", request, re.IGNORECASE,
+    )
+    return match.group(1).lower() if match else ""
+
+
+def _reader_returns_to_human(request: str) -> bool:
+    # Explicit completion scope only; a later mention of humans is not a route.
+    request = re.sub(r"(?:本次)?(?:不要求|无需|不要|不得|不)(?:校验后|完成后)?(?:直接)?返回人类", "", request)
+    return bool(re.search(
+        r"(?:校验后|核验后|完成后)(?:请|将\s*reader\s*回复|将其回复|将回复|直接|再|并|\s)*返回人类"
+        r"|(?:校验后|完成后)(?:请|直接|再|并|\s)*将\s*reader\s*回复返回人类",
+        request, re.IGNORECASE,
+    ))
+
+
+def normalize_handoff(
+    role: str, result: Dict[str, Any], reader_return_to: str = "writer"
+) -> Dict[str, Any]:
+    """Repair a narrow legacy dispatch mismatch; never infer execution authorization."""
+    status = result.get("status", "")
+    request = result.get("next_request", "")
+    target = _explicit_handoff(request)
+    routes = dict(ROLE_ROUTES[role])
+    if role == "reader":
+        routes.update(evidence_ready=reader_return_to, insufficient=reader_return_to)
+    if status in {"acknowledged", "completed"} and role != "reader" and target:
+        matching = [key for key, value in routes.items() if value == target]
+        # Only requests to review/repair can be inferred. Never infer permission to run/build.
+        safe = {"need_evidence", "need_analysis", "need_solver", "need_writer", "issue", "proposal_ready"}
+        matching = [key for key in matching if key in safe]
+        if len(matching) == 1:
+            result = dict(result)
+            result["status"] = matching[0]
+            result["details"] = list(result.get("details") or []) + [
+                f"编排器路由纠正：{role} 原返回 status={status}，但 next_request 明确转交 {target}；"
+                f"按角色约定改为 {matching[0]}，执行交接。"
+            ]
+            return result
+    if status not in routes or (target and status not in {"blocked", "issue", "compile_authorization_required"}
+                                and routes[status] != target):
+        blocked = empty_result("blocked", f"{role} 返回的状态与交接对象不一致，不能静默结束任务。")
+        blocked["details"] = [f"问题对象：{role}.status={status}；next_request={request}",
+                              f"该角色允许的状态：{', '.join(routes)}。",
+                              "修正责任：返回结果的 Agent 应使用与交接对象匹配的状态；编排器不根据正文推定生产运行授权。"]
+        blocked["next_request"] = f"请按原任务重新调用 {role}，修正状态与交接对象的一致性；无需人类编辑机器 JSON。"
+        return blocked
+    return result
+
+
+def clarify_reader_human_request(
+    case_dir: Path, result: Dict[str, Any], config: Dict[str, Any], directories: list[str]
+) -> Dict[str, Any]:
+    """Explain a parsing-policy blocker as an actionable human choice."""
+    request = result.get("next_request", "")
+    if (config.get("reader_document_mode") != "preparsed"
+            or result.get("status") not in {"blocked", "insufficient"}
+            or not re.search(r"解析|逐页", request)
+            or not re.search(r"补齐|补充|提供|缺少", request)):
+        return result
+    documents = sorted({
+        path.relative_to(case_dir).as_posix()
+        for directory in directories for path in (case_dir / directory).rglob("*.pptx")
+        if path.is_file() and not path.is_symlink() and path.name in request
+    })
+    if not documents:
+        return result
+    value = dict(result)
+    value["details"] = list(result.get("details") or []) + [
+        "原 Agent 后续建议（未执行）：" + request,
+        "问题类型：解析输入无法定位，尚未确认原始材料是否缺少物理参数。",
+        "自动流程已停止；以下选项需要人类回复后才会继续，不会自动切换解析模式。",
+    ]
+    value["next_request"] = (
+        "需要人类接手：请选择材料补齐方式。\n\n"
+        "问题对象：" + "、".join(documents) + "。reader 报告尚未定位该材料对应的可读解析输入。\n"
+        "阻塞原因：当前 reader_document_mode=preparsed，只读取已有解析结果，编排器不会自动补解析。"
+        "这不是已确认的工况参数缺失。\n\n"
+        "1. 若已有完整解析结果，请回复：已有解析目录=<算例内相对路径>；"
+        "原文件与逐页文本/图片对应关系=<说明>。目录需要经后续任务明确授权给 reader。\n"
+        "2. 若尚未解析，请回复：允许解析上述 PPTX，并核对逐页文字、表格与图中标注。"
+        "后续任务再切换预处理方式，由编排器执行；当前不会自动解析。\n"
+        "3. 若选择直接提供工况，请回复每项数值、单位和适用边界；未知项写“未知”，"
+        "不要把论文条件默认当成用户方案。所需字段见下方清单。\n\n"
+        "手工工况清单：\n"
+        "- 几何：主通道、凹腔和喷孔尺寸（m 或 mm），各入口/出口位置与流向；"
+        "标注哪些属于用户模型及对应幻灯片页码。\n"
+        "- 主入口：温度（K，注明总温/静温）、压力（Pa，注明总压/静压）、气体组成及质量/摩尔分数定义；"
+        "已由人类明确指定的数值无需重复决策。\n"
+        "- 纯气喷孔：气体种类/组成、温度（K，总温/静温）、"
+        "质量流量（kg/s）或压力驱动条件（Pa，总压/静压及 Mach 数）、喷射方向；"
+        "涉及气固改纯气时不能以颗粒质量流量代替气体流量；已明确的入口保留及颗粒开关无需再确认。\n"
+        "- 其他边界和模型：出口压力（Pa，注明绝压/表压）、壁面热条件、"
+        "入口湍流参数（如强度 % 与长度尺度 m，或 k/ω）、用户指定的物性及湍流/反应模型。\n\n"
+        "所需数据用于区分用户方案与论文对照工况，确定几何和边界条件；目前不能确认哪些字段已写在 PPTX 中。"
+        "建议先选 1 或 2，完成材料核验后只询问实际缺项。\n"
+        "完成标准：用户方案能够逐项追溯到幻灯片或人类给定值，剩余未知量单列；"
+        "后续重提任务再调用 reader 核验，核验后按原任务要求交接。"
+    )
+    return value
+
+
 def enforce_reader_result(
     case_dir: Path,
     result: Dict[str, Any],
@@ -442,14 +565,20 @@ def enforce_reader_result(
     reader_directories: list[str],
     reader_source_map: list[dict[str, str]] | None = None,
 ) -> Dict[str, Any]:
-    allowed_statuses = {"evidence_ready", "insufficient", "blocked"}
+    allowed_statuses = {"evidence_ready", "insufficient", "blocked", "acknowledged"}
     failure = ""
+    diagnostics: list[str] = []
     if result.get("status") not in allowed_statuses:
         failure = "reader 返回了不允许的状态。"
     elif result.get("files_changed") or result.get("log_files"):
         failure = "reader 声称修改或生成了文件，违反只读边界。"
     elif result.get("run_command") or result.get("timeout_seconds"):
         failure = "reader 返回了运行命令或运行超时，违反只读边界。"
+    elif result.get("status") == "acknowledged":
+        if not result.get("request_or_discovery"):
+            failure = "reader 未说明已确认的请求内容。"
+        elif result.get("data_or_evidence") or result.get("source_analysis"):
+            failure = "acknowledged 只用于请求确认，不能附带可用于建模的数据或文献来源；提取文献证据应使用 evidence_ready 并完成来源核对。"
     elif any(
         not result.get(key)
         for key in ("request_or_discovery", "data_or_evidence", "source_analysis")
@@ -459,19 +588,38 @@ def enforce_reader_result(
         result["source_analysis"]
     ) < len(result["data_or_evidence"]):
         failure = "reader 没有为每项数据或证据提供对应的文档位置/分析。"
-    elif result.get("status") == "evidence_ready" and any(
-        not _source_has_original_reference(
-            case_dir, source, reader_directories, reader_source_map or []
-        )
-        or not re.search(
-            r"(?:第\s*\d+|页|page|section|章节|第?\s*\d*\s*节|图|figure|表|table|"
-            r"公式|equation|行|row|列|column|记录|record|键|key|sheet|单元格|cell)",
-            source,
-            re.IGNORECASE,
-        )
-        for source in result["source_analysis"]
-    ):
-        failure = "reader 的证据来源缺少原始获准材料及页/节/图/表/行/列等精确定位。"
+    elif result.get("status") == "evidence_ready":
+        invalid_sources = []
+        for index, source in enumerate(result["source_analysis"], 1):
+            original_ok = _source_has_original_reference(
+                case_dir, source, reader_directories, reader_source_map or []
+            )
+            location_ok = bool(re.search(
+                r"(?:第\s*\d+|页|page|section|章节|第?\s*\d*\s*节|图|figure|表|table|"
+                r"公式|equation|行|row|列|column|记录|record|键|key|sheet|单元格|cell)",
+                source, re.IGNORECASE,
+            ))
+            if original_ok and location_ok:
+                continue
+            invalid_sources.append(index)
+            data = result["data_or_evidence"]
+            reasons = []
+            if not original_ok:
+                reasons.append("没有识别到获准目录内存在的原始材料文件或获准原始 URL")
+            if not location_ok:
+                reasons.append("缺少页码、章节、图表或行号等位置标记")
+            diagnostics.append(
+                f"问题对象：reader 返回字段 source_analysis[{index - 1}]（第 {index} 项）。\n"
+                f"对应内容（未采信）：{data[index - 1] if index <= len(data) else '没有对应数据'}\n"
+                f"来源原文（未采信）：{source}\n"
+                f"失败原因：{'；'.join(reasons)}。\n"
+                "修正责任：reader 修正结构化返回，编排器重新校验；人类无需手改 JSON 或论文。"
+            )
+        if invalid_sources:
+            failure = (
+                "第 " + "、".join(map(str, invalid_sources))
+                + " 项证据的来源未通过核对：需要引用原始获准材料中确实存在的文件，并注明页码、章节、图表或行号。"
+            )
     if not failure:
         return result
     blocked = empty_result("blocked", failure)
@@ -480,17 +628,46 @@ def enforce_reader_result(
     blocked["source_analysis"] = [
         "reader 输出未通过结构或权限审计，未采信任何材料位置。"
     ]
-    blocked["next_request"] = "检查 reader 请求、材料可读性和结构化输出后重新提交。"
+    blocked["details"] = [
+        "故障位置：编排器 enforce_reader_result 对 reader 结构化返回的校验阶段；尚未进入建模或求解。",
+        f"原始返回：status={result.get('status')}；summary={result.get('summary', '未提供')}。",
+        *diagnostics,
+        "这是 reader 输出核对失败，不能据此认定原始文献没有可用数据。",
+    ]
+    blocked["next_request"] = (
+        "修正方式：由 reader 修正对应输出条目后重新校验。若确实提取文献数据，来源应写为"
+        "“`获准目录内实际存在的原始文件相对路径`，具体页码/章节/图表/行号”，逐项对应；"
+        "若只是确认收到请求，应返回 status=acknowledged，将确认内容写入 summary、"
+        "request_or_discovery 和 details，data_or_evidence、source_analysis 留空。\n"
+        "人类操作：无需编辑 reader JSON 或修改原始文献；如需重试，可提交："
+        "“请 reader 按原任务重新回复，区分请求确认与文献证据，并在校验后返回人类”。\n"
+        "通过标准：请求确认以 acknowledged 直接返回人类；文献证据以 evidence_ready 通过逐项来源核对。"
+        if diagnostics else
+        f"修正对象：reader 的结构化返回。失败原因：{failure}"
+        "修正责任：reader 按只读边界和 Schema 重新输出，编排器校验；人类无需手改返回文件。"
+    )
     return blocked
 
 
 def _source_has_allowed_file(
-    case_dir: Path, source: str, reader_directories: list[str]
+    case_dir: Path,
+    source: str,
+    reader_directories: list[str],
+    excluded_files: set[str] | None = None,
 ) -> bool:
+    excluded_files = excluded_files or set()
     candidates = re.findall(r"`([^`]+)`", source)
     candidates.extend(re.findall(r"[^\s，,；;：:()（）\[\]]+/[^\s，,；;：:()（）\[\]]+", source))
+    # Chinese labels and key=value prefixes need not be separated from paths by spaces.
+    for directory in reader_directories:
+        candidates.extend(re.findall(
+            r"(?<![A-Za-z0-9_./-])" + re.escape(Path(directory).as_posix()) + r"/[^\s`\"'，,；;：:()（）\[\]。]+",
+            source,
+        ))
     for raw_path in candidates:
         relative = Path(raw_path.strip("`'\".。"))
+        if relative.as_posix() in excluded_files:
+            continue
         if relative.is_absolute() or ".." in relative.parts:
             continue
         if not any(
@@ -510,13 +687,36 @@ def _source_has_original_reference(
     reader_directories: list[str],
     reader_source_map: list[dict[str, str]],
 ) -> bool:
-    if _source_has_allowed_file(case_dir, source_analysis, reader_directories):
+    parsed_files = {
+        item.get("parsed_file", "")
+        for item in reader_source_map
+        if item.get("parsed_file")
+    }
+    referenced_files = _referenced_relative_files(source_analysis)
+    if referenced_files & parsed_files:
+        # MinerU output is retrieval material, never the authoritative source.
+        referenced_files -= parsed_files
+    if referenced_files and _source_has_allowed_file(
+        case_dir, source_analysis, reader_directories, parsed_files
+    ):
         return True
     return any(
         re.match(r"https?://", item.get("source", ""), re.IGNORECASE)
         and item["source"] in source_analysis
         for item in reader_source_map
     )
+
+
+def _referenced_relative_files(source_analysis: str) -> set[str]:
+    candidates = re.findall(r"`([^`]+)`", source_analysis)
+    candidates.extend(
+        re.findall(r"[^\s，,；;：:()（）\[\]]+/[^\s，,；;：:()（）\[\]]+", source_analysis)
+    )
+    return {
+        raw.strip("`'\".。")
+        for raw in candidates
+        if not raw.startswith(("http://", "https://"))
+    }
 
 
 def build_workflow(
@@ -531,6 +731,17 @@ def build_workflow(
         reader_source_map: list[dict[str, str]] = []
         mineru_details: list[str] = []
         if role == "reader":
+            write_agent_status(
+                case_dir,
+                task_id=state["task_id"],
+                run_id=state.get("run_id", ""),
+                phase="preparing_documents",
+                current_agent=role,
+                previous_agent=state.get("last_agent", ""),
+                waiting_for="文献预处理完成" if config["reader_document_mode"] == "preprocess" else "核对已解析文档目录",
+                summary=f"文档模式：{config['reader_document_mode']}；MinerU：{'启用' if config['reader_document_mode'] == 'preprocess' and config['mineru_enabled'] else '跳过'}。",
+                worker_pid=os.getpid(),
+            )
             try:
                 prepared = prepare_reader_materials(
                     case_dir,
@@ -541,6 +752,8 @@ def build_workflow(
                 reader_source_map = prepared.get("source_map", [])
                 mineru_details = prepared.get("details", [])
             except (OSError, ValueError, RuntimeError) as exc:
+                if config["reader_document_mode"] == "preparsed":
+                    raise
                 mineru_details = [f"MinerU 预处理未完成：{exc}。reader 将按原有权限继续分析。"]
         write_agent_status(
             case_dir,
@@ -578,6 +791,13 @@ def build_workflow(
             load_performance_report(config),
         )
         guard: Optional[RunnerGuard] = None
+        if role == "reader" and config["reader_document_mode"] == "preparsed":
+            prompt += (
+                "\n本轮文档模式：preparsed。用户确认获准目录已完整解析。"
+                "以上列出的解析文本直接作为主输入，引用其相对路径和行号/章节；"
+                "不要求另找原始 PDF，不执行 MinerU、本地全文提取、批量 OCR 或重复解析。"
+                "可按需查看获准目录中对应的图表附件。若内容缺失，明确报告，不猜测补齐。"
+            )
         solver_guard: Optional[SolverSourceGuard] = None
         inputs_before = case_manifest(case_dir) if role == "writer" else {}
         conditions_path = case_dir / "task" / "case_conditions.md"
@@ -671,6 +891,7 @@ def build_workflow(
         )
         for key in ("request_or_discovery", "data_or_evidence", "source_analysis"):
             result.setdefault(key, [])
+        result = normalize_handoff(role, result, state.get("reader_return_to", "writer"))
         if role == "writer":
             restored_sources = solver_guard.restore_violations() if solver_guard else []
             if restored_sources:
@@ -870,7 +1091,22 @@ def build_workflow(
                 result["summary"] = "runner 请求 writer 修复，但已达到最大接力循环次数。"
                 result["next_request"] = "检查重复出现的配置问题后重新提交任务。"
             else:
-                result["next_request"] = "已达到最大分析循环次数，需要人类检查后重新提交。"
+                original_status = result["status"]
+                intended = _destination(role, original_status) if role != "reader" else state.get("reader_return_to", "writer")
+                result["details"] = list(result["details"]) + [
+                    f"原接力对象：{intended}；原状态：{original_status}。",
+                    f"原接力请求：{result.get('next_request', '')}",
+                ]
+                result["status"] = "blocked"
+                result["summary"] = f"{role} 请求转交 {intended}，但已达到最大接力循环次数。"
+                result["next_request"] = (
+                    f"本任务已用完 {state['max_cycles']} 次接力循环预算，尚未调用 {intended}。"
+                    "请查看下方原接力请求；需要继续时，以该请求提交新任务并明确循环预算。"
+                )
+        if role == "reader" and destination == "human":
+            result = clarify_reader_human_request(
+                case_dir, result, config, state.get("reader_directories", [])
+            )
         evidence_file = ""
         if role == "reader":
             try:
@@ -899,7 +1135,7 @@ def build_workflow(
                 **result,
             },
         )
-        append_history(case_dir, role, result)
+        append_history(case_dir, role, result, destination=destination)
         finished = destination in {"human", "watcher"} or cycle >= state["max_cycles"]
         if destination == "watcher":
             write_agent_status(
@@ -913,7 +1149,7 @@ def build_workflow(
                 summary=result["summary"],
             )
         elif destination == "human":
-            needs_human = result["status"] in {"blocked", "issue"}
+            needs_human = result["status"] in {"blocked", "issue", "compile_authorization_required", "insufficient"}
             write_agent_status(
                 case_dir,
                 task_id=state["task_id"],
@@ -940,6 +1176,7 @@ def build_workflow(
             "cycle": cycle,
             "last_agent": role,
             "last_status": result["status"],
+            "next_agent": destination,
             "finished": finished,
             "result_summary": result["summary"],
             "run_id": run_id,
@@ -958,7 +1195,7 @@ def build_workflow(
                 else state.get("reader_request", "")
             ),
             "reader_return_to": (
-                role
+                ("human" if _reader_returns_to_human(result.get("next_request", "")) else role)
                 if role in {"writer", "coder", "analyzer"}
                 and result.get("status") == "need_evidence"
                 else state.get("reader_return_to", "writer")
@@ -986,60 +1223,10 @@ def build_workflow(
     def reader(state: WorkflowState) -> Dict[str, Any]:
         return run_role(state, "reader")
 
-    def after_writer(state: WorkflowState) -> str:
-        if state["finished"] or state["last_status"] == "blocked":
-            return END
-        if state["last_status"] == "need_analysis":
-            return "analyzer"
-        if state["last_status"] == "need_evidence":
-            return "reader"
-        if state["last_status"] == "need_solver":
-            return "coder" if state.get("coder_mode", "auto") != "disabled" else END
-        if state["last_status"] == "ready_for_run":
-            return "runner"
-        return END
-
-    def after_coder(state: WorkflowState) -> str:
-        if state["finished"] or state["last_status"] == "blocked":
-            return END
-        # A coder must not hand an already-authorized build back to a human
-        # merely because its response used the authorization-required status.
-        # Give it another autonomous turn to honor the persisted permission;
-        # the call limit remains the final guard against an endless loop.
-        if state["last_status"] == "compile_authorization_required":
-            if state.get("compile_allowed") and state.get("coder_calls", 0) < state["max_cycles"]:
-                return "coder"
-            return END
-        if state["last_status"] == "need_evidence":
-            return "reader"
-        if state["last_status"] in {"solver_ready", "solver_not_required"}:
-            return "writer"
-        return END
-
-    def after_runner(state: WorkflowState) -> str:
-        if state["finished"] or state["last_status"] in {
-            "launch_requested",
-            "completed",
-            "blocked",
-        }:
-            return END
-        if state["last_status"] == "need_writer":
-            return "writer"
-        return "analyzer" if state["last_status"] == "issue" else END
-
-    def after_analyzer(state: WorkflowState) -> str:
-        if state["finished"] or state["last_status"] in {"blocked", "validated"}:
-            return END
-        if state["last_status"] == "need_evidence":
-            return "reader"
-        return "writer" if state["last_status"] == "proposal_ready" else END
-
-    def after_reader(state: WorkflowState) -> str:
-        if state["finished"] or state["last_status"] == "blocked":
-            return END
-        if state["last_status"] in {"evidence_ready", "insufficient"}:
-            return state.get("reader_return_to", "writer")
-        return END
+    def after_role(state: WorkflowState) -> str:
+        # Follow the final audited route used for events/history, including policy overrides.
+        destination = state["next_agent"]
+        return END if state["finished"] or destination in {"human", "watcher"} else destination
 
     graph = StateGraph(WorkflowState)
     graph.add_node("writer", writer)
@@ -1049,13 +1236,13 @@ def build_workflow(
     graph.add_node("reader", reader)
     graph.add_edge(START, entry_point)
     graph.add_conditional_edges(
-        "writer", after_writer, ["coder", "runner", "analyzer", "reader", END]
+        "writer", after_role, ["coder", "runner", "analyzer", "reader", END]
     )
-    graph.add_conditional_edges("coder", after_coder, ["coder", "writer", "reader", END])
-    graph.add_conditional_edges("runner", after_runner, ["writer", "analyzer", END])
-    graph.add_conditional_edges("analyzer", after_analyzer, ["writer", "reader", END])
+    graph.add_conditional_edges("coder", after_role, ["coder", "writer", "reader", END])
+    graph.add_conditional_edges("runner", after_role, ["writer", "analyzer", END])
+    graph.add_conditional_edges("analyzer", after_role, ["writer", "reader", END])
     graph.add_conditional_edges(
-        "reader", after_reader, ["writer", "coder", "analyzer", END]
+        "reader", after_role, ["writer", "coder", "analyzer", END]
     )
     return graph.compile(checkpointer=checkpointer)
 
@@ -1357,22 +1544,4 @@ def _invoke_persistent(
 
 
 def _destination(role: str, status: str) -> str:
-    routes = {
-        ("writer", "ready_for_run"): "runner",
-        ("writer", "need_analysis"): "analyzer",
-        ("writer", "need_solver"): "coder",
-        ("writer", "need_evidence"): "reader",
-        ("coder", "solver_ready"): "writer",
-        ("coder", "solver_not_required"): "writer",
-        ("coder", "need_evidence"): "reader",
-        ("runner", "launch_requested"): "watcher",
-        ("runner", "completed"): "human",
-        ("runner", "issue"): "analyzer",
-        ("runner", "need_writer"): "writer",
-        ("analyzer", "proposal_ready"): "writer",
-        ("analyzer", "need_evidence"): "reader",
-        ("analyzer", "validated"): "human",
-        ("reader", "evidence_ready"): "writer",
-        ("reader", "insufficient"): "writer",
-    }
-    return routes.get((role, status), "human")
+    return ROLE_ROUTES.get(role, {}).get(status, "human")
