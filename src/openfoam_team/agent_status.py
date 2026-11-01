@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from .run_store import RunStore
-from .storage import TZ, case_paths, now_iso, load_config
+from .storage import TZ, case_paths, now_iso, load_config, read_events
 
 
 PHASE_LABELS = {
@@ -160,6 +160,25 @@ def human_status(case_dir: Path) -> str:
         )
     if status.get("summary"):
         lines.append(f"说明：{status['summary']}")
+    # Older status snapshots stored only a generic wait label. Show the actual
+    # final handoff as well, scoped to this task, without rewriting old records.
+    if phase in {"waiting_for_human", "completed", "routing"} and task_id:
+        try:
+            events = read_events(case_dir, task_id)
+        except (OSError, ValueError):
+            events = []
+        handoffs = [event for event in events
+                    if event.get("kind") == "handoff"]
+        if handoffs:
+            latest = handoffs[-1]
+            destination = latest.get("to", "")
+            if destination and destination != "human":
+                lines.append(f"人类待办：无；下一执行角色为 {destination}。")
+            elif phase == "completed":
+                lines.append("人类待办：无必需操作，结果供查阅。")
+            if latest.get("next_request"):
+                lines.append("具体后续要求：\n" + latest["next_request"])
+            lines.append("完整依据：task/history.md；机器证据：task/events.jsonl。")
     if status.get("updated_at"):
         lines.append(f"状态更新：{status['updated_at']}")
     if worker_pid:

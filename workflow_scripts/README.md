@@ -225,6 +225,13 @@ CODEX_RETRY_MAX_TOTAL_SECONDS=180
 
 ## 人类记录语言
 
+详见[构建审计任务分工与误判说明](../docs/handoff-repair.md)。
+
+构建审计中可由 coder 修复的问题，在已有编译授权且调用预算未耗尽时自动退回 coder；
+不要求人类修改源码或再次授权。预算耗尽才请求人类决定继续或暂停，并给出重新提交方法。
+权限、网络和越界行为不会因自动修复而获得放行。coder 构建通过后仍由 writer 接入算例并验证。
+`agent_status.sh` 和 `monitor.sh` 显示当前任务的具体后续要求；`history.md` 明确区分人类待办与 Agent 执行任务。
+
 `task/history.md`、`task/reader_report.md` 和 `task/case_conditions.md` 的人类可读内容尽可能使用中文。Agent 的摘要、详情、下一步、
 证据说明、计算过程和风险说明均要求使用中文；命令、文件路径、配置键、变量名、单位、模型/求解器名
 以及必须逐字保留的 OpenFOAM 原始报错不翻译，外文原始报错应附简短中文说明。该规则只作用于更新

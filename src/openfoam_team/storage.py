@@ -487,10 +487,23 @@ def append_history(
 ) -> None:
     summary = _markdown_text(result["summary"]) or "无摘要"
     body: List[str] = []
+    status_label = {
+        "blocked": "暂不能继续", "solver_ready": "构建产物就绪，待算例验证",
+        "need_solver": "等待 coder 开发或核验", "ready_for_run": "算例准备就绪，待 runner 核对",
+        "compile_authorization_required": "等待编译授权",
+    }.get(result["status"])
+    if status_label:
+        body.append(f"当前进度：{status_label}")
     if destination:
         body.append(f"交接对象：{'人类' if destination == 'human' else _markdown_text(destination)}")
+        if destination != "human":
+            body.append(f"人类待办：无；由 {_markdown_text(destination)} 接力。")
+        elif result.get("status") not in {"blocked", "issue", "compile_authorization_required", "insufficient"}:
+            body.append("人类待办：无必需操作；本次返回结果供查阅。")
+        else:
+            body.append("人类待办：请按下方要求提供信息、作出决定或恢复任务。")
     if result.get("next_request"):
-        label = "面向人类的需求或后续说明" if destination == "human" else "后续接力"
+        label = "面向人类的需求或后续说明" if destination == "human" else "Agent 执行任务"
         body.append(f"后续动作：{label}\n\n{_markdown_prose(result['next_request'])}\n")
     elif destination == "human":
         body.append("后续动作：未提出额外操作要求，请查看以下结论与说明。")

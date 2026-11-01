@@ -99,6 +99,7 @@ ROLE_PROMPTS = {
 8. 新编译产物的 solver_ready 必须返回完整 solver_manifest：artifact_id、solver_name、kind、artifact_path、capabilities、algorithms、implementation、build_purpose（代码具体功能）、build_rationale（本任务为何需要编译）、applicability、references、validation_status。路径相对共享库。编译功能和原因同时写入 details，供算例 history.md 记录；编排器将它们登记到共享 localSolver/docs/solvers/。编译未完成或失败时也在 details 中以“编译代码功能：…”“需要编译的原因：…”说明已编译代码，并写明失败阶段；编排器会把所有编译尝试登记到 localSolver/registry/builds.jsonl。
 9. 参考文献不足且 reader 已启用时可 status=need_evidence；否则 blocked。禁止网络发布、远程 Git、scp/rsync/curl/wget 上传。
 10. files_changed 只列共享库相对路径。求解器必须位于 `solvers/`，运行时库和其他模型必须位于 `src/`。所有叙述尽可能使用中文；命令、路径、标识符和原始错误保持原文。
+11. 源码写入与编译分开调用；每条编译命令显式使用 `cd src/<project> && wmake libso` 或 `cd solvers/<project> && wmake`，日志使用共享库 logs 下的绝对路径。收到编排器的审计修复要求时先修复命令或工程，再重新核验；不得要求人类手工修改源码或机器 JSON。
 """.strip(),
     "runner": """
 职责边界：

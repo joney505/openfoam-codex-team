@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+import shlex
 import shutil
 import uuid
 from pathlib import Path
@@ -205,10 +206,34 @@ def enforce_coder_policy(
             item.startswith("本轮未授权编译：") for item in violations
         )
         result["next_request"] = (
-            "人类需明确设置编译授权后重新提交。"
+            "人类待办：决定是否允许本地编译。\n"
+            "原因：本任务 compile_allowed=false，coder 不能自行扩大权限。\n"
+            "允许时：请明确设置编译授权，在 workflow.local.conf 设置 ALLOW_SOLVER_COMPILE=true，执行 ./initialize.sh 后重新提交；"
+            "不允许时：回复禁止编译，要求评估原生求解器方案。"
             if needs_authorization
-            else "按详情修正本轮构建目标、目录或命令后重新提交；无需重复授权。"
+            else "执行责任：coder。修正以下审计问题，按现有授权重新核验构建；"
+            "通过后交 writer 接入并完成算例级验证。不得直接启动生产计算。\n"
+            + "\n".join(f"{i}. {item}" for i, item in enumerate(sorted(set(violations)), 1))
         )
+        # Internal routing hint, removed by the orchestrator before persistence.
+        # Never retry an unauthorized build or a network/privilege violation.
+        repairable = (
+            "wmake 必须在", "wclean 必须在", "本轮构建工程缺少 Make/files：",
+            "求解器 EXE 必须位于", "运行时库或模型 LIB 必须位于",
+            "EXE 必须是", "LIB 必须是", "wmake 后", "wmake/wclean 命令未关联",
+        )
+        result["_coder_policy_repair"] = compile_allowed and all(
+            item.startswith(repairable)
+            or re.search(r"/Make/files (?:缺少显式 EXE 或 LIB 目标。|必须且只能声明一个 EXE 或 LIB 目标。)$", item)
+            for item in violations
+        )
+        if not needs_authorization and not result["_coder_policy_repair"]:
+            result["next_request"] = (
+                "人类待办：检查以下权限边界问题，决定采用合规的本地方案或暂停。\n"
+                "原因：本次包含不能自动重试的审计违规，编排器不会扩大权限；无需手工修改机器 JSON。\n"
+                "已有本地编译授权无需重复授权，但不允许写入全局 bin/lib 或执行网络传输。\n"
+                + "\n".join(f"{i}. {item}" for i, item in enumerate(sorted(set(violations)), 1))
+            )
     return result
 
 
@@ -311,9 +336,12 @@ def _local_wmake_project(command: str, absolute: Path, tool: str) -> Path | None
 
 def _unscoped_local_wmake(command: str, tool: str, workspace: Path) -> bool:
     command = command.strip()
-    wrapper = re.fullmatch(r"/bin/bash -lc (['\"])(.*?)\1", command, re.DOTALL)
-    if wrapper:
-        command = wrapper.group(2).strip()
+    try:
+        wrapper = shlex.split(command)
+    except ValueError:
+        return False
+    if len(wrapper) == 3 and wrapper[:2] == ["/bin/bash", "-lc"]:
+        command = wrapper[2].strip()
     # A trace may contain a setup heredoc followed by wmake. Only a final,
     # standalone invocation is eligible; an explicit cd must remain local.
     if re.search(r"(?:^|[;&\n])\s*cd\s+([^\s;&|]+)", command):

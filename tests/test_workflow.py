@@ -491,7 +491,8 @@ class WorkflowTests(unittest.TestCase):
                     worker.terminate()
                     worker.wait(timeout=3)
 
-    def test_mineru_preprocessor_uses_cached_output_and_original_source(self):
+    @patch("openfoam_team.mineru._call_mineru", side_effect=OSError("offline test"))
+    def test_mineru_preprocessor_uses_cached_output_and_original_source(self, _call):
         with tempfile.TemporaryDirectory() as temp:
             case = Path(temp)
             initialize_case(case, [], mineru_retry_initial_delay=0, mineru_retry_max_delay=0)
@@ -565,7 +566,8 @@ class WorkflowTests(unittest.TestCase):
             selected = _materialize_response(output, "paper.pdf", {"result": {}})
             self.assertEqual(selected.name, "full.md")
 
-    def test_mineru_cache_invalidates_when_source_changes(self):
+    @patch("openfoam_team.mineru._call_mineru", side_effect=OSError("offline test"))
+    def test_mineru_cache_invalidates_when_source_changes(self, _call):
         with tempfile.TemporaryDirectory() as temp:
             case = Path(temp)
             initialize_case(case, [], mineru_retry_initial_delay=0, mineru_retry_max_delay=0)
@@ -579,7 +581,9 @@ class WorkflowTests(unittest.TestCase):
             self.assertNotEqual(first["sources"][0]["source_sha256"], second["sources"][0]["source_sha256"])
             self.assertNotEqual(first["parsed_files"][0], second["parsed_files"][0])
 
-    def test_mineru_batch_limit_does_not_drop_sources(self):
+    @patch("openfoam_team.mineru.time.sleep", return_value=None)
+    @patch("openfoam_team.mineru._call_mineru", side_effect=OSError("offline test"))
+    def test_mineru_batch_limit_does_not_drop_sources(self, _call, _sleep):
         with tempfile.TemporaryDirectory() as temp:
             case = Path(temp)
             initialize_case(case, [], mineru_max_batch_files=1)

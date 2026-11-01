@@ -1058,6 +1058,20 @@ def build_workflow(
             )
         else:
             destination = _destination(role, result["status"])
+        policy_repair = result.pop("_coder_policy_repair", False)
+        if role == "coder" and policy_repair and result.get("status") == "blocked":
+            if coder_calls < state["max_cycles"]:
+                destination = "coder"
+                result["details"].append(
+                    "人类待办：无。编译已授权，本次为 coder 可修复的构建审计问题，自动退回 coder。"
+                )
+            else:
+                result["next_request"] = (
+                    f"人类待办：决定是否继续，coder 已用完 {state['max_cycles']} 次调用预算。\n"
+                    "无需手工修改源码或重复授权。若继续，将下列修复要求复制到 adjustment.md，"
+                    "设置 ADJUSTMENT_TARGET_AGENT=coder 后执行 ./submit_adjustment.sh；"
+                    "若暂停则无需操作。\n\n" + result["next_request"]
+                )
         if (
             role == "coder"
             and result.get("status") == "compile_authorization_required"
@@ -1157,7 +1171,7 @@ def build_workflow(
                 phase="waiting_for_human" if needs_human else "completed",
                 previous_agent=role,
                 next_agent="human" if needs_human else "",
-                waiting_for="人类检查并提交调整" if needs_human else "",
+                waiting_for=result.get("next_request", "") if needs_human else "",
                 summary=result["summary"],
             )
         else:
