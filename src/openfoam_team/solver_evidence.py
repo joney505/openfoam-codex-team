@@ -24,7 +24,7 @@ FAILURE_HEAD_BYTES = 8 * 1024
 FAILURE_TAIL_BYTES = 64 * 1024
 FATAL_PATTERNS = {
     "foam_fatal": re.compile(rb"FOAM FATAL", re.I),
-    "floating_point_exception": re.compile(rb"Floating point exception", re.I),
+    "floating_point_exception": re.compile(rb"Floating point exception(?![ \t]+trapping\b)", re.I),
     "segmentation_fault": re.compile(rb"Segmentation fault", re.I),
     "mpi_abort": re.compile(rb"MPI_ABORT", re.I),
     "nan": re.compile(rb"(?:^|[^A-Za-z])nan(?:[^A-Za-z]|$)", re.I),
@@ -179,7 +179,8 @@ def collect_solver_evidence(
 
 
 def evidence_cursor_path(case_dir: Path, log_path: Path) -> Path:
-    digest = hashlib.sha256(str(log_path.resolve()).encode("utf-8")).hexdigest()[:20]
+    # Parser revisions must not reuse cached fatal markers from older rules.
+    digest = hashlib.sha256(('v2:' + str(log_path.resolve())).encode("utf-8")).hexdigest()[:20]
     return case_dir / "task" / ".runtime" / "evidence-cursors" / f"{digest}.json"
 
 
@@ -380,6 +381,7 @@ def write_run_evidence(
     batch_scan_bytes: int = DEFAULT_BATCH_SCAN_BYTES,
     total_scan_bytes: int = DEFAULT_TOTAL_SCAN_BYTES,
     max_scan_seconds: int = DEFAULT_MAX_SCAN_SECONDS,
+    execution_receipt: Optional[Path] = None,
 ) -> tuple[Path, dict[str, Any]]:
     preferred = case_dir / run["log_path"]
     if (
@@ -388,7 +390,14 @@ def write_run_evidence(
         or case_dir.resolve() not in preferred.resolve().parents
     ):
         raise ValueError("run log must be a regular file inside the case")
-    if not _has_solver_steps(preferred):
+    from .grouped_evidence import find_receipt, collect_groups
+    receipt = execution_receipt or find_receipt(case_dir, run['log_path'])
+    if receipt is not None:
+        evidence = collect_groups(case_dir, receipt, target_steps=target_steps,
+            batch_scan_bytes=batch_scan_bytes, total_scan_bytes=total_scan_bytes,
+            max_scan_seconds=max_scan_seconds)
+        evidence['log'] = {'path': run['log_path']}
+    elif not _has_solver_steps(preferred):
         evidence = _pre_solver_failure_evidence(case_dir, run, preferred, target_steps)
     else:
         evidence = collect_solver_evidence(
@@ -413,8 +422,9 @@ def write_run_evidence(
             "timeout_seconds",
         )
     }
-    evidence["configuration"] = configuration_evidence(case_dir)
-    evidence["postprocessing"] = collect_postprocessing_evidence(case_dir)
+    if receipt is None:
+        evidence["configuration"] = configuration_evidence(case_dir)
+        evidence["postprocessing"] = collect_postprocessing_evidence(case_dir)
     evidence["log_usage"] = log_usage(case_dir)
     if evidence["schema"] == "openfoam-solver-evidence/v1":
         evidence["analysis_limits"] = [
@@ -423,6 +433,9 @@ def write_run_evidence(
             "Result field files were not bulk-read; use explicit post-processing evidence when needed.",
         ]
     output = case_dir / "task" / "evidence" / f"run-{run['run_id']}-analysis.json"
+    if output.exists():
+        import uuid
+        output = output.with_name(output.stem + '-derived-' + uuid.uuid4().hex[:12] + '.json')
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(
         "w", encoding="utf-8", dir=output.parent, delete=False

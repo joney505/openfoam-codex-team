@@ -77,3 +77,11 @@ Python 3.10–3.13 的远程 CI 矩阵已配置，本地结果不代表该矩阵
 
 进一步的自动物理验收、通用 MPI/续算模板及更细粒度的文件读取隔离需要专门设计，当前实现不宣称
 已覆盖所有 OpenFOAM 分支、求解器和多物理模型。共享环境的 ABI 扩展指纹与历史 trace 自动归档仍可后续完善。
+
+## 验证组证据（2026-11-02）
+
+`write_run_evidence` 自动匹配 `task/.runtime/*/execution.json` 的 `cases.*.log`；多个匹配时要求显式选择回执。回执须提供 `manifest_sha256`，同目录保留 `manifest.json`；每组须提供 `case_path`、`physical_time_range_s`、`log`、`log_byte_start`、`log_byte_end`、`log_segment_sha256`，以及 `postprocessing` 中的 `path` 和 `sha256`。路径限于算例内部，后处理还须位于对应组的 postProcessing 下；摘要或区间不符时停止，不退回根算例数据。
+
+输出 `openfoam-grouped-solver-evidence/v1`，保留每组配置、日志来源和覆盖；独立组不能拼成一条收敛曲线。表格按声明的时间范围筛选，有界读取不足时保留覆盖限制。回执最多 4 MiB、128 组，每组最多 128 个表，日志受总容量和时间预算限制。新派生包使用独立文件名，原证据不覆盖。
+
+启动时的 `Enabling floating point exception trapping` 不是崩溃；真实 `Floating point exception` 仍报告。执行回执及其哈希只能确认来源与执行证据，不证明配置从未变化，也不替代质量、能量、数值独立性及模型验收。

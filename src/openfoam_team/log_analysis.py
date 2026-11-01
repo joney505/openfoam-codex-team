@@ -233,27 +233,37 @@ def _write_evidence(
     total_scan_bytes: int,
     max_scan_seconds: int,
 ) -> Path:
-    evidence = collect_solver_evidence(
-        log_path,
-        target_steps=target_steps,
-        batch_scan_bytes=batch_scan_bytes,
-        total_scan_bytes=total_scan_bytes,
-        max_scan_seconds=max_scan_seconds,
-        cursor_path=evidence_cursor_path(case_dir, log_path),
-    )
+    from .grouped_evidence import find_receipt, collect_groups
+    receipt = find_receipt(case_dir, str(log_path.relative_to(case_dir)))
+    if receipt is not None:
+        evidence = collect_groups(case_dir, receipt, target_steps=target_steps,
+            batch_scan_bytes=batch_scan_bytes, total_scan_bytes=total_scan_bytes,
+            max_scan_seconds=max_scan_seconds)
+        evidence['log'] = {}
+    else:
+        evidence = collect_solver_evidence(
+            log_path,
+            target_steps=target_steps,
+            batch_scan_bytes=batch_scan_bytes,
+            total_scan_bytes=total_scan_bytes,
+            max_scan_seconds=max_scan_seconds,
+            cursor_path=evidence_cursor_path(case_dir, log_path),
+        )
     evidence["log"]["path"] = str(log_path.relative_to(case_dir))
     evidence["analysis"] = {
         "analysis_id": analysis_id,
         "kind": "existing_log",
     }
-    evidence["configuration"] = configuration_evidence(case_dir)
-    evidence["postprocessing"] = collect_postprocessing_evidence(case_dir)
+    if receipt is None:
+        evidence["configuration"] = configuration_evidence(case_dir)
+        evidence["postprocessing"] = collect_postprocessing_evidence(case_dir)
+        evidence["log_usage"] = log_usage(case_dir)
+        evidence["analysis_limits"] = [
+            "The raw log was reverse-scanned in bounded resumable batches.",
+            "coverage_limited=true means the target was not reached before a total, time, or source limit.",
+            "The analyzer must not scan the complete raw log or claim unobserved convergence.",
+        ]
     evidence["log_usage"] = log_usage(case_dir)
-    evidence["analysis_limits"] = [
-        "The raw log was reverse-scanned in bounded resumable batches.",
-        "coverage_limited=true means the target was not reached before a total, time, or source limit.",
-        "The analyzer must not scan the complete raw log or claim unobserved convergence.",
-    ]
     path = case_paths(case_dir)["evidence"] / f"existing-log-{analysis_id}.json"
     temporary = path.with_suffix(".json.tmp")
     temporary.write_text(

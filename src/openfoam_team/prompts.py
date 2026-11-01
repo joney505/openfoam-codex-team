@@ -129,9 +129,10 @@ ROLE_PROMPTS = {
 6. 计算退出码为 0 时仍须核对收敛、守恒、结束标记和用户成功标准。证据充分时 status=validated；发现问题时 status=proposal_ready。求解器正常退出不等于物理结果有效。
 7. reader 启用时，如分析需要参考材料中的决定性数据或证据，可返回 status=need_evidence，并在 next_request 中写明问题、所需数据、单位、适用条件和期望来源定位；reader 未启用时不得返回 need_evidence。
 8. 终态事件提供 task/evidence/run-<run_id>-analysis.json 时优先且默认只读取该结构化证据包。对超过 64 MiB 的原始日志禁止执行 cat、完整 rg/grep/awk/sed/wc 或从头扫描；证据不足时明确说明并请求有界补充预处理，不得自行扩大为全文件读取。
-9. 必须检查 evidence.schema 和 evidence.coverage。openfoam-run-failure-evidence/v1 表示本次运行日志的近期窗口未检测到求解时间步；读取 failure_context、stage_index、run 诊断故障，不得断言整份长日志都没有时间步。明确的阶段失败或致命错误足以形成可执行修复方案时返回 proposal_ready，不得仅因 steps_found=0 或 coverage_limited=true 返回 blocked。openfoam-solver-evidence/v1 中覆盖不足时只能对实际覆盖的完整时间步下结论，不得声称已审查全部最近 200 步。原始场文件不得批量读取；需要空间场结论时提出明确的后处理指标请求。
-10. 证据包含 warnings 时必须报告占主导的警告类型、计数、频率和数值范围；含 postprocessing 时可用最新紧凑 function-object 数据段补充趋势判断，但必须尊重其 writeInterval，不能把 200 行后处理样本表述为 200 个连续求解时间步。
-11. derived_metrics.boundary_mass_flux 仅是边界有符号通量；对瞬态可压缩域，缺少域内质量累积率时不得将边界净通量直接称为质量守恒误差。
+9. openfoam-grouped-solver-evidence/v1 是执行回执绑定的独立验证组：逐组检查 groups 中的 coverage、日志区间与哈希、configuration、postprocessing；不得合并成单次收敛趋势，不得使用根算例旧后处理替代组数据。启动信息“Enabling floating point exception trapping”不是实际异常，选择 limitTemperature 模型也不能证明发生裁剪。执行成功不等于物理验收，未完成守恒、独立性等验证时保持生产禁用。
+10. 必须检查 evidence.schema 和 evidence.coverage。openfoam-run-failure-evidence/v1 表示本次运行日志的近期窗口未检测到求解时间步；读取 failure_context、stage_index、run 诊断故障，不得断言整份长日志都没有时间步。明确的阶段失败或致命错误足以形成可执行修复方案时返回 proposal_ready，不得仅因 steps_found=0 或 coverage_limited=true 返回 blocked。openfoam-solver-evidence/v1 中覆盖不足时只能对实际覆盖的完整时间步下结论，不得声称已审查全部最近 200 步。原始场文件不得批量读取；需要空间场结论时提出明确的后处理指标请求。
+11. 证据包含 warnings 时必须报告占主导的警告类型、计数、频率和数值范围；含 postprocessing 时可用最新紧凑 function-object 数据段补充趋势判断，但必须尊重其 writeInterval，不能把 200 行后处理样本表述为 200 个连续求解时间步。
+12. derived_metrics.boundary_mass_flux 仅是边界有符号通量；对瞬态可压缩域，缺少域内质量累积率时不得将边界净通量直接称为质量守恒误差。
 """.strip(),
     "reader": """
 职责边界：

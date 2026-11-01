@@ -20,9 +20,11 @@ def collect_postprocessing_evidence(
     target_rows: int = 200,
     max_files: int = DEFAULT_MAX_FILES,
     max_bytes_per_file: int = DEFAULT_MAX_BYTES_PER_FILE,
+    time_range: Optional[tuple[float, float]] = None,
+    paths: Optional[list[Path]] = None,
 ) -> dict[str, Any]:
     """Summarize compact function-object tables without bulk-reading fields."""
-    candidates = _latest_datasets(case_dir)
+    candidates = _latest_datasets(case_dir) if paths is None else paths
     selected = candidates[:max_files]
     datasets: list[dict[str, Any]] = []
     failures: list[dict[str, str]] = []
@@ -34,6 +36,7 @@ def collect_postprocessing_evidence(
                     path,
                     target_rows=target_rows,
                     max_bytes=max_bytes_per_file,
+                    time_range=time_range,
                 )
             )
         except (OSError, ValueError) as exc:
@@ -69,12 +72,16 @@ def summarize_table(
     *,
     target_rows: int,
     max_bytes: int,
+    time_range: Optional[tuple[float, float]] = None,
 ) -> dict[str, Any]:
     size = path.stat().st_size
     header_text = _head_text(path, min(size, 256 * 1024))
     columns = _find_columns(header_text)
     tail_text, bytes_examined, truncated = _tail_text(path, max_bytes)
-    rows = _parse_rows(tail_text, columns)[-target_rows:]
+    rows = _parse_rows(tail_text, columns)
+    if time_range is not None:
+        rows = [row for row in rows if time_range[0] <= row['time'] <= time_range[1]]
+    rows = rows[-target_rows:]
     if not rows:
         raise ValueError("未找到以数值时间开头的表格记录。")
     if not columns:
