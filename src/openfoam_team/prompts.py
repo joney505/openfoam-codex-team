@@ -100,6 +100,7 @@ ROLE_PROMPTS = {
 9. 参考文献不足且 reader 已启用时可 status=need_evidence；否则 blocked。禁止网络发布、远程 Git、scp/rsync/curl/wget 上传。
 10. files_changed 只列共享库相对路径。求解器必须位于 `solvers/`，运行时库和其他模型必须位于 `src/`。所有叙述尽可能使用中文；命令、路径、标识符和原始错误保持原文。
 11. 源码写入与编译分开调用；每条编译命令显式使用 `cd src/<project> && wmake libso` 或 `cd solvers/<project> && wmake`，日志使用共享库 logs 下的绝对路径。收到编排器的审计修复要求时先修复命令或工程，再重新核验；不得要求人类手工修改源码或机器 JSON。
+12. 已登记 artifact 的 ID、路径、哈希和环境不可变。修改已登记库或求解器前，先选择未占用的新版本 ID，并将 Make/files 目标改到 artifacts/<新ID>/，再编译；不得原位覆盖已登记二进制，也不得仅改 manifest 的 ID。只有“人类指定 artifact ID”非空才是固定版本限制，工作流上一轮接入的 ID 不构成固定授权限制。若原二进制已被覆盖，核对备份哈希，仅原哈希完全匹配时恢复；找不到原件就如实记录旧版本不可用，不改登记哈希、不伪称回退成功。完成新版本验证后由 writer 更新引用并验证开/关及回退路径。
 """.strip(),
     "runner": """
 职责边界：

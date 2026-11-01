@@ -1,0 +1,116 @@
+import copy
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from openfoam_team.solver_registry import register_solver_result, ArtifactIdentityConflict
+from openfoam_team.storage import initialize_case, load_config
+from openfoam_team.workflow import build_workflow, empty_result
+
+IDENTITY = dict(WM_PROJECT='OpenFOAM', WM_PROJECT_VERSION='10',
+                WM_OPTIONS='test', WM_COMPILER='Gcc')
+
+
+class ArtifactHandoffTests(unittest.TestCase):
+    def prepare(self, collection):
+        case = collection/'case'
+        case.mkdir()
+        initialize_case(case, [], case_collection_dir=str(collection))
+        library = Path(load_config(case)['solver_library'])
+        target = library/'artifacts/demo-v1/libDemo.so'
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b'\x7fELFold')
+        value = empty_result('solver_ready', '构建级验证通过')
+        value['solver_manifest'] = dict(
+            artifact_id='demo-v1', solver_name='Demo', kind='library',
+            artifact_path='artifacts/demo-v1/libDemo.so', capabilities=['test'],
+            algorithms=['test'], implementation='test', applicability=['test'],
+            references=['test'], build_purpose='测试功能', build_rationale='测试登记')
+        register_solver_result(library, value)
+        before = (library/'registry/solvers/demo-v1.json').read_bytes()
+        target.write_bytes(b'\x7fELFchanged')
+        return case, library, value, before
+
+    def state(self, case, library, authorized=True, pinned=''):
+        return dict(case_dir=str(case), task_id='versions', request='继续验证开启、关闭与回退路径',
+                    cycle=0, max_cycles=3, last_agent='human', last_status='submitted',
+                    finished=False, result_summary='', run_id='', model=None,
+                    run_timeout=-1, compile_allowed=authorized, coder_mode='auto',
+                    solver_library=str(library), solver_artifact_id='demo-v1',
+                    requested_solver_artifact_id=pinned,
+                    reader_directories=[], coder_calls=0, reader_calls=0)
+
+    @patch.dict(os.environ, IDENTITY)
+    def test_registry_conflict_retries_then_routes_new_version_to_writer(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case, library, value, before = self.prepare(Path(temp))
+            new_target = library/'artifacts/demo-v2/libDemo.so'
+            new_target.parent.mkdir(parents=True)
+            new_target.write_bytes(b'\x7fELFnew')
+            newer = copy.deepcopy(value)
+            newer['solver_manifest'].update(artifact_id='demo-v2', artifact_path='artifacts/demo-v2/libDemo.so')
+            roles = []
+            def invoke(role, case_dir, prompt):
+                roles.append(role)
+                if len(roles) == 1:
+                    return copy.deepcopy(value)
+                if len(roles) == 2:
+                    self.assertIn('不得修改或删除旧登记', prompt)
+                    self.assertIn('artifacts/<新ID>/', prompt)
+                    return copy.deepcopy(newer)
+                self.assertEqual(role, 'writer')
+                return empty_result('blocked', '测试停在 writer，未启动生产')
+            backend = Mock()
+            backend.invoke.side_effect = invoke
+            final = build_workflow(backend, entry_point='coder').invoke(self.state(case, library))
+            self.assertEqual(roles, ['coder', 'coder', 'writer'])
+            events = [json.loads(line) for line in (case/'task/events.jsonl').read_text().splitlines()]
+            self.assertEqual([(e['from'], e['to']) for e in events], [('coder','coder'), ('coder','writer'), ('writer','human')])
+            self.assertNotIn('_coder_registry_repair', events[0])
+            self.assertEqual(final['solver_artifact_id'], 'demo-v2')
+            self.assertEqual(final['requested_solver_artifact_id'], '')
+            self.assertEqual((library/'registry/solvers/demo-v1.json').read_bytes(), before)
+            self.assertTrue((library/'registry/solvers/demo-v2.json').is_file())
+
+    @patch.dict(os.environ, IDENTITY)
+    def test_pinned_or_unauthorized_conflict_does_not_retry(self):
+        for authorized, pinned, phrase in ((True, 'demo-v1', '解除 SOLVER_ARTIFACT_ID'),
+                                           (False, '', '当前编译未授权')):
+            with self.subTest(pinned=pinned), tempfile.TemporaryDirectory() as temp:
+                case, library, value, before = self.prepare(Path(temp))
+                backend = Mock()
+                backend.invoke.side_effect = lambda *args: copy.deepcopy(value)
+                final = build_workflow(backend, entry_point='coder').invoke(self.state(case, library, authorized, pinned))
+                self.assertEqual(backend.invoke.call_count, 1)
+                self.assertEqual(final['next_agent'], 'human')
+                event = json.loads((case/'task/events.jsonl').read_text().splitlines()[-1])
+                self.assertIn(phrase, event['next_request'])
+                self.assertEqual((library/'registry/solvers/demo-v1.json').read_bytes(), before)
+
+    @patch.dict(os.environ, IDENTITY)
+    def test_repeated_conflict_stops_at_budget_with_resume_instructions(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case, library, value, before = self.prepare(Path(temp))
+            backend = Mock()
+            backend.invoke.side_effect = lambda *args: copy.deepcopy(value)
+            final = build_workflow(backend, entry_point='coder').invoke(self.state(case, library))
+            self.assertEqual(backend.invoke.call_count, 3)
+            self.assertEqual(final['next_agent'], 'human')
+            event = json.loads((case/'task/events.jsonl').read_text().splitlines()[-1])
+            self.assertIn('调用预算', event['next_request'])
+            self.assertIn('ADJUSTMENT_TARGET_AGENT=coder', event['next_request'])
+
+    @patch.dict(os.environ, IDENTITY)
+    def test_new_id_cannot_alias_old_binary_path(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case, library, value, before = self.prepare(Path(temp))
+            with self.assertRaises(ArtifactIdentityConflict):
+                register_solver_result(library, value)
+            value['solver_manifest']['artifact_id'] = 'demo-v2'
+            with self.assertRaisesRegex(ValueError, 'artifacts/<artifact_id>'):
+                register_solver_result(library, value)
+            self.assertFalse((library/'registry/solvers/demo-v2.json').exists())
+            self.assertEqual((library/'registry/solvers/demo-v1.json').read_bytes(), before)

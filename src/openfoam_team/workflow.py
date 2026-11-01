@@ -23,7 +23,7 @@ from .run_store import RunStore
 from .mineru import prepare_reader_materials
 from .performance_report import load_performance_report
 from .solver_evidence import write_run_evidence
-from .solver_registry import build_lock, catalog_summary, record_build_attempt, register_solver_result
+from .solver_registry import ArtifactIdentityConflict, build_lock, catalog_summary, record_build_attempt, register_solver_result
 from .storage import (
     append_event,
     append_history,
@@ -60,6 +60,7 @@ class WorkflowState(TypedDict):
     solver_library: str
     coder_mode: str
     solver_artifact_id: str
+    requested_solver_artifact_id: str
     coder_calls: int
     reader_directories: list[str]
     reader_request: str
@@ -785,11 +786,13 @@ def build_workflow(
             reader_source_map,
             config["reconstruct_policy"],
             catalog_summary(
-                Path(config["solver_library"]), state.get("solver_artifact_id", "")
+                Path(config["solver_library"]),
+                state.get("requested_solver_artifact_id", state.get("solver_artifact_id", ""))
             ),
-            state.get("solver_artifact_id", ""),
+            state.get("requested_solver_artifact_id", state.get("solver_artifact_id", "")),
             load_performance_report(config),
         )
+        prompt += f"\n当前工作流已接入的 artifact ID（不代表人类固定版本）：{state.get('solver_artifact_id', '')}。\n"
         guard: Optional[RunnerGuard] = None
         if role == "reader" and config["reader_document_mode"] == "preparsed":
             prompt += (
@@ -931,7 +934,7 @@ def build_workflow(
                 state["compile_allowed"],
             )
             manifest = result.get("solver_manifest") or {}
-            selected_id = state.get("solver_artifact_id", "")
+            selected_id = state.get("requested_solver_artifact_id", state.get("solver_artifact_id", ""))
             if (
                 result.get("status") == "solver_ready"
                 and selected_id
@@ -950,6 +953,35 @@ def build_workflow(
                 )
                 if manifest_path:
                     result.setdefault("details", []).insert(0, f"共享求解器 manifest：{manifest_path}")
+            except ArtifactIdentityConflict as exc:
+                result["status"] = "blocked"
+                result["summary"] = "产物版本登记冲突：同一 artifact ID 不能代表不同二进制或环境。"
+                result.setdefault("details", []).append(f"登记失败：{exc}")
+                artifact_id = manifest.get("artifact_id", "")
+                if selected_id:
+                    result["next_request"] = (
+                        f"人类待办：决定是否解除 SOLVER_ARTIFACT_ID={selected_id} 的固定版本限制。\n"
+                        "原因：该 ID 已登记为不可变产物，更新构建必须使用新 ID，coder 不能静默替换固定版本。\n"
+                        "允许升级时清空 SOLVER_ARTIFACT_ID 后重新提交 coder；否则要求 coder 查找与原登记哈希一致的旧产物。"
+                        "不要手工修改登记哈希或覆盖旧登记。"
+                    )
+                elif state["compile_allowed"]:
+                    result["_coder_registry_repair"] = True
+                    result["next_request"] = (
+                        f"执行责任：coder。artifact_id={artifact_id} 已发生不可变版本冲突。\n"
+                        "1. 记录旧登记和当前文件的哈希差异；不得修改或删除旧登记、伪造哈希或继续覆盖旧目标。\n"
+                        "2. 为更新构建选择未使用的新版本 ID，将 Make/files 的唯一绝对目标改到 artifacts/<新ID>/，"
+                        "重新构建、验证并返回新 manifest；不得仅修改 manifest 的 ID 而复用旧目标路径。\n"
+                        "3. 检查旧二进制备份；仅哈希与原登记完全一致时才可恢复。找不到时明确报告旧版本损坏，"
+                        "不要把包含较新修改的快照冒充原版本。保留新旧来源和回退边界。\n"
+                        "4. 新版本登记成功后交 writer 更新引用，验证功能开启、关闭和回退路径；禁止直接生产运行。"
+                    )
+                else:
+                    result["next_request"] = (
+                        "人类待办：决定是否授权 coder 将更新构建编译为新版本。当前编译未授权。\n"
+                        "允许时设置 ALLOW_SOLVER_COMPILE=true 后重新提交；否则仅查找与原登记一致的旧产物。"
+                        "不得修改登记哈希绕过版本冲突。"
+                    )
             except (OSError, ValueError) as exc:
                 result["status"] = "blocked"
                 result["summary"] = f"共享求解器登记失败：{exc}"
@@ -1032,6 +1064,7 @@ def build_workflow(
                         key: state.get(key, default)
                         for key, default in (
                             ("coder_mode", "auto"), ("solver_artifact_id", ""),
+                            ("requested_solver_artifact_id", state.get("solver_artifact_id", "")),
                             ("coder_calls", 0), ("reader_calls", 0),
                             ("reader_directories", []),
                         )
@@ -1059,11 +1092,12 @@ def build_workflow(
         else:
             destination = _destination(role, result["status"])
         policy_repair = result.pop("_coder_policy_repair", False)
-        if role == "coder" and policy_repair and result.get("status") == "blocked":
+        registry_repair = result.pop("_coder_registry_repair", False)
+        if role == "coder" and (policy_repair or registry_repair) and result.get("status") == "blocked":
             if coder_calls < state["max_cycles"]:
                 destination = "coder"
                 result["details"].append(
-                    "人类待办：无。编译已授权，本次为 coder 可修复的构建审计问题，自动退回 coder。"
+                    "人类待办：无。编译已授权，本次为 coder 可修复的构建或版本登记问题，自动退回 coder。"
                 )
             else:
                 result["next_request"] = (
@@ -1347,6 +1381,7 @@ def submit(
     initial["solver_library"] = config["solver_library"]
     initial["coder_mode"] = coder_mode
     initial["solver_artifact_id"] = solver_artifact_id
+    initial["requested_solver_artifact_id"] = solver_artifact_id
     write_agent_status(
         case_dir,
         task_id=task_id,
@@ -1499,6 +1534,9 @@ def continue_after_run(
             "solver_library": load_config(case_dir)["solver_library"],
             "coder_mode": run["task_policy"].get("coder_mode", "disabled"),
             "solver_artifact_id": run["task_policy"].get("solver_artifact_id", ""),
+            "requested_solver_artifact_id": run["task_policy"].get(
+                "requested_solver_artifact_id", run["task_policy"].get("solver_artifact_id", "")
+            ),
             "coder_calls": run["task_policy"].get("coder_calls", run["max_cycles"]),
             "reader_directories": run["task_policy"].get("reader_directories", reader_directories),
             "reader_request": "",

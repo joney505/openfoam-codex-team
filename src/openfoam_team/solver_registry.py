@@ -18,6 +18,10 @@ from .shell_audit import shell_audit_text
 ARTIFACT_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{2,79}$")
 
 
+class ArtifactIdentityConflict(ValueError):
+    """An immutable artifact ID cannot be reused for this build."""
+
+
 def initialize_solver_library(root: Path) -> None:
     if root.is_symlink():
         raise ValueError("shared solver library must not be a symlink")
@@ -138,6 +142,8 @@ def register_solver_result(root: Path, result: dict[str, Any]) -> str:
     artifacts_root = (root / "artifacts").resolve()
     if artifacts_root not in artifact.parents or not artifact.is_file() or artifact.is_symlink():
         raise ValueError("registered artifact must be a real file under localSolver/artifacts")
+    if (artifacts_root / artifact_id) not in artifact.parents:
+        raise ValueError("artifact_path must be under artifacts/<artifact_id>/; rebuild to the new version target")
     if kind == "application" and not os.access(artifact, os.X_OK):
         raise ValueError("registered solver application is not executable")
     identity = environment_identity()
@@ -160,10 +166,10 @@ def register_solver_result(root: Path, result: dict[str, Any]) -> str:
         if manifest_path.exists():
             previous = json.loads(manifest_path.read_text(encoding="utf-8"))
             if previous.get("artifact_sha256") != record["artifact_sha256"]:
-                raise ValueError("artifact_id already identifies different binary content")
+                raise ArtifactIdentityConflict("artifact_id already identifies different binary content")
             for key in ("openfoam_identity", "artifact_path", "kind"):
                 if previous.get(key) != record[key]:
-                    raise ValueError(f"artifact_id has immutable {key}; rebuild under a new ID")
+                    raise ArtifactIdentityConflict(f"artifact_id has immutable {key}; rebuild under a new ID")
             verify_artifact(root, artifact_id)
             return manifest_path.relative_to(root).as_posix()
         if not all(str(manifest.get(key, "")).strip() for key in ("build_purpose", "build_rationale")):
