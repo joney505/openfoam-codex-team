@@ -27,6 +27,21 @@ PY
 
 
 class ShellAuditTests(unittest.TestCase):
+    def test_hash_helper_and_metadata_collections_are_record_data(self):
+        command = """python3 - <<'PY'
+from pathlib import Path
+import hashlib, json, os
+def sha(f): return hashlib.sha256(f.read_bytes()).hexdigest()
+r=Path.cwd()
+record={'WM_PROJECT_DIR': os.environ['WM_PROJECT_DIR'],
+        'command':'cd src/demo && wclean && wmake libso'}
+record.update(hashes={str(f.relative_to(r)):sha(f) for f in r.glob('*.json')})
+(r/'record.json').write_text(json.dumps(record))
+PY
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            self.assertEqual(self.check_policy(Path(temp), command)['status'], 'solver_not_required')
+
     def check_policy(self, case, command, authorized=False):
         value = empty_result('solver_not_required', '仅核验记录')
         value['_trace_commands'] = [command]
@@ -84,6 +99,7 @@ class ShellAuditTests(unittest.TestCase):
             "python3 - <<'PY'\nexec('git push origin main')\nPY\n",
             "python3 - <<'PY'\nfrom os import system as print\nprint('git push origin main')\nPY\n",
             "python3 - <<'PY'\nimport os\nprint=os.system\nprint('git push origin main')\nPY\n",
+            "python3 - <<'PY'\nimport os\ndef sha(f): return str(f)\nsha=os.system\nsha('git push origin main')\nPY\n",
         ):
             with self.subTest(command=command), tempfile.TemporaryDirectory() as temp:
                 self.assertIn('git push', shell_audit_text(command))

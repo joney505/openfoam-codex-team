@@ -12,6 +12,28 @@ from openfoam_team.workflow import build_workflow, empty_result
 
 
 class CoderRepairTests(unittest.TestCase):
+    def test_clean_then_build_preserves_local_directory_for_each_invocation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            library = case/'localSolver'
+            project = library/'src/demo'
+            (project/'Make').mkdir(parents=True)
+            target = library/'artifacts/demo/libDemo.so'
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b'\x7fELF')
+            (project/'Make/files').write_text(f'demo.C\nLIB = {target}\n')
+            command = f'cd src/demo && wclean >> {library}/logs/demo.log 2>&1 && wmake libso >> {library}/logs/demo.log 2>&1'
+            for wrapped in (False, True):
+                value = empty_result('solver_ready', '等待接入')
+                value['commands'] = [shlex.join(['/bin/bash', '-lc', command]) if wrapped else command]
+                self.assertEqual(enforce_coder_policy(case,value,str(library),True)['status'], 'solver_ready')
+            for command in ('cd src/demo && wclean && cd /tmp && wmake',
+                            '(cd src/demo && wclean); wmake',
+                            'cd src/demo && wclean && pushd /tmp && wmake'):
+                value = empty_result('solver_ready', '越界构建')
+                value['commands'] = [command]
+                self.assertEqual(enforce_coder_policy(case,value,str(library),True)['status'], 'blocked')
+
     def test_mixed_quote_trace_setup_then_build_is_correlated(self):
         with tempfile.TemporaryDirectory() as temp:
             case = Path(temp) / 'case'

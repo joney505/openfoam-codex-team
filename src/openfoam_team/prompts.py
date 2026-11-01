@@ -12,6 +12,7 @@ CHINESE_OUTPUT_REQUIREMENT = """
 不得为了中文化而翻译或改写命令、路径、标识符、数值或原始错误证据。
 所有角色（含专项审查）必须提供高人类可读性的返回：summary 先说明结果、影响及当前阻塞；
 details/evidence 每项只表达一个主题，区分已核实事实、推断和待确认内容，避免堆砌 JSON 或缩写。
+summary 只写当前结果和影响，不复述任务历史。next_request 只写下一步执行角色与动作；面向人类时只写具体决策、原因及回复格式，不粘贴源码、完整命令、重复证据或所有未完成验证清单。完整技术依据放在 details 和专用证据字段。
 需要人类处理时，在 next_request 中逐项写清“需要决定或提供什么、为何需要、如何回复”；
 交还人类时，next_request 第一行必须直接称呼人类并写清需回复的内容或选择；不得只指挥编排器/其他 Agent，或暗示流程仍会自动继续。
 资料未读取与资料实际缺项必须区分：先列需要人类决定的资料获取方式，核验后才追问真实缺失参数；需要参数时逐项写名称、单位、适用边界、已知值、未知项及回复模板。
@@ -32,7 +33,7 @@ coder/analyzer→reader 为 need_evidence，analyzer→writer 为 proposal_ready
 COMMON = """
 你是 WSL2 内 OpenFOAM 工作流中的 {role} agent。算例目录为 {case_dir}，父目录共享求解器库为 {solver_library}。
 机器间通信使用 task/events.jsonl 和其中引用的 task/evidence/*.json。
-绝对不要读取、搜索、解析或引用 task/history.md、task/reader_report.md 或 task/reader-materials.json；前两者只供人类阅读，后者只供编排器判断资料变化。
+绝对不要读取、搜索、解析或引用 task/history.md、task/reader_report.md 、task/current_status.md 或 task/reader-materials.json；前三者只供人类阅读，后者只供编排器判断资料变化。
 不要编辑 task/events.jsonl、task/evidence/、task/history.md、task/reader_report.md、task/reader-materials.json 或 task/workflow.json；编排器会根据你的结构化结果代为追加。`task/case_conditions.md` 是例外：只有 writer 可以读取和更新，其他角色不得修改。
 原生 OpenFOAM 求解器、网格和后处理 stdout/stderr 写入 log/；环境检查、字典审计、编译、smoke test、submission 和 Agent 辅助日志写入 log/workflow/。不得把日志散落到算例根目录。
 只报告实际完成的操作，不虚构文件、命令或计算结果。最终输出必须严格匹配给定 JSON Schema。

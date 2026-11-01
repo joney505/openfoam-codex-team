@@ -149,7 +149,8 @@ def human_status(case_dir: Path) -> str:
     if status.get("previous_agent"):
         lines.append(f"上一 Agent：{status['previous_agent']}")
     if status.get("waiting_for"):
-        lines.append(f"当前等待：{status['waiting_for']}")
+        waiting = str(status["waiting_for"]).splitlines()[0]
+        lines.append(f"当前等待：{waiting}")
     if status.get("next_agent"):
         lines.append(f"下一目标：{status['next_agent']}")
     if current_agent and status.get("agent_started_at"):
@@ -178,7 +179,7 @@ def human_status(case_dir: Path) -> str:
                 lines.append("人类待办：无必需操作，结果供查阅。")
             if latest.get("next_request"):
                 lines.append("具体后续要求：\n" + latest["next_request"])
-            lines.append("完整依据：task/history.md；机器证据：task/events.jsonl。")
+            lines.append("当前简报：task/current_status.md；完整依据：task/history.md。")
     if status.get("updated_at"):
         lines.append(f"状态更新：{status['updated_at']}")
     if worker_pid:

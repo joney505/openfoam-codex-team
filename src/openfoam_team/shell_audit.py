@@ -16,6 +16,9 @@ _RECORD_CALLS = {
     "read_text", "write_text", "sha256", "hexdigest", "dumps", "loads",
     "now", "isoformat", "print", "str", "int", "float", "bool", "list",
     "dict", "tuple", "sorted", "enumerate", "range", "zip",
+    "any", "all", "count", "items", "keys", "values", "get", "update",
+    "glob", "rglob", "iterdir", "is_file", "is_symlink", "exists", "relative_to",
+    "replace", "endswith", "startswith", "sub", "subn", "mkdir",
 }
 
 
@@ -29,6 +32,9 @@ def _record_only_python(body: str) -> bool:
         tree = ast.parse(body)
     except SyntaxError:
         return False
+    helpers = {node.name for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
+    if helpers & (_RECORD_MODULES | _RECORD_CALLS):
+        return False
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             if any(alias.name not in _RECORD_MODULES or alias.asname for alias in node.names):
@@ -38,18 +44,21 @@ def _record_only_python(body: str) -> bool:
                     or any(alias.name != "Path" or alias.asname for alias in node.names)):
                 return False
         elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-            if node.id in _RECORD_MODULES | _RECORD_CALLS:
+            if node.id in _RECORD_MODULES | _RECORD_CALLS | helpers:
                 return False
         elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store):
             return False
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+        elif isinstance(node, ast.FunctionDef):
+            if node.decorator_list or node.returns or any(arg.annotation for arg in node.args.args):
+                return False
+        elif isinstance(node, (ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
             return False
         elif isinstance(node, ast.Attribute) and node.attr.startswith("__"):
             return False
         elif isinstance(node, ast.Call):
             name = (node.func.id if isinstance(node.func, ast.Name)
                     else node.func.attr if isinstance(node.func, ast.Attribute) else "")
-            if name not in _RECORD_CALLS:
+            if name not in _RECORD_CALLS | helpers:
                 return False
     return True
 

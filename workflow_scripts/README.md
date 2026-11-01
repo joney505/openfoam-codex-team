@@ -225,6 +225,9 @@ CODEX_RETRY_MAX_TOTAL_SECONDS=180
 
 ## 人类记录语言
 
+优先查看 `task/current_status.md`：只显示最新结论、执行责任和待办，每次交接替换，
+不叠加历史诊断。`history.md` 保留追加历史，技术详情默认折叠；完整机器证据仍在 events.jsonl。
+
 详见[构建审计任务分工与误判说明](../docs/handoff-repair.md)。
 
 构建审计中可由 coder 修复的问题，在已有编译授权且调用预算未耗尽时自动退回 coder；

@@ -507,6 +507,7 @@ def append_history(
         body.append(f"后续动作：{label}\n\n{_markdown_prose(result['next_request'])}\n")
     elif destination == "human":
         body.append("后续动作：未提出额外操作要求，请查看以下结论与说明。")
+    body.append("\n<details>\n<summary>技术依据（展开查看）</summary>\n")
     details = result.get("details") or []
     if details:
         body.append("说明：\n")
@@ -531,6 +532,7 @@ def append_history(
         body.append(f"后台运行命令：{_markdown_code(result['run_command'])}")
     if result.get("timeout_seconds"):
         body.append(f"运行超时：{result['timeout_seconds']} 秒")
+    body.append("\n</details>")
     path = case_paths(case_dir)["history"]
     with path.open("a", encoding="utf-8") as stream:
         fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
@@ -544,7 +546,30 @@ def append_history(
         stream.write("\n".join(lines) + "\n\n")
         stream.flush()
         os.fsync(stream.fileno())
+        write_current_status(case_dir, agent, result, destination=destination)
         fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+
+
+def write_current_status(case_dir: Path, agent: str, result: Dict[str, Any], *, destination: str) -> None:
+    """Replace the small human view; history/events retain the complete record."""
+    needs_human = destination == "human" and result.get("status") in {
+        "blocked", "issue", "compile_authorization_required", "insufficient"
+    }
+    request = str(result.get("next_request") or "").strip()
+    lines = ["# 当前任务", "", f"更新时间：{now_iso()}",
+             f"当前结论：{_markdown_prose(result.get('summary', '无摘要'))}",
+             f"执行责任：{'等待人类决定' if needs_human else destination or agent}", ""]
+    if needs_human:
+        lines += ["## 人类待办", "", _markdown_prose(request or "回报缺少具体决策项，应由编排器补齐。")]
+    else:
+        lines += ["人类待办：无。", "", "## Agent 下一步", "",
+                  _markdown_prose(request[:500] + ("……（完整交接见历史）" if len(request) > 500 else ""))
+                  if request else "本轮已结束，结果供查阅。"]
+    lines += ["", "完整记录：[历史](history.md)；技术证据：[机器事件](events.jsonl)。", ""]
+    path = case_paths(case_dir)["history"].with_name("current_status.md")
+    temporary = path.with_suffix(".md.tmp")
+    temporary.write_text("\n".join(lines), encoding="utf-8")
+    temporary.replace(path)
 
 
 def render_reader_report(result: Dict[str, Any], evidence_file: str) -> str:

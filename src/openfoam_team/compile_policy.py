@@ -138,7 +138,7 @@ def enforce_coder_policy(
                 )
             elif not (
                 project := _local_wmake_project(
-                    audit_command, workspace, tool
+                    audit_command, workspace, tool, match.start("tool")
                 )
             ):
                 if _unscoped_local_wmake(audit_command, tool, workspace):
@@ -214,8 +214,8 @@ def enforce_coder_policy(
             "不允许时：回复禁止编译，要求评估原生求解器方案。"
             if needs_authorization
             else "执行责任：coder。修正以下审计问题，按现有授权重新核验构建；"
-            "通过后交 writer 接入并完成算例级验证。不得直接启动生产计算。\n"
-            + "\n".join(f"{i}. {item}" for i, item in enumerate(sorted(set(violations)), 1))
+            "通过后交 writer 接入并完成算例级验证。具体问题见本次 details，命令与证据保留在机器事件中。"
+            "不得直接启动生产计算。"
         )
         # Internal routing hint, removed by the orchestrator before persistence.
         # Never retry an unauthorized build or a network/privilege violation.
@@ -234,7 +234,7 @@ def enforce_coder_policy(
                 "人类待办：检查以下权限边界问题，决定采用合规的本地方案或暂停。\n"
                 "原因：本次包含不能自动重试的审计违规，编排器不会扩大权限；无需手工修改机器 JSON。\n"
                 "已有本地编译授权无需重复授权，但不允许写入全局 bin/lib 或执行网络传输。\n"
-                + "\n".join(f"{i}. {item}" for i, item in enumerate(sorted(set(violations)), 1))
+                "具体违规类别：" + "；".join(sorted({item.split("：", 1)[0] for item in violations})) + "。"
             )
     return result
 
@@ -307,7 +307,26 @@ def _validate_built_target(make_files: Path) -> Iterable[str]:
     return []
 
 
-def _local_wmake_project(command: str, absolute: Path, tool: str) -> Path | None:
+def _local_wmake_project(command: str, absolute: Path, tool: str, position: int | None = None) -> Path | None:
+    if position is not None:
+        # Resolve each invocation separately, including cd && wclean && wmake.
+        # Do not borrow an earlier local cd across a subshell exit or another cd.
+        prefix = command[:position]
+        changes = list(re.finditer(r"\bcd\s+(['\"]?)([^\s;&|()'\"]+)\1", prefix))
+        if changes:
+            change = changes[-1]
+            between = prefix[change.end():]
+            redirect = r"(?:\s*>>?\s*[^\s;&|]+(?:\s*2>&1)?)?"
+            if re.fullmatch(r"\s*&&\s*(?:(?:wclean|wmake)(?:\s+(?:libso|-j\s*\d+|\d+))*"
+                            + redirect + r"\s*&&\s*)*", between):
+                project = Path(change.group(2))
+                if not project.is_absolute():
+                    project = absolute / project
+                project = project.resolve()
+                roots = [(absolute / name).resolve() for name in ("src", "solvers")]
+                return project if any(project != root and _inside(project, root) for root in roots) else None
+            return None
+        return None
     normalized = command.replace("\\", "/")
     roots = [
         re.escape(root)

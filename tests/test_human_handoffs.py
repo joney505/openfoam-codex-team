@@ -9,6 +9,32 @@ from openfoam_team.timestep import _record_agent_result
 
 
 class HumanHandoffTests(unittest.TestCase):
+    def test_current_view_is_replaced_and_technical_details_are_folded(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            append_history(case, 'coder', {
+                'summary': '构建通过，等待算例验证。', 'status': 'solver_ready',
+                'next_request': 'writer 接入新版本并验证功能开启和关闭。',
+                'details': ['完整源码片段和历史诊断' * 200],
+                'commands': ['cd src/demo && wmake libso'],
+            }, destination='writer')
+            card = (case/'task/current_status.md').read_text()
+            self.assertIn('人类待办：无', card)
+            self.assertIn('执行责任：writer', card)
+            self.assertNotIn('完整源码', card)
+            self.assertLess(len(card), 600)
+            history = (case/'task/history.md').read_text()
+            self.assertLess(history.index('<details>'), history.index('完整源码'))
+            append_history(case, 'writer', {
+                'summary': '出口压力缺失。', 'status': 'blocked',
+                'next_request': '请提供出口静压，单位 Pa。\n回复格式：压力=数值 Pa，来源=说明。',
+                'details': [],
+            }, destination='human')
+            card = (case/'task/current_status.md').read_text()
+            self.assertNotIn('构建通过', card)
+            self.assertIn('回复格式：压力=数值 Pa，来源=说明。', card)
+
     def test_all_roles_preserve_complete_human_requests(self):
         for role in ('reader', 'writer', 'coder', 'runner', 'analyzer'):
             with self.subTest(role=role), tempfile.TemporaryDirectory() as temp:

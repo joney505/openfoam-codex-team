@@ -1205,7 +1205,7 @@ def build_workflow(
                 phase="waiting_for_human" if needs_human else "completed",
                 previous_agent=role,
                 next_agent="human" if needs_human else "",
-                waiting_for=result.get("next_request", "") if needs_human else "",
+                waiting_for="人类提供缺失信息或作出具体决定（见后续要求）" if needs_human else "",
                 summary=result["summary"],
             )
         else:
