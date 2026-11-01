@@ -22,3 +22,11 @@ reader 核对论文来源，analyzer 分析运行证据，runner 负责登记并
 当时编译已授权。实际 Codex trace 使用混合引号表示 `/bin/bash -lc` 的脚本参数；旧正则只识别首尾引号相同的包装，因此没有识别脚本末尾的本地 `wmake libso`。修复使用 `shlex.split` 解码包装，保留工程关联、Make/files 目标、产物及禁止命令检查。对原始结果和完整 trace 的只读审计重放返回 solver_ready。
 
 这只证明原命令不再触发该误判，不能证明模型、守恒测试或算例生产资格已通过。正确后续为 coder 核验并登记 artifact，再由 writer 接入及验证；此处无需人类手改 C++、补物理参数或重复授权。升级项目不会自动恢复已经终止的历史任务。
+
+## 2026-11-01 20:11 的复核记录误判
+
+coder 用带引号的 Python heredoc 将命令历史、环境和产物哈希写入 revalidation.json。旧审计从 Python 字符串内识别到 wmake，又从同一段文本找到 WM_PROJECT_DIR，组合成不存在的外部/提权构建。
+
+命令审计与构建记录现在共用 shell_audit_text：解码 shell 包装后，仅隐藏带引号的 cat 数据块及经 AST 核对的有限 Python 元数据记录代码；shell heredoc、未加引号的 heredoc、动态执行/进程调用、未知 Python 调用以及数据块后的真实命令继续保留给原审计。未知写法采用保守审计，不能据此将任意解释器程序视为安全。该文本检查不替代执行沙箱、源码目录保护及产物目标检查。
+
+原始 coder 结果与完整 trace 的只读重放已返回 solver_ready；这不会补齐 MPI、真实 parcel 迁移、磁盘重启、热态耦合或点火敏感性证据，也不会自动恢复旧任务。

@@ -1,0 +1,104 @@
+import shlex
+import tempfile
+import unittest
+from pathlib import Path
+
+from openfoam_team.compile_policy import enforce_coder_policy
+from openfoam_team.shell_audit import shell_audit_text
+from openfoam_team.solver_registry import record_build_attempt
+from openfoam_team.workflow import empty_result
+
+
+RECORD = '''python3 - <<'PY'
+from pathlib import Path
+import datetime, hashlib, json, os, re
+root = Path.cwd()
+record = {
+    'environment': {k: os.environ[k] for k in ['WM_PROJECT_DIR', 'WM_OPTIONS']},
+    'commands': ['cd src/demo && wmake libso', 'git push origin main'],
+    'note': 'sudo cp artifact to FOAM_USER_LIBBIN',
+    'sha256': hashlib.sha256((root/'artifact').read_bytes()).hexdigest(),
+    'time': datetime.datetime.now(datetime.timezone.utc).isoformat(),
+}
+(root/'revalidation.json').write_text(json.dumps(record, ensure_ascii=False))
+print('记录保存完成')
+PY
+'''
+
+
+class ShellAuditTests(unittest.TestCase):
+    def check_policy(self, case, command, authorized=False):
+        value = empty_result('solver_not_required', '仅核验记录')
+        value['_trace_commands'] = [command]
+        return enforce_coder_policy(case, value, str(case/'localSolver'), authorized)
+
+    def test_python_record_text_does_not_trigger_compile_or_network_policy(self):
+        for wrapped in (False, True):
+            with self.subTest(wrapped=wrapped), tempfile.TemporaryDirectory() as temp:
+                command = shlex.join(['/bin/bash', '-lc', RECORD]) if wrapped else RECORD
+                result = self.check_policy(Path(temp), command)
+                self.assertEqual(result['status'], 'solver_not_required', result['details'])
+
+    def test_metadata_does_not_create_fake_build_attempt(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            result = empty_result('solver_not_required', '仅更新复核说明')
+            self.assertEqual(record_build_attempt(root/'localSolver', root, 'task', result, [RECORD]), '')
+            self.assertFalse((root/'localSolver/registry/builds.jsonl').exists())
+
+    def test_commands_after_record_remain_audited(self):
+        for suffix, expected in (
+            ('cd src/demo && wmake libso', '未授权编译'),
+            ('git push origin main', '禁止远程'),
+            ('sudo wmake', '未授权编译'),
+        ):
+            with self.subTest(suffix=suffix), tempfile.TemporaryDirectory() as temp:
+                command = shlex.join(['/bin/bash', '-lc', RECORD + suffix])
+                result = self.check_policy(Path(temp), command)
+                self.assertEqual(result['status'], 'blocked')
+                self.assertIn(expected, str(result['details']))
+
+    def test_actual_build_with_metadata_checks_its_own_target(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            library = case/'localSolver'
+            project = library/'src/demo'
+            (project/'Make').mkdir(parents=True)
+            target = library/'artifacts/demo/libDemo.so'
+            target.parent.mkdir(parents=True)
+            target.write_bytes(b'\x7fELF')
+            (project/'Make/files').write_text(f'demo.C\nLIB = {target}\n')
+            result = self.check_policy(case, RECORD + 'cd src/demo && wmake libso', True)
+            self.assertEqual(result['status'], 'solver_not_required', result['details'])
+            (project/'Make/files').write_text('demo.C\nLIB = $(FOAM_USER_LIBBIN)/libDemo\n')
+            result = self.check_policy(case, RECORD + 'cd src/demo && wmake libso', True)
+            self.assertEqual(result['status'], 'blocked')
+            self.assertIn('禁止的 OpenFOAM 外部 LIB', str(result['details']))
+
+    def test_shell_unquoted_and_unknown_interpreter_blocks_remain_visible(self):
+        for command in (
+            "bash <<'EOF'\ngit push origin main\nEOF\n",
+            'cat <<EOF\n$(git push origin main)\nEOF\n',
+            "cat <<'EOF' | bash\ngit push origin main\nEOF\n",
+            "python3 - <<'PY'\nimport subprocess\nsubprocess.run('git push origin main', shell=True)\nPY\n",
+            "python3 - <<'PY'\nexec('git push origin main')\nPY\n",
+            "python3 - <<'PY'\nfrom os import system as print\nprint('git push origin main')\nPY\n",
+            "python3 - <<'PY'\nimport os\nprint=os.system\nprint('git push origin main')\nPY\n",
+        ):
+            with self.subTest(command=command), tempfile.TemporaryDirectory() as temp:
+                self.assertIn('git push', shell_audit_text(command))
+                self.assertEqual(self.check_policy(Path(temp), command)['status'], 'blocked')
+
+    def test_multiple_quoted_documents_are_data_but_following_build_is_not(self):
+        command = ("cat > source.H <<'FIRST'\nsudo wmake\nFIRST\n"
+                   'cat > README <<"SECOND"\ngit push origin main\nSECOND\n'
+                   'cd src/demo && wmake libso\n')
+        view = shell_audit_text(command)
+        self.assertNotIn('sudo', view)
+        self.assertNotIn('git push', view)
+        self.assertIn('cd src/demo && wmake libso', view)
+
+    def test_unterminated_or_invalid_input_is_not_suppressed(self):
+        for command in ("python3 - <<'PY'\ngit push origin main\n",
+                        "python3 - <<'PY'\nnot valid Python!\ngit push origin main\nPY\n"):
+            self.assertIn('git push', shell_audit_text(command))

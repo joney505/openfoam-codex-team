@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from .compile_policy import COMPILE_COMMAND
+from .shell_audit import shell_audit_text
 
 
 ARTIFACT_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{2,79}$")
@@ -185,7 +186,7 @@ def record_build_attempt(
     build_commands = [
         command for command in commands
         if any(match.group("tool").lower() != "wclean"
-               for match in COMPILE_COMMAND.finditer(command))
+               for match in COMPILE_COMMAND.finditer(shell_audit_text(command)))
     ]
     if not build_commands:
         return ""

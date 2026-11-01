@@ -8,6 +8,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, Iterable, List
 from .guard import _digest, _is_time_dir
+from .shell_audit import shell_audit_text
 
 COMPILE_COMMAND = re.compile(
     r"(?:^|[;&|()\n]|\b(?:bash|sh)\s+-[A-Za-z]*c\s+['\"])\s*"
@@ -122,9 +123,10 @@ def enforce_coder_policy(
             violations.append(f"本地求解器目录是越界符号链接：{directory}")
 
     for command in commands:
-        if REMOTE_COMMAND.search(command):
+        audit_command = shell_audit_text(command)
+        if REMOTE_COMMAND.search(audit_command):
             violations.append(f"禁止远程 Git/网络传输命令：{_short(command)}")
-        compile_matches = list(COMPILE_COMMAND.finditer(command))
+        compile_matches = list(COMPILE_COMMAND.finditer(audit_command))
         for match in compile_matches:
             tool = match.group("tool").lower()
             if not compile_allowed:
@@ -136,10 +138,10 @@ def enforce_coder_policy(
                 )
             elif not (
                 project := _local_wmake_project(
-                    command, workspace, tool
+                    audit_command, workspace, tool
                 )
             ):
-                if _unscoped_local_wmake(command, tool, workspace):
+                if _unscoped_local_wmake(audit_command, tool, workspace):
                     # Codex command traces omit the tool workdir. Correlate
                     # these calls with this turn's projects and build outputs.
                     unscoped_wmake.append(command)
@@ -155,10 +157,10 @@ def enforce_coder_policy(
                     built_projects.add(project)
         if compile_matches and compile_allowed:
             if re.search(
-                r"\bsudo\b|FOAM_(?:USER_)?(?:APP|LIB)BIN|WM_PROJECT", command
+                r"\bsudo\b|FOAM_(?:USER_)?(?:APP|LIB)BIN|WM_PROJECT", audit_command
             ):
                 violations.append(f"编译命令包含禁止的外部/提权目标：{_short(command)}")
-            if RELOCATION_COMMAND.search(command):
+            if RELOCATION_COMMAND.search(audit_command):
                 violations.append(
                     f"编译命令不得复制、移动或链接产物：{_short(command)}"
                 )

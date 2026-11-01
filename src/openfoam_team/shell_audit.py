@@ -1,0 +1,103 @@
+"""Conservative shell audit view for quoted, non-executable heredoc data.
+
+This is not an interpreter sandbox. Unknown interpreter code remains visible to
+the existing command checks rather than being assumed to be harmless data.
+"""
+from __future__ import annotations
+
+import ast
+import re
+import shlex
+
+
+_RECORD_MODULES = {"pathlib", "datetime", "hashlib", "json", "os", "re", "math"}
+_RECORD_CALLS = {
+    "Path", "cwd", "findall", "is_absolute", "len", "stat", "read_bytes",
+    "read_text", "write_text", "sha256", "hexdigest", "dumps", "loads",
+    "now", "isoformat", "print", "str", "int", "float", "bool", "list",
+    "dict", "tuple", "sorted", "enumerate", "range", "zip",
+}
+
+
+def _record_only_python(body: str) -> bool:
+    """Only suppress the small metadata-writing subset used by coder reports.
+
+    Process APIs, dynamic execution, unknown imports/calls and user functions
+    deliberately fall back to the original audit text.
+    """
+    try:
+        tree = ast.parse(body)
+    except SyntaxError:
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            if any(alias.name not in _RECORD_MODULES or alias.asname for alias in node.names):
+                return False
+        elif isinstance(node, ast.ImportFrom):
+            if (node.module != "pathlib" or node.level
+                    or any(alias.name != "Path" or alias.asname for alias in node.names)):
+                return False
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            if node.id in _RECORD_MODULES | _RECORD_CALLS:
+                return False
+        elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store):
+            return False
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            return False
+        elif isinstance(node, ast.Attribute) and node.attr.startswith("__"):
+            return False
+        elif isinstance(node, ast.Call):
+            name = (node.func.id if isinstance(node.func, ast.Name)
+                    else node.func.attr if isinstance(node.func, ast.Attribute) else "")
+            if name not in _RECORD_CALLS:
+                return False
+    return True
+
+
+def shell_audit_text(command: str) -> str:
+    """Decode a shell wrapper and hide verified quoted heredoc data only.
+
+    Unquoted heredocs can execute substitutions, and shell-interpreter stdin is
+    executable even when quoted. Neither is suppressed. Preserve line breaks so
+    commands following a data block still receive the usual command checks.
+    """
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return command
+    if (len(words) == 3 and words[0] in {"bash", "/bin/bash", "sh", "/bin/sh"}
+            and words[1] in {"-c", "-lc"}):
+        command = words[2]
+    lines = command.splitlines(keepends=True)
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        # Restrict suppression to a single quoted delimiter, not a pipeline,
+        # compound shell command, expansion or nested shell invocation.
+        match = re.fullmatch(
+            r"\s*(?P<program>python3?|cat)\s+[^\n]*?<<(?P<tabs>-?)\s*"
+            r"(?P<quote>['\"])(?P<delimiter>[A-Za-z_][A-Za-z0-9_]*)"
+            r"(?P=quote)\s*\n?", line,
+        )
+        if not match or any(token in line[:match.start("quote")]
+                            for token in (";", "|", "&", "`", "$", "(", ")", "<<(")):
+            index += 1
+            continue
+        end = index + 1
+        while end < len(lines):
+            candidate = lines[end].rstrip("\r\n")
+            if match["tabs"]:
+                candidate = candidate.lstrip("\t")
+            if candidate == match["delimiter"]:
+                break
+            end += 1
+        if end == len(lines):
+            index += 1
+            continue
+        body = "".join(lines[index + 1:end])
+        is_data = match["program"] == "cat" or _record_only_python(body)
+        if is_data:
+            for pos in range(index + 1, end):
+                lines[pos] = "\n" if lines[pos].endswith("\n") else ""
+        index = end + 1
+    return "".join(lines)
