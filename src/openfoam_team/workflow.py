@@ -56,6 +56,7 @@ class WorkflowState(TypedDict):
     run_id: str
     model: Optional[str]
     run_timeout: int
+    approved_run_purpose: str
     compile_allowed: bool
     solver_library: str
     coder_mode: str
@@ -430,6 +431,9 @@ def empty_result(status: str, summary: str) -> Dict[str, Any]:
         "log_files": [],
         "next_request": "",
         "run_command": "",
+        "run_purpose": "production",
+        "specific_request": "",
+        "pending_actions": [],
         "timeout_seconds": 0,
         "request_or_discovery": [],
         "data_or_evidence": [],
@@ -794,6 +798,11 @@ def build_workflow(
             load_performance_report(config),
         )
         prompt += f"\n当前工作流已接入的 artifact ID（不代表人类固定版本）：{state.get('solver_artifact_id', '')}。\n"
+        if role == "runner":
+            prompt += (
+                f"\nwriter 已审核的本次运行用途：{state.get('approved_run_purpose', 'production')}。"
+                "run_purpose 必须与此一致；用途不符时返回 need_writer，不启动。\n"
+            )
         guard: Optional[RunnerGuard] = None
         if role == "reader" and config["reader_document_mode"] == "preparsed":
             prompt += (
@@ -915,6 +924,9 @@ def build_workflow(
                 config["reconstruct_policy"],
             )
             result = enforce_case_conditions_contract(case_dir, result)
+            if result.get("status") == "ready_for_run" and result.get("run_purpose", "production") not in {"production", "diagnostic"}:
+                result = empty_result("blocked", "运行用途无效，writer 必须明确选择 diagnostic 或 production。")
+                result["next_request"] = "writer 根据本次获准的运行范围修正 run_purpose，再提交审核。"
             if result.get("status") == "ready_for_run":
                 after = case_manifest(case_dir)
                 changed = {key for key in inputs_before.keys() | after.keys()
@@ -1062,6 +1074,14 @@ def build_workflow(
 
         run_id = state.get("run_id", "")
         if role == "runner" and result["status"] == "launch_requested":
+            purpose = result.get("run_purpose", "production")
+            if purpose not in {"production", "diagnostic"} or purpose != state.get("approved_run_purpose", "production"):
+                result = empty_result("need_writer", "执行方填写的运行用途与配置审核结果不一致，尚未启动计算。")
+                result["next_request"] = (
+                    f"writer 复核运行范围：已审核用途为 {state.get('approved_run_purpose', 'production')}，"
+                    f"runner 返回 {purpose}；明确 run_purpose 后重新交接，不允许通过命令或环境变量绕过。"
+                )
+        if role == "runner" and result["status"] == "launch_requested":
             try:
                 run = queue_and_spawn(
                     case_dir=case_dir,
@@ -1079,7 +1099,7 @@ def build_workflow(
                     compile_allowed=state["compile_allowed"],
                     solver_library=config["solver_library"],
                     primary_run_script=config["primary_run_script"],
-                    task_policy={
+                    task_policy={"run_purpose": state.get("approved_run_purpose", "production"), **{
                         key: state.get(key, default)
                         for key, default in (
                             ("coder_mode", "auto"), ("solver_artifact_id", ""),
@@ -1087,7 +1107,7 @@ def build_workflow(
                             ("coder_calls", 0), ("reader_calls", 0),
                             ("reader_directories", []),
                         )
-                    },
+                    }},
                 )
                 run_id = run["run_id"]
                 result["summary"] += f" 后台 watcher 已接管，run_id={run_id}。"
@@ -1248,6 +1268,11 @@ def build_workflow(
             "result_summary": result["summary"],
             "run_id": run_id,
             "coder_calls": coder_calls,
+            "approved_run_purpose": (
+                result.get("run_purpose", "production")
+                if role == "writer" and result.get("status") == "ready_for_run"
+                else state.get("approved_run_purpose", "production")
+            ),
             "solver_artifact_id": (
                 active_artifact_id if role == "coder" and result.get("status") == "solver_ready"
                 else state.get("solver_artifact_id", "")
@@ -1380,6 +1405,7 @@ def submit(
         "run_id": "",
         "model": model,
         "run_timeout": run_timeout if run_timeout is not None else -1,
+        "approved_run_purpose": "production",
         "reader_directories": reader_directories,
         "reader_request": (
             "根据人类任务要求主动检查获准辅助材料，提取与算例设置和验证有关的数据或证据。"
@@ -1550,6 +1576,7 @@ def continue_after_run(
             "run_timeout": run["timeout_seconds"],
             "compile_allowed": bool(run["compile_allowed"]),
             "solver_library": load_config(case_dir)["solver_library"],
+            "approved_run_purpose": run["task_policy"].get("run_purpose", "production"),
             "coder_mode": run["task_policy"].get("coder_mode", "disabled"),
             "solver_artifact_id": run["task_policy"].get("solver_artifact_id", ""),
             "requested_solver_artifact_id": run["task_policy"].get(

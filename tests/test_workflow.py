@@ -1208,11 +1208,11 @@ class WorkflowTests(unittest.TestCase):
             )
             append_history(case, "coder", verbose)
             entry = paths["history"].read_text().split("## ")[-1]
-            self.assertLess(entry.index("后续动作："), entry.index("说明："))
+            self.assertLess(entry.index("**待办内容**"), entry.index("说明："))
             self.assertLess(entry.index("说明："), entry.index("证据-文件"))
             self.assertIn("证据-文件（20 项）", entry)
-            self.assertIn("其余 15 项见 `task/events.jsonl`", entry)
-            self.assertNotIn("src/demo/file19.C", entry)
+            self.assertNotIn("其余 15 项见", entry)
+            self.assertIn("src/demo/file19.C", entry)
 
     def test_reader_initial_route_writes_evidence_and_human_report(self):
         with tempfile.TemporaryDirectory() as temp:

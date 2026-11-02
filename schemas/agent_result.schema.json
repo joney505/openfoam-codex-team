@@ -36,6 +36,9 @@
     "request_or_discovery": {"type": "array", "items": {"type": "string"}},
     "data_or_evidence": {"type": "array", "items": {"type": "string"}},
     "source_analysis": {"type": "array", "items": {"type": "string"}},
+    "run_purpose": {"type": "string", "enum": ["production", "diagnostic"], "description": "writer 审核、runner 核对的运行用途；非运行回报填写 production，不表示已获生产授权。"},
+    "specific_request": {"type": "string", "description": "完整中文说明当前问题、目标、范围及验收条件。"},
+    "pending_actions": {"type": "array", "items": {"type": "string"}, "description": "按顺序写清负责角色、操作对象、具体动作及完成标准；无待办时为空。"},
     "solver_manifest": {
       "type": ["object", "null"],
       "properties": {
@@ -69,7 +72,10 @@
     "request_or_discovery",
     "data_or_evidence",
     "source_analysis",
-    "solver_manifest"
+    "solver_manifest",
+    "run_purpose",
+    "specific_request",
+    "pending_actions"
   ],
   "additionalProperties": false
 }

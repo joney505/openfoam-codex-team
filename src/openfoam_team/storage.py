@@ -486,53 +486,74 @@ def append_history(
     case_dir: Path, agent: str, result: Dict[str, Any], *, destination: str = ""
 ) -> None:
     summary = _markdown_text(result["summary"]) or "无摘要"
-    body: List[str] = []
-    status_label = {
-        "blocked": "暂不能继续", "solver_ready": "构建产物就绪，待算例验证",
-        "need_solver": "等待 coder 开发或核验", "ready_for_run": "算例准备就绪，待 runner 核对",
-        "compile_authorization_required": "等待编译授权",
-    }.get(result["status"])
-    if status_label:
-        body.append(f"当前进度：{status_label}")
-    if destination:
-        body.append(f"交接对象：{'人类' if destination == 'human' else _markdown_text(destination)}")
-        if destination != "human":
-            body.append(f"人类待办：无；由 {_markdown_text(destination)} 接力。")
-        elif result.get("status") not in {"blocked", "issue", "compile_authorization_required", "insufficient"}:
-            body.append("人类待办：无必需操作；本次返回结果供查阅。")
-        else:
-            body.append("人类待办：请按下方要求提供信息、作出决定或恢复任务。")
-    if result.get("next_request"):
-        label = "面向人类的需求或后续说明" if destination == "human" else "Agent 执行任务"
-        body.append(f"后续动作：{label}\n\n{_markdown_prose(result['next_request'])}\n")
-    elif destination == "human":
-        body.append("后续动作：未提出额外操作要求，请查看以下结论与说明。")
-    body.append("\n<details>\n<summary>技术依据（展开查看）</summary>\n")
+    roles = {
+        "writer": "算例配置负责人（writer）", "coder": "求解器开发负责人（coder）",
+        "runner": "计算执行负责人（runner）", "analyzer": "结果分析负责人（analyzer）",
+        "reader": "资料核查负责人（reader）", "watcher": "运行监控程序（watcher）",
+        "orchestrator": "工作流调度程序", "human": "人类",
+    }
+    target = roles.get(destination, destination) if destination else "本条未指定交接对象"
+    request = str(result.get("specific_request") or result.get("next_request") or "").strip()
+    actions = result.get("pending_actions") or []
+    legacy_request = str(result.get("next_request") or "").strip()
+    needs_human = destination == "human" and result.get("status") in {
+        "blocked", "issue", "compile_authorization_required", "insufficient"
+    }
+    body = ["", "**当前进度**", "", _markdown_prose(result["summary"]),
+            "", "**具体需求**", "",
+            _markdown_prose(request) if request else "本条未提出新增需求；本轮结果和依据见详情。",
+            "", "**交接对象**", "", f"交接对象：{_markdown_text(target)}。",
+            "", "**待办内容**", ""]
+    if actions:
+        body.extend(f"{i}. " + _markdown_prose(value).replace("\n", "\n   ")
+                    for i, value in enumerate(actions, 1))
+    elif legacy_request:
+        body.append(_markdown_prose(legacy_request))
+    elif needs_human:
+        body.append("本条未给出可执行的人类操作要求；不能据此要求人类改参数、改记录或重复授权。具体故障见详情。")
+    else:
+        body.append("本轮没有新增待办，结果供查阅。")
+    if destination != "human" and destination:
+        body += ["", f"人类待办：无；由 {_markdown_text(target)} 执行上述事项。"]
+    elif destination == "human" and not needs_human:
+        body += ["", "人类待办：无必需操作，结果供查阅。"]
+    body += ["", "**详情**", ""]
     details = result.get("details") or []
     if details:
         body.append("说明：\n")
         body.extend("- " + _markdown_prose(value).replace("\n", "\n  ") for value in details)
+    else:
+        body.append("本条没有提供额外说明。")
+    # Preserve the complete handoff, including older responses with no action list.
+    if legacy_request and (actions or legacy_request != request):
+        body += ["", "完整后续要求：", "", _markdown_prose(legacy_request)]
 
-    def evidence_list(key: str, label: str, limit: int = 5) -> None:
+    def evidence_list(key: str, label: str) -> None:
         values = result.get(key) or []
         if not values:
             return
-        body.append(f"证据-{label}（{len(values)} 项）：\n")
-        body.extend(
-            f"- {_markdown_list_value(value, technical=True)}"
-            for value in values[:limit]
-        )
-        if len(values) > limit:
-            body.append(f"- 其余 {len(values) - limit} 项见 `task/events.jsonl` 对应事件。")
+        body.extend(["", f"证据-{label}（{len(values)} 项）：", ""])
+        body.extend(f"- {_markdown_list_value(value, technical=True)}" for value in values)
 
     evidence_list("files_changed", "文件")
     evidence_list("commands", "命令")
     evidence_list("log_files", "日志")
+    for key, label in (("request_or_discovery", "本轮需求与发现"),
+                       ("data_or_evidence", "数据与证据"), ("source_analysis", "来源核验")):
+        if result.get(key):
+            body += ["", label + "：", ""]
+            body.extend("- " + _markdown_prose(value).replace("\n", "\n  ") for value in result[key])
+    if result.get("solver_manifest"):
+        body += ["", "构建产物清单（字段名保留原文，便于核对）：", ""]
+        for key, value in result['solver_manifest'].items():
+            body.append(f"- {_markdown_code(key)}：{_markdown_list_value(value, technical=True)}")
     if result.get("run_command"):
-        body.append(f"后台运行命令：{_markdown_code(result['run_command'])}")
+        body.extend(["", f"后台运行命令：{_markdown_code(result['run_command'])}"])
+    if result.get("run_purpose") and (result.get("run_command") or result.get("status") in {"ready_for_run", "launch_requested"}):
+        purpose = {"diagnostic": "有界诊断验证", "production": "生产计算"}.get(result['run_purpose'], result['run_purpose'])
+        body.append(f"运行用途字段：{_markdown_text(purpose)}；该字段不代表生产验收通过。")
     if result.get("timeout_seconds"):
         body.append(f"运行超时：{result['timeout_seconds']} 秒")
-    body.append("\n</details>")
     path = case_paths(case_dir)["history"]
     with path.open("a", encoding="utf-8") as stream:
         fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
@@ -562,8 +583,8 @@ def write_current_status(case_dir: Path, agent: str, result: Dict[str, Any], *, 
     if needs_human:
         lines += ["## 人类待办", "", _markdown_prose(request or "回报缺少具体决策项，应由编排器补齐。")]
     else:
-        lines += ["人类待办：无。", "", "## Agent 下一步", "",
-                  _markdown_prose(request[:500] + ("……（完整交接见历史）" if len(request) > 500 else ""))
+        lines += ["人类待办：无。", "", "## 下一步工作", "",
+                  _markdown_prose(request)
                   if request else "本轮已结束，结果供查阅。"]
     lines += ["", "完整记录：[历史](history.md)；技术证据：[机器事件](events.jsonl)。", ""]
     path = case_paths(case_dir)["history"].with_name("current_status.md")

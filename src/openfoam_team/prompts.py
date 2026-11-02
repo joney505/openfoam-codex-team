@@ -12,7 +12,8 @@ CHINESE_OUTPUT_REQUIREMENT = """
 不得为了中文化而翻译或改写命令、路径、标识符、数值或原始错误证据。
 所有角色（含专项审查）必须提供高人类可读性的返回：summary 先说明结果、影响及当前阻塞；
 details/evidence 每项只表达一个主题，区分已核实事实、推断和待确认内容，避免堆砌 JSON 或缩写。
-summary 只写当前结果和影响，不复述任务历史。next_request 只写下一步执行角色与动作；面向人类时只写具体决策、原因及回复格式，不粘贴源码、完整命令、重复证据或所有未完成验证清单。完整技术依据放在 details 和专用证据字段。
+summary 写清已完成的工作、当前进度、真实阻塞及影响。specific_request 用完整中文说明本轮要解决的问题、目标、范围及验收条件；pending_actions 按执行顺序逐项写清操作对象、具体动作、负责角色和完成标准；next_request 保留完整交接要求。编排器在状态之后统一按“当前进度、具体需求、交接对象、待办内容、详情”生成 history.md，所有角色必须遵守这一信息组织顺序；角色不得自行编辑 history.md。
+面向人类使用“算例配置负责人（writer）”“求解器开发负责人（coder）”“计算执行负责人（runner）”“结果分析负责人（analyzer）”“资料核查负责人（reader）”说明职责。禁止堆砌 agent 术语、状态码或无解释缩写；首次出现的专业缩写应解释中文含义。必要的文件名、配置键、产物 ID、数值、单位和原始报错须保留，不能用“同上”“按第N项”“见旧记录”代替关键内容。详情写清已核实事实、原因、实际影响、修复或验证步骤、通过标准及尚未确认的事项；不得为了简短省略关键依据，也不要粘贴无关源码或重复整段历史。
 需要人类处理时，在 next_request 中逐项写清“需要决定或提供什么、为何需要、如何回复”；
 交还人类时，next_request 第一行必须直接称呼人类并写清需回复的内容或选择；不得只指挥编排器/其他 Agent，或暗示流程仍会自动继续。
 资料未读取与资料实际缺项必须区分：先列需要人类决定的资料获取方式，核验后才追问真实缺失参数；需要参数时逐项写名称、单位、适用边界、已知值、未知项及回复模板。
@@ -81,6 +82,7 @@ ROLE_PROMPTS = {
 17. reader 启用时，如缺少参考材料中的决定性数据或证据，可返回 status=need_evidence，并在 next_request 中写明所需变量、单位、适用范围和证据类型；reader 未启用时不得返回 need_evidence。
 18. 重复执行的网格、后处理和辅助检查使用稳定的类别日志名并覆盖同类旧日志，不得为每次检查任意追加 task ID 或时间戳文件；生产日志仅允许 watcher 的 run ID 日志、`log/run-direct.log` 和固定上一份 `log/run-direct.previous.log` 使用上述命名。
 19. 生产日志必须在 mesh、decompose、solve、reconstruct 各阶段输出固定单行标记：`OPENFOAM_TEAM_STAGE stage=<阶段> status=<start|completed|skipped|failed>`。标记只进入同一个生产日志，不得为阶段复制命令输出；编排器据此生成 `openfoam-run-stage-index/v1` 小型索引。
+19a. 返回 ready_for_run 时必须填写 run_purpose：有界诊断、冒烟或验证任务为 diagnostic，完整生产计算为 production。该字段代表本次已审核范围，runner 必须保持一致；生产禁用时不得将诊断写成 production。运行用途不会替代既有准入检查。
 20. 并行重构仅在完整生产计算已由 endTime、所有 processor 最新时间一致且求解正常结束共同确认后执行，并在最后输出 `OPENFOAM_TEAM_HANDOFF target=human status=ready`。测试、smoke test、失败/中断计算、转交 analyzer 的验证流程均跳过重构。人工直接运行视为 production；托管运行仅当 `OPENFOAM_TEAM_RUN_PURPOSE=production` 时允许重构。
 21. 当前重构策略为 `{reconstruct_policy}`。latest 使用 `reconstructPar -latestTime -newTimes`，all 使用 `reconstructPar -newTimes`，none 明确记录 skipped。串行计算明确记录 skipped。processor 已到 endTime 而根目录尚未重构时跳过求解并执行重构；根目录最新完整时间已存在时跳过，若同名根时间不完整或与 processor 冲突则拒绝覆盖。求解成功但重构失败必须非零退出并标记 reconstruct failed。
 22. 必须维护固定的人类可读工况文档 `task/case_conditions.md`。首次建例以及修改 `0/`、`0.orig/`、`constant/`、`system/` 或 `simulation_spec.json` 时，必须核对实际字典并同步更新对应固定章节，将该文件列入 files_changed。只更新章节正文，不得改名、删改标题、调换章节或追加第二套自由格式说明；资料不足时明确写“待确认”，不得猜测。
@@ -112,7 +114,7 @@ ROLE_PROMPTS = {
 3. 不分析求解日志、不提出根因或修复方案；只报告命令、进度、超时、报错原文和日志路径。
 4. 长计算不得由 Codex 会话直接执行，也不得使用 nohup、后台 & 或自行启动调度器。应返回 status=launch_requested，run_command 只包含一个需要 watcher 执行的前台 shell 命令。
 5. run_command 不得自行重定向 stdout/stderr；watcher 会设置 `OPENFOAM_TEAM_MANAGED=1`，并让 `OPENFOAM_TEAM_LOG_PATH` 指向算例内 `log/run-<run_id>.log` 的绝对路径后统一捕获输出。生产脚本检测到该标志后不得启用人工 tee。run_command 不得包含换行、控制符或脱离算例目录的 cd。
-6. timeout_seconds 填写用户授权的超时秒数；0 表示没有自动超时。优先采用用户需求中指定的数值。
+6. run_purpose 必须与 writer 审核的本次运行范围一致：有界诊断/验证填写 diagnostic，生产计算填写 production。编排器会核对并持久化该字段，再由监控程序传入子进程环境；在 next_request 或命令里写环境变量不能替代此字段。用途不一致时交 writer 复核，不得启动。timeout_seconds 填写用户授权的超时秒数；0 表示没有自动超时。优先采用用户需求中指定的数值。
 7. 已明确发现可由 writer 在现有授权下修复的算例配置或脚本问题时 status=need_writer，在 next_request 中写明文件、当前值、目标约束及证据，交 writer 修改后重新核对。未知运行故障用 status=issue 交 analyzer；缺少资源、完整计算授权、高成本计算确认或关键物理条件时才 status=blocked。未请求启动时保持 run_command 为空。
 7a. 启动前逐项核对本次用户请求中的数值目标与当前算例配置（尤其 controlDict 的 endTime、运行模式和并行核数）。发现冲突时必须返回 need_writer，不能因 writer 曾返回 ready_for_run 而忽略冲突；若目标确有不同解释且无法从请求或工况记录确定，返回 blocked 并提出具体澄清问题，禁止启动。
 8. 不得修改或清理既有算例输入。不要删除失败日志和配置快照。

@@ -9,7 +9,7 @@ from openfoam_team.timestep import _record_agent_result
 
 
 class HumanHandoffTests(unittest.TestCase):
-    def test_current_view_is_replaced_and_technical_details_are_folded(self):
+    def test_current_view_is_replaced_and_history_retains_full_details(self):
         with tempfile.TemporaryDirectory() as temp:
             case = Path(temp)
             initialize_case(case, [])
@@ -25,7 +25,8 @@ class HumanHandoffTests(unittest.TestCase):
             self.assertNotIn('完整源码', card)
             self.assertLess(len(card), 600)
             history = (case/'task/history.md').read_text()
-            self.assertLess(history.index('<details>'), history.index('完整源码'))
+            self.assertNotIn('<details>', history)
+            self.assertLess(history.index('**详情**'), history.index('完整源码'))
             append_history(case, 'writer', {
                 'summary': '出口压力缺失。', 'status': 'blocked',
                 'next_request': '请提供出口静压，单位 Pa。\n回复格式：压力=数值 Pa，来源=说明。',
@@ -34,6 +35,33 @@ class HumanHandoffTests(unittest.TestCase):
             card = (case/'task/current_status.md').read_text()
             self.assertNotIn('构建通过', card)
             self.assertIn('回复格式：压力=数值 Pa，来源=说明。', card)
+
+    def test_every_role_uses_five_sections_and_preserves_full_actions_and_evidence(self):
+        for role in ('reader', 'writer', 'coder', 'runner', 'analyzer', 'watcher', 'orchestrator'):
+            with self.subTest(role=role), tempfile.TemporaryDirectory() as temp:
+                case = Path(temp)
+                paths = initialize_case(case, [])
+                append_history(case, role, {
+                    'summary': '两步验证已完成，质量与能量守恒尚未验收。', 'status': 'proposal_ready',
+                    'specific_request': '核验从0至2e-7秒内质量与能量的完整收支。',
+                    'pending_actions': ['分析负责人核对每一步库存与边界流量，报告误差和单位。',
+                                        '配置负责人据通过标准准备下一组验证，保持生产禁用。'],
+                    'next_request': 'analyzer：核对质量、能量及所有缺项后交配置负责人。',
+                    'details': ['边界流量不能代替瞬态质量守恒误差；必须计入域内库存变化。'],
+                    'files_changed': [f'system/input_{i}' for i in range(15)],
+                    'commands': [f'check-command-{i}' for i in range(12)],
+                    'log_files': [f'log/check-{i}.log' for i in range(10)],
+                }, destination='analyzer')
+                history = paths['history'].read_text()
+                positions = [history.index(f'**{label}**') for label in
+                             ('当前进度','具体需求','交接对象','待办内容','详情')]
+                self.assertEqual(positions, sorted(positions))
+                self.assertGreater(positions[0], history.index('### 状态：'))
+                for text in ('质量与能量的完整收支', '报告误差和单位', '保持生产禁用',
+                             '域内库存变化', 'system/input_14', 'check-command-11', 'log/check-9.log'):
+                    self.assertIn(text, history)
+                self.assertNotIn('其余', history)
+                self.assertIn('交接对象：结果分析负责人（analyzer）', history)
 
     def test_all_roles_preserve_complete_human_requests(self):
         for role in ('reader', 'writer', 'coder', 'runner', 'analyzer'):
@@ -59,7 +87,7 @@ class HumanHandoffTests(unittest.TestCase):
             append_history(case, 'reader', {'status': 'evidence_ready', 'summary': '证据齐备',
                 'next_request': 'writer 核对出口条件。'}, destination='writer')
             history = paths['history'].read_text()
-            self.assertIn('交接对象：writer', history)
+            self.assertIn('交接对象：算例配置负责人（writer）', history)
             self.assertNotIn('面向人类的需求', history)
 
     def test_blocked_timestep_goes_to_human_with_constraints(self):

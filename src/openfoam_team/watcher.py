@@ -72,6 +72,8 @@ def queue_and_spawn(
     primary_run_script: str = "",
     task_policy: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
+    if (task_policy or {}).get("run_purpose", "production") not in {"production", "diagnostic"}:
+        raise ValueError("invalid reviewed run purpose")
     command = validate_run_command(command, primary_run_script or load_config(case_dir)["primary_run_script"])
     failures = check_preflight(case_dir, (task_policy or {}).get("solver_artifact_id", ""))
     if failures:
@@ -337,6 +339,9 @@ def _start_child(
     case_dir: Path, store: RunStore, run: Dict[str, Any]
 ) -> subprocess.Popen[Any]:
     config = load_config(case_dir)
+    purpose = run["task_policy"].get("run_purpose", "production")
+    if purpose not in {"production", "diagnostic"}:
+        raise ValueError("invalid persisted run purpose")
     command = validate_run_command(run["command"], config["primary_run_script"])
     if run["input_manifest"] and input_manifest(case_dir) != run["input_manifest"]:
         raise ValueError("算例输入或脚本在批准后发生变化，必须重新审核。")
@@ -359,10 +364,10 @@ def _start_child(
             "OPENFOAM_TEAM_MANAGED": "1",
             "OPENFOAM_TEAM_RUN_ID": run["run_id"],
             "OPENFOAM_TEAM_LOG_PATH": str(log_path.resolve()),
-            "OPENFOAM_TEAM_RUN_PURPOSE": "production",
-            "OPENFOAM_TEAM_RECONSTRUCT_POLICY": load_config(case_dir)[
-                "reconstruct_policy"
-            ],
+            "OPENFOAM_TEAM_RUN_PURPOSE": purpose,
+            "OPENFOAM_TEAM_RECONSTRUCT_POLICY": (
+                config["reconstruct_policy"] if purpose == "production" else "none"
+            ),
         }
     )
     try:
