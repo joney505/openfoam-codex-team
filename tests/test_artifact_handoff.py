@@ -44,6 +44,58 @@ class ArtifactHandoffTests(unittest.TestCase):
                     reader_directories=[], coder_calls=0, reader_calls=0)
 
     @patch.dict(os.environ, IDENTITY)
+    def test_dependency_registration_keeps_application_and_matching_preflight(self):
+        for pinned in ('', 'demo-app'):
+            with self.subTest(pinned=pinned), tempfile.TemporaryDirectory() as temp:
+                collection = Path(temp)
+                case, library, template, _ = self.prepare(collection)
+                application = copy.deepcopy(template)
+                app_path = library/'artifacts/demo-app/demoFoam'
+                app_path.parent.mkdir()
+                app_path.write_bytes(b'application')
+                app_path.chmod(0o755)
+                application['solver_manifest'].update(artifact_id='demo-app', kind='application',
+                    artifact_path='artifacts/demo-app/demoFoam')
+                register_solver_result(library, application)
+                dependency = copy.deepcopy(template)
+                dep_path = library/'artifacts/demo-support/libSupport.so'
+                dep_path.parent.mkdir()
+                dep_path.write_bytes(b'dependency')
+                dependency['solver_manifest'].update(artifact_id='demo-support',
+                    artifact_path='artifacts/demo-support/libSupport.so')
+                writer = empty_result('ready_for_run', '指定应用的 preflight 已通过')
+                runner = empty_result('blocked', '测试停在 runner，未运行求解器')
+                backend = Mock()
+                backend.invoke.side_effect = [dependency, writer, runner]
+                state = self.state(case, library, pinned=pinned)
+                state['solver_artifact_id'] = 'demo-app'
+                with patch('openfoam_team.workflow.enforce_script_contracts', side_effect=lambda *args: args[5]), patch(
+                    'openfoam_team.workflow.enforce_case_conditions_contract', side_effect=lambda case, value: value
+                ), patch('openfoam_team.workflow.check_preflight', return_value=[]) as preflight:
+                    final = build_workflow(backend, entry_point='coder').invoke(state)
+                self.assertEqual([c.args[0] for c in backend.invoke.call_args_list], ['coder','writer','runner'])
+                self.assertEqual(final['solver_artifact_id'], 'demo-app')
+                preflight.assert_called_once_with(case, 'demo-app')
+                self.assertTrue((library/'registry/solvers/demo-support.json').is_file())
+                self.assertEqual(final['requested_solver_artifact_id'], pinned)
+
+    @patch.dict(os.environ, IDENTITY)
+    def test_primary_runtime_library_still_selected_without_application(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case, library, template, _ = self.prepare(Path(temp))
+            target = library/'artifacts/demo-new/libDemo.so'
+            target.parent.mkdir()
+            target.write_bytes(b'runtime-library')
+            template['solver_manifest'].update(artifact_id='demo-new',
+                artifact_path='artifacts/demo-new/libDemo.so')
+            backend = Mock()
+            backend.invoke.side_effect = [template, empty_result('blocked', '停在 writer')]
+            state = self.state(case, library)
+            state['solver_artifact_id'] = ''
+            final = build_workflow(backend, entry_point='coder').invoke(state)
+            self.assertEqual(final['solver_artifact_id'], 'demo-new')
+
+    @patch.dict(os.environ, IDENTITY)
     def test_review_candidate_registration_preserves_identity_guards(self):
         with tempfile.TemporaryDirectory() as temp:
             case, library, value, before = self.prepare(Path(temp))

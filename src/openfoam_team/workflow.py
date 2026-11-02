@@ -23,7 +23,7 @@ from .run_store import RunStore
 from .mineru import prepare_reader_materials
 from .performance_report import load_performance_report
 from .solver_evidence import write_run_evidence
-from .solver_registry import ArtifactIdentityConflict, build_lock, catalog_summary, record_build_attempt, register_solver_result
+from .solver_registry import ArtifactIdentityConflict, build_lock, catalog_summary, record_build_attempt, register_solver_result, verify_artifact
 from .storage import (
     append_event,
     append_history,
@@ -728,6 +728,7 @@ def build_workflow(
     def run_role(state: WorkflowState, role: str) -> Dict[str, Any]:
         case_dir = Path(state["case_dir"])
         config = load_config(case_dir)
+        active_artifact_id = state.get("solver_artifact_id", "")
         parsed_files: list[str] = list(state.get("reader_parsed_files", []))
         reader_source_map: list[dict[str, str]] = []
         mineru_details: list[str] = []
@@ -935,25 +936,42 @@ def build_workflow(
             )
             manifest = result.get("solver_manifest") or {}
             selected_id = state.get("requested_solver_artifact_id", state.get("solver_artifact_id", ""))
-            if (
-                result.get("status") in {"solver_ready", "need_analysis"}
-                and manifest
-                and selected_id
-                and manifest.get("artifact_id") != selected_id
-            ):
-                result = empty_result(
-                    "blocked",
-                    "coder 返回的 artifact 与人类显式指定值不一致。",
-                )
-                result["next_request"] = (
-                    f"必须核对并使用 SOLVER_ARTIFACT_ID={selected_id}，不能静默替换。"
-                )
             try:
+                # Libraries remain selectable for native solvers. Once an
+                # application is selected, registering a library only adds a
+                # dependency; it must not replace the executable selection.
+                primary_id = active_artifact_id or selected_id
+                supporting_library = (
+                    manifest.get("kind") == "library"
+                    and bool(primary_id)
+                    and manifest.get("artifact_id") != primary_id
+                    and any(record.get("kind") == "application" for record in
+                            catalog_summary(Path(config["solver_library"]), primary_id))
+                    and verify_artifact(Path(config["solver_library"]), primary_id)["kind"] == "application"
+                )
+                if (
+                    result.get("status") in {"solver_ready", "need_analysis"}
+                    and manifest and selected_id
+                    and manifest.get("artifact_id") != selected_id
+                    and not supporting_library
+                ):
+                    result = empty_result("blocked", "coder 返回的 artifact 与人类显式指定值不一致。")
+                    result["next_request"] = (
+                        f"必须核对并使用 SOLVER_ARTIFACT_ID={selected_id}，不能静默替换。"
+                    )
                 manifest_path = register_solver_result(
                     Path(config["solver_library"]), result
                 )
                 if manifest_path:
                     result.setdefault("details", []).insert(0, f"共享求解器 manifest：{manifest_path}")
+                    if result.get("status") == "solver_ready":
+                        if supporting_library:
+                            result.setdefault("details", []).append(
+                                f"配套库 {manifest['artifact_id']} 已登记；当前求解器仍为 {active_artifact_id or selected_id}，未替换为配套库。"
+                            )
+                            active_artifact_id = active_artifact_id or selected_id
+                        else:
+                            active_artifact_id = manifest["artifact_id"]
             except ArtifactIdentityConflict as exc:
                 result["status"] = "blocked"
                 result["summary"] = "产物版本登记冲突：同一 artifact ID 不能代表不同二进制或环境。"
@@ -1231,8 +1249,7 @@ def build_workflow(
             "run_id": run_id,
             "coder_calls": coder_calls,
             "solver_artifact_id": (
-                result["solver_manifest"]["artifact_id"]
-                if role == "coder" and result.get("status") == "solver_ready"
+                active_artifact_id if role == "coder" and result.get("status") == "solver_ready"
                 else state.get("solver_artifact_id", "")
             ),
             "reader_calls": reader_calls,
