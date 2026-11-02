@@ -1669,7 +1669,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn("后台 worker：PID", display)
             self.assertIn("（运行中）", display)
 
-    def test_status_query_recovers_exited_submission_worker(self):
+    def test_status_reports_exited_worker_and_explicit_recovery_finalizes_it(self):
         with tempfile.TemporaryDirectory() as temp:
             case = Path(temp)
             initialize_case(case, [])
@@ -1692,7 +1692,16 @@ class WorkflowTests(unittest.TestCase):
             )
             with patch("openfoam_team.submission.os.kill", side_effect=ProcessLookupError):
                 display = human_status(case)
+            self.assertIn("状态可能已过期", display)
+            self.assertIn("recover.sh", display)
+            # Recovery remains available explicitly; displaying status is read-only.
+            job_path = case / "task/.runtime" / f"submission-{queued['task_id']}.json"
+            self.assertEqual(json.loads(job_path.read_text())["status"], "queued")
+            from openfoam_team.submission import recover_stale_submissions
+            with patch("openfoam_team.submission.os.kill", side_effect=ProcessLookupError):
+                recover_stale_submissions(case)
             job = list_submissions(case)[0]
+            display = human_status(case)
             self.assertEqual(job["status"], "failed")
             self.assertIn("工作流异常", display)
             self.assertIn("人类检查提交日志", display)

@@ -6,19 +6,15 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from .agent_status import human_status
-from .mineru import document_status
-from .force_discovery import discover_force_coeffs
-from .log_analysis import analyze_existing_log
-from .lifecycle import resume_workflow, shutdown_workflow
 from .run_store import RunStore
-from .service import make_service_files
 from .storage import initialize_case, load_config, validate_case_relative
-from .submission import list_submissions, queue_submission
-from .timestep import review_timestep
-from .watcher import recover_active, request_stop
-from .workflow import check_case_script_contracts, submit
 from .resources import schema_path
-from .validation import preflight
+
+
+def queue_submission(**options):
+    from .submission import queue_submission as execute
+    return execute(**options)
+
 
 MB_BYTES = 1024 * 1024
 
@@ -278,6 +274,24 @@ def parser() -> argparse.ArgumentParser:
 def main(argv: Optional[Sequence[str]] = None) -> None:
     args = parser().parse_args(argv)
     case_dir = args.case.expanduser().resolve()
+    if args.command == "agent-status":
+        print(human_status(case_dir), end="")
+        return
+    if args.command == "status":
+        print(json.dumps(load_config(case_dir), ensure_ascii=False, indent=2))
+        return
+
+    # Status commands do not need the solver, model backend or document stack.
+    from .mineru import document_status
+    from .force_discovery import discover_force_coeffs
+    from .log_analysis import analyze_existing_log
+    from .lifecycle import resume_workflow, shutdown_workflow
+    from .service import make_service_files
+    from .submission import list_submissions
+    from .timestep import review_timestep
+    from .watcher import recover_active, request_stop
+    from .workflow import check_case_script_contracts, submit
+    from .validation import preflight
     if args.command == "init":
         for item in [
             args.run_script,
@@ -336,9 +350,6 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         RunStore(case_dir)
         print(json.dumps({key: str(value) for key, value in paths.items()}, indent=2))
         return
-    if args.command == "status":
-        print(json.dumps(load_config(case_dir), ensure_ascii=False, indent=2))
-        return
     if args.command == "document-status":
         try:
             value = document_status(case_dir, args.reader_dir or None)
@@ -374,9 +385,6 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         print(
             json.dumps(list_submissions(case_dir), ensure_ascii=False, indent=2)
         )
-        return
-    if args.command == "agent-status":
-        print(human_status(case_dir), end="")
         return
     if args.command == "stop":
         print(

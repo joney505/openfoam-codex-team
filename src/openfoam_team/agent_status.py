@@ -4,11 +4,11 @@ import json
 import fcntl
 import os
 import sqlite3
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
-from .run_store import RunStore
 from .storage import TZ, case_paths, now_iso, load_config, read_events
 
 
@@ -89,16 +89,14 @@ def read_agent_status(case_dir: Path) -> dict[str, Any]:
 
 
 def human_status(case_dir: Path) -> str:
-    # A status query is also the recovery boundary for abruptly exited workers.
-    from .submission import recover_stale_submissions
-
-    recover_stale_submissions(case_dir)
+    # Queries stay read-only: recovery is explicit and may write history or wait
+    # on database locks. Do not import the workflow/model stack here.
     suspended = case_paths(case_dir)["shutdown"].is_file()
     status = read_agent_status(case_dir)
     submissions = _submission_records(case_dir)
     run_error = ""
     try:
-        runs = RunStore(case_dir).list()
+        runs = _run_records(case_dir)
     except (OSError, sqlite3.Error) as exc:
         runs = []
         run_error = str(exc)
@@ -121,6 +119,8 @@ def human_status(case_dir: Path) -> str:
     conflicting_status = submission_locked and phase in {"failed", "completed", "idle"}
     if conflicting_status:
         phase_label = "提交锁仍被占用（状态记录不一致）"
+    if submission_locked and live_worker_phase:
+        worker_alive = True
     if live_worker_phase and worker_pid and not worker_alive:
         phase_label += "（状态可能已过期）"
     lines = [
@@ -196,7 +196,7 @@ def human_status(case_dir: Path) -> str:
     lines.extend(["", "=== OpenFOAM 计算 ==="])
     if run_error:
         lines.append(f"无法读取计算状态数据库：{run_error}")
-        lines.append("请检查 task/runs.sqlite3 所在文件系统和写入权限。")
+        lines.append("状态查询已跳过不可读或忙碌的数据库；可稍后重试。")
     elif active_runs:
         for run in active_runs:
             lines.extend(
@@ -252,6 +252,22 @@ def _submission_lock_held(case_dir: Path) -> bool:
         except BlockingIOError:
             return True
     return False
+
+
+def _run_records(case_dir: Path) -> list[dict[str, Any]]:
+    """Read current runs without migrations, writes or 30-second busy waits."""
+    database = case_paths(case_dir)['runs_database']
+    if not database.is_file():
+        return []
+    with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True, timeout=0.1)) as connection:
+        connection.row_factory = sqlite3.Row
+        columns = 'run_id, status, command, log_path, heartbeat_at, termination_reason, created_at'
+        rows = connection.execute(
+            f"SELECT {columns} FROM runs WHERE status IN ('queued','running','stop_requested') "
+            f"OR run_id = (SELECT run_id FROM runs ORDER BY created_at DESC LIMIT 1) "
+            "ORDER BY created_at DESC"
+        ).fetchall()
+    return [dict(row) for row in rows]
 
 
 def _submission_records(case_dir: Path) -> list[dict[str, Any]]:
