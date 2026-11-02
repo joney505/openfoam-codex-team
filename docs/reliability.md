@@ -89,3 +89,7 @@ Python 3.10–3.13 的远程 CI 矩阵已配置，本地结果不代表该矩阵
 ## 快速状态查询（2026-11-02）
 
 `agent_status.sh` 只查询已初始化算例，不加载 OpenFOAM、检查运行脚本契约或调用 Codex。CLI 的 `agent-status`、`status` 分支在工作流及模型依赖导入前返回。状态查询只读提交记录和运行数据库，不再自动修复失效 worker，也不初始化、迁移数据库；失效状态仍明确提示，可用 `recover.sh` 显式恢复。运行数据库忙等待最多100毫秒，读取失败时保留 Agent 状态并提示重试。已有提交锁占用时，不因隔离环境无法查看 PID 就宣称 worker 已退出。
+
+## coder 请求实现审查（2026-11-02）
+
+coder 可用 `need_analysis` 直接交 analyzer 审查方程映射或候选实现，随后 analyzer 以 `proposal_ready` 交 writer 组织修正或接入验证。该状态沿用原编译审计及调用预算；如携带候选 `solver_manifest`，执行完整的环境、路径、哈希及不可变版本登记检查，仍不把候选设置为工作流的当前接入产物。单纯审查问题允许不携带 manifest；`solver_ready` 仍必须有完整 manifest。审查交接不授予生产运行权限，也不替代算例验收。

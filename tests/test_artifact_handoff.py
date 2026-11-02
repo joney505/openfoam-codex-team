@@ -44,6 +44,26 @@ class ArtifactHandoffTests(unittest.TestCase):
                     reader_directories=[], coder_calls=0, reader_calls=0)
 
     @patch.dict(os.environ, IDENTITY)
+    def test_review_candidate_registration_preserves_identity_guards(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case, library, value, before = self.prepare(Path(temp))
+            value['status'] = 'need_analysis'
+            # Changed binary under an existing ID must still be rejected.
+            with self.assertRaises(ArtifactIdentityConflict):
+                register_solver_result(library, value)
+            self.assertEqual((library/'registry/solvers/demo-v1.json').read_bytes(), before)
+            target = library/'artifacts/demo-v2/libDemo.so'
+            target.parent.mkdir()
+            target.write_bytes(b'candidate')
+            value['solver_manifest'].update(artifact_id='demo-v2',
+                artifact_path='artifacts/demo-v2/libDemo.so', validation_status='build_verified')
+            registered = register_solver_result(library, value)
+            record = json.loads((library/registered).read_text())
+            self.assertEqual(record['validation_status'], 'build_verified')
+            self.assertEqual(value['status'], 'need_analysis')
+            self.assertEqual(register_solver_result(library, empty_result('need_analysis', '仅审查问题')), '')
+
+    @patch.dict(os.environ, IDENTITY)
     def test_registry_conflict_retries_then_routes_new_version_to_writer(self):
         with tempfile.TemporaryDirectory() as temp:
             case, library, value, before = self.prepare(Path(temp))

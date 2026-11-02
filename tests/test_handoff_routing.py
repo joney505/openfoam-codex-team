@@ -63,6 +63,7 @@ class HandoffRoutingTests(unittest.TestCase):
         for role, target, expected in [
             ('writer', 'reader', 'need_evidence'), ('coder', 'reader', 'need_evidence'),
             ('analyzer', 'reader', 'need_evidence'), ('writer', 'analyzer', 'need_analysis'),
+            ('coder', 'analyzer', 'need_analysis'),
             ('writer', 'coder', 'need_solver'), ('runner', 'writer', 'need_writer'),
             ('runner', 'analyzer', 'issue'), ('analyzer', 'writer', 'proposal_ready'),
         ]:
@@ -72,6 +73,55 @@ class HandoffRoutingTests(unittest.TestCase):
                 fixed = normalize_handoff(role, value)
                 self.assertEqual(fixed['status'], expected)
                 self.assertEqual(_destination(role, fixed['status']), target)
+
+    def test_coder_review_reaches_analyzer_then_writer_without_running(self):
+        for manifest_present in (False, True):
+            with self.subTest(manifest_present=manifest_present), tempfile.TemporaryDirectory() as temp:
+                case = Path(temp) / 'case'
+                case.mkdir()
+                initialize_case(case, [])
+                value = empty_result('need_analysis', '候选构建完成，物理映射待审查。')
+                value['next_request'] = 'analyzer：复核候选实现，之后交 writer 准备验证。'
+                if manifest_present:
+                    value['solver_manifest'] = {'artifact_id': 'candidate-v2'}
+                analysis = empty_result('proposal_ready', '审查方案已形成。')
+                analysis['next_request'] = 'writer：准备独立验证。'
+                backend = Mock()
+                backend.invoke.side_effect = [value, analysis, empty_result('blocked', '测试在 writer 停止')]
+                state = self.state(case, enabled=False)
+                state.update(solver_artifact_id='accepted-v1', requested_solver_artifact_id='', coder_calls=0)
+                with patch('openfoam_team.workflow.register_solver_result', return_value='') as register, patch(
+                    'openfoam_team.workflow.queue_and_spawn'
+                ) as launch:
+                    final = build_workflow(backend, entry_point='coder').invoke(state)
+                self.assertEqual([c.args[0] for c in backend.invoke.call_args_list], ['coder', 'analyzer', 'writer'])
+                self.assertEqual(final['solver_artifact_id'], 'accepted-v1')
+                self.assertEqual(final['coder_calls'], 1)
+                self.assertEqual(final['cycle'], 1)
+                self.assertEqual(register.call_args.args[1]['status'], 'need_analysis')
+                launch.assert_not_called()
+                events = [json.loads(line) for line in (case/'task/events.jsonl').read_text().splitlines()]
+                self.assertEqual([(e['from'], e['to']) for e in events],
+                                 [('coder', 'analyzer'), ('analyzer', 'writer'), ('writer', 'human')])
+                self.assertEqual(events[0]['next_request'], value['next_request'])
+
+    def test_coder_review_does_not_bypass_audit_or_call_budget(self):
+        for over_budget in (False, True):
+            with self.subTest(over_budget=over_budget), tempfile.TemporaryDirectory() as temp:
+                case = Path(temp) / 'case'
+                case.mkdir()
+                initialize_case(case, [])
+                value = empty_result('need_analysis', '请求审查')
+                value['next_request'] = 'analyzer：审查实现。'
+                value['commands'] = ['cd /tmp && wmake']
+                backend = Mock()
+                backend.invoke.return_value = value
+                state = self.state(case, enabled=False)
+                state.update(coder_calls=3 if over_budget else 0, compile_allowed=False)
+                final = build_workflow(backend, entry_point='coder').invoke(state)
+                self.assertEqual(final['last_status'], 'blocked')
+                self.assertEqual(final['next_agent'], 'human')
+                self.assertEqual(backend.invoke.call_count, 0 if over_budget else 1)
 
     def test_writer_really_calls_reader_and_reader_returns_to_human(self):
         for role in ('writer', 'coder', 'analyzer'):

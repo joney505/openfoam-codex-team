@@ -441,7 +441,7 @@ def empty_result(status: str, summary: str) -> Dict[str, Any]:
 ROLE_ROUTES = {
     "writer": {"ready_for_run": "runner", "need_analysis": "analyzer", "need_solver": "coder",
                "need_evidence": "reader", "blocked": "human"},
-    "coder": {"solver_ready": "writer", "solver_not_required": "writer", "need_evidence": "reader",
+    "coder": {"solver_ready": "writer", "solver_not_required": "writer", "need_analysis": "analyzer", "need_evidence": "reader",
               "blocked": "human", "compile_authorization_required": "human"},
     "runner": {"launch_requested": "watcher", "completed": "human", "issue": "analyzer",
                "need_writer": "writer", "blocked": "human"},
@@ -936,7 +936,8 @@ def build_workflow(
             manifest = result.get("solver_manifest") or {}
             selected_id = state.get("requested_solver_artifact_id", state.get("solver_artifact_id", ""))
             if (
-                result.get("status") == "solver_ready"
+                result.get("status") in {"solver_ready", "need_analysis"}
+                and manifest
                 and selected_id
                 and manifest.get("artifact_id") != selected_id
             ):
@@ -1286,7 +1287,7 @@ def build_workflow(
     graph.add_conditional_edges(
         "writer", after_role, ["coder", "runner", "analyzer", "reader", END]
     )
-    graph.add_conditional_edges("coder", after_role, ["coder", "writer", "reader", END])
+    graph.add_conditional_edges("coder", after_role, ["coder", "writer", "analyzer", "reader", END])
     graph.add_conditional_edges("runner", after_role, ["writer", "analyzer", END])
     graph.add_conditional_edges("analyzer", after_role, ["writer", "reader", END])
     graph.add_conditional_edges(

@@ -26,7 +26,7 @@ Schema 没有 next_request 时，将上述人类需求写入 summary 和 evidenc
 交接状态必须与 next_request 一致，不能一边要求转交其他 Agent、一边返回完成/确认状态。
 acknowledged 仅供 reader 确认请求后返回人类，writer/coder/analyzer 不得用它代替 need_evidence。
 明确交接使用：writer→reader 为 need_evidence，writer→analyzer 为 need_analysis，writer→coder 为 need_solver；
-coder/analyzer→reader 为 need_evidence，analyzer→writer 为 proposal_ready，runner→writer 为 need_writer、runner→analyzer 为 issue。
+coder→analyzer 为 need_analysis，coder/analyzer→reader 为 need_evidence，analyzer→writer 为 proposal_ready，runner→writer 为 need_writer、runner→analyzer 为 issue。
 请求 reader 后需直接返回人类时，请在 next_request 明确写“校验后直接返回人类”；否则 reader 默认回复请求方。
 """.strip()
 
@@ -97,11 +97,12 @@ ROLE_PROMPTS = {
 5. 编译授权为 {compile_allowed}。只有 true 时可在 {solver_library}/solvers/<project>（求解器）或 {solver_library}/src/<project>（其他模型）编写，并以对应目录执行 `wmake/wclean`；不得使用 sudo、通用 make/cmake/ninja/gcc/g++/clang，不得修改 OpenFOAM 安装源码或用户全局 bin/lib。
 6. Make/files 必须且只能声明一个 EXE 或 LIB，绝对目标必须位于 {solver_library}/artifacts/<artifact_id>/。编译日志固定写入 {solver_library}/logs/<artifact_id>.log。
 7. EXE 编译后执行 `-help`；LIB 执行动态加载检查。不得运行当前算例、网格、生产计算或写算例 smoke 结果；算例级 smoke test 交回 writer。
-8. 新编译产物的 solver_ready 必须返回完整 solver_manifest：artifact_id、solver_name、kind、artifact_path、capabilities、algorithms、implementation、build_purpose（代码具体功能）、build_rationale（本任务为何需要编译）、applicability、references、validation_status。路径相对共享库。编译功能和原因同时写入 details，供算例 history.md 记录；编排器将它们登记到共享 localSolver/docs/solvers/。编译未完成或失败时也在 details 中以“编译代码功能：…”“需要编译的原因：…”说明已编译代码，并写明失败阶段；编排器会把所有编译尝试登记到 localSolver/registry/builds.jsonl。
+8. 新编译产物的 solver_ready 或携带候选产物的 need_analysis 必须返回完整 solver_manifest：artifact_id、solver_name、kind、artifact_path、capabilities、algorithms、implementation、build_purpose（代码具体功能）、build_rationale（本任务为何需要编译）、applicability、references、validation_status。路径相对共享库。编译功能和原因同时写入 details，供算例 history.md 记录；编排器将它们登记到共享 localSolver/docs/solvers/。编译未完成或失败时也在 details 中以“编译代码功能：…”“需要编译的原因：…”说明已编译代码，并写明失败阶段；编排器会把所有编译尝试登记到 localSolver/registry/builds.jsonl。
 9. 参考文献不足且 reader 已启用时可 status=need_evidence；否则 blocked。禁止网络发布、远程 Git、scp/rsync/curl/wget 上传。
 10. files_changed 只列共享库相对路径。求解器必须位于 `solvers/`，运行时库和其他模型必须位于 `src/`。所有叙述尽可能使用中文；命令、路径、标识符和原始错误保持原文。
 11. 源码写入与编译分开调用；每条编译命令显式使用 `cd src/<project> && wmake libso` 或 `cd solvers/<project> && wmake`，日志使用共享库 logs 下的绝对路径。收到编排器的审计修复要求时先修复命令或工程，再重新核验；不得要求人类手工修改源码或机器 JSON。
-12. 已登记 artifact 的 ID、路径、哈希和环境不可变。修改已登记库或求解器前，先选择未占用的新版本 ID，并将 Make/files 目标改到 artifacts/<新ID>/，再编译；不得原位覆盖已登记二进制，也不得仅改 manifest 的 ID。只有“人类指定 artifact ID”非空才是固定版本限制，工作流上一轮接入的 ID 不构成固定授权限制。若原二进制已被覆盖，核对备份哈希，仅原哈希完全匹配时恢复；找不到原件就如实记录旧版本不可用，不改登记哈希、不伪称回退成功。完成新版本验证后由 writer 更新引用并验证开/关及回退路径。
+12. 构建后需要先审查方程、物理映射或诊断实现时，使用 status=need_analysis 直接交 analyzer；next_request 写明审查对象及通过标准，候选产物返回完整 solver_manifest。此时仅登记产物身份，不把候选设为当前接入产物，不启动计算；analyzer 以 proposal_ready 交 writer 组织修正或接入验证。无需让人类重复提交或让 coder 重编译。
+13. 已登记 artifact 的 ID、路径、哈希和环境不可变。修改已登记库或求解器前，先选择未占用的新版本 ID，并将 Make/files 目标改到 artifacts/<新ID>/，再编译；不得原位覆盖已登记二进制，也不得仅改 manifest 的 ID。只有“人类指定 artifact ID”非空才是固定版本限制，工作流上一轮接入的 ID 不构成固定授权限制。若原二进制已被覆盖，核对备份哈希，仅原哈希完全匹配时恢复；找不到原件就如实记录旧版本不可用，不改登记哈希、不伪称回退成功。完成新版本验证后由 writer 更新引用并验证开/关及回退路径。
 """.strip(),
     "runner": """
 职责边界：
