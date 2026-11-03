@@ -7,6 +7,54 @@ from openfoam_team.workflow import enforce_reader_result
 
 
 class ReaderReadabilityTests(unittest.TestCase):
+    def test_invalid_reader_output_retries_and_returns_to_requester(self):
+        self._exercise_output_repair(always_invalid=False)
+
+    def test_repeated_invalid_output_stops_after_two_repairs(self):
+        self._exercise_output_repair(always_invalid=True)
+
+    def _exercise_output_repair(self, always_invalid):
+        from unittest.mock import Mock, patch
+        from openfoam_team.workflow import build_workflow, empty_result
+        from openfoam_team.storage import load_config, read_events
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            (case / 'references').mkdir()
+            (case / 'references/paper.md').write_text('source')
+            roles = []
+            def invoke(role, case_dir, prompt):
+                roles.append(role)
+                if role == 'reader':
+                    citation = 'references/missing.md 第1行' if always_invalid or roles.count('reader') == 1 else 'references/paper.md 第1行'
+                    return self.evidence([citation])
+                return empty_result('blocked', '真实参数待确认')
+            backend = Mock()
+            backend.invoke.side_effect = invoke
+            state = {
+                'case_dir': str(case), 'task_id': 'repair', 'request': '查找入口条件',
+                'cycle': 0, 'max_cycles': 5, 'last_agent': 'coder', 'last_status': 'need_evidence',
+                'finished': False, 'result_summary': '', 'run_id': '', 'model': None,
+                'run_timeout': -1, 'compile_allowed': False,
+                'solver_library': load_config(case)['solver_library'],
+                'reader_directories': ['references'], 'reader_request': '查找入口条件',
+                'reader_return_to': 'coder', 'reader_requester': 'coder', 'reader_calls': 0,
+            }
+            with patch('openfoam_team.workflow.prepare_reader_materials', return_value={}):
+                final = build_workflow(backend, entry_point='reader').invoke(state)
+            events = read_events(case, 'repair')
+            self.assertEqual(events[0]['to'], 'reader')
+            self.assertNotIn('_reader_output_repair', events[0])
+            if always_invalid:
+                self.assertEqual(roles, ['reader', 'reader', 'reader'])
+                self.assertEqual(final['next_agent'], 'human')
+                self.assertIn('达到上限', events[-1]['next_request'])
+            else:
+                self.assertEqual(roles, ['reader', 'reader', 'coder'])
+                self.assertEqual(events[1]['to'], 'coder')
+                self.assertEqual(final['reader_output_repairs'], 0)
+            self.assertEqual(final['reader_requester'], 'coder')
+
     def evidence(self, sources):
         return {
             "status": "evidence_ready", "summary": "已找到入口条件，还需确定出口压力。",

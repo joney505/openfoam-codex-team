@@ -68,6 +68,7 @@ class WorkflowState(TypedDict):
     reader_return_to: str
     reader_requester: str
     reader_calls: int
+    reader_output_repairs: int
     reader_parsed_files: list[str]
 
 
@@ -644,13 +645,13 @@ def enforce_reader_result(
         "“`获准目录内实际存在的原始文件相对路径`，具体页码/章节/图表/行号”，逐项对应；"
         "若只是确认收到请求，应返回 status=acknowledged，将确认内容写入 summary、"
         "request_or_discovery 和 details，data_or_evidence、source_analysis 留空。\n"
-        "人类操作：无需编辑 reader JSON 或修改原始文献；如需重试，可提交："
-        "“请 reader 按原任务重新回复，区分请求确认与文献证据，并在校验后返回人类”。\n"
+        "保留原证据需求及原交接对象；不得把文献补证任务降级为请求确认，也不得为绕过校验改为返回人类。\n"
         "通过标准：请求确认以 acknowledged 直接返回人类；文献证据以 evidence_ready 通过逐项来源核对。"
         if diagnostics else
         f"修正对象：reader 的结构化返回。失败原因：{failure}"
         "修正责任：reader 按只读边界和 Schema 重新输出，编排器校验；人类无需手改返回文件。"
     )
+    blocked["_reader_output_repair"] = True
     return blocked
 
 
@@ -798,6 +799,12 @@ def build_workflow(
             load_performance_report(config),
         )
         prompt += f"\n当前工作流已接入的 artifact ID（不代表人类固定版本）：{state.get('solver_artifact_id', '')}。\n"
+        if role == "reader" and state.get("reader_output_repairs", 0):
+            prompt += (
+                "\n这是上一轮输出校验失败后的自动修正。请依据最新机器事件中的失败条目、原始输出和失败原因修正引用。"
+                "保留原证据需求与交接对象；不得用acknowledged替代文献补证，不得要求人类仅为重试提交任务。"
+                "未读取或没有证据的内容明确说明，不得编造原始文件路径或定位。\n"
+            )
         if role == "runner":
             prompt += (
                 f"\nwriter 已审核的本次运行用途：{state.get('approved_run_purpose', 'production')}。"
@@ -1130,6 +1137,24 @@ def build_workflow(
             )
         else:
             destination = _destination(role, result["status"])
+        reader_repair = result.pop("_reader_output_repair", False)
+        reader_output_repairs = state.get("reader_output_repairs", 0)
+        if role == "reader":
+            if reader_repair and reader_output_repairs < 2 and reader_calls < state["max_cycles"] and cycle < state["max_cycles"]:
+                destination = "reader"
+                reader_output_repairs += 1
+                result["details"].append(
+                    f"人类待办：无。此次为输出校验失败，自动交回资料核查负责人修正（第{reader_output_repairs}/2次），保留原请求和交接对象。"
+                )
+            elif reader_repair:
+                result["next_request"] = (
+                    "人类待办：请选择继续排查来源校验问题或暂停本任务。"
+                    f"自动修正次数或本任务调用预算已达到上限（已自动修正{reader_output_repairs}次，reader调用{reader_calls}次）。"
+                    "无需编辑JSON、论文或重复授权；失败条目及原交接请求见详情。\n"
+                    + result["next_request"]
+                )
+            else:
+                reader_output_repairs = 0
         policy_repair = result.pop("_coder_policy_repair", False)
         registry_repair = result.pop("_coder_registry_repair", False)
         if role == "coder" and (policy_repair or registry_repair) and result.get("status") == "blocked":
@@ -1278,6 +1303,7 @@ def build_workflow(
                 else state.get("solver_artifact_id", "")
             ),
             "reader_calls": reader_calls,
+            "reader_output_repairs": reader_output_repairs,
             "reader_parsed_files": parsed_files,
             "reader_request": (
                 result.get("next_request", "")
@@ -1333,7 +1359,7 @@ def build_workflow(
     graph.add_conditional_edges("runner", after_role, ["writer", "analyzer", END])
     graph.add_conditional_edges("analyzer", after_role, ["writer", "reader", END])
     graph.add_conditional_edges(
-        "reader", after_role, ["writer", "coder", "analyzer", END]
+        "reader", after_role, ["reader", "writer", "coder", "analyzer", END]
     )
     return graph.compile(checkpointer=checkpointer)
 
