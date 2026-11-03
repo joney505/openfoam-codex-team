@@ -18,8 +18,25 @@ _RECORD_CALLS = {
     "dict", "tuple", "sorted", "enumerate", "range", "zip",
     "any", "all", "count", "items", "keys", "values", "get", "update",
     "glob", "rglob", "iterdir", "is_file", "is_symlink", "exists", "relative_to",
-    "replace", "endswith", "startswith", "sub", "subn", "mkdir",
+    "replace", "endswith", "startswith", "sub", "subn", "mkdir", "append",
 }
+
+
+def _hash_lambda(node: ast.Lambda) -> bool:
+    """Recognize only a one-argument SHA-256 metadata helper, not arbitrary code."""
+    args = node.args
+    if (len(args.args) != 1 or args.posonlyargs or args.kwonlyargs
+            or args.vararg or args.kwarg or args.defaults or args.kw_defaults):
+        return False
+    name = args.args[0].arg
+    if name in _RECORD_MODULES | _RECORD_CALLS:
+        return False
+    expected = (
+        f"hashlib.sha256(Path({name}).read_bytes()).hexdigest()",
+        f"hashlib.sha256({name}.read_bytes()).hexdigest()",
+    )
+    return any(ast.dump(node.body) == ast.dump(ast.parse(expr, mode='eval').body)
+               for expr in expected)
 
 
 def _record_only_python(body: str) -> bool:
@@ -32,7 +49,20 @@ def _record_only_python(body: str) -> bool:
         tree = ast.parse(body)
     except SyntaxError:
         return False
-    helpers = {node.name for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
+    lambda_bindings = {
+        id(node.targets[0]): node.targets[0].id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign) and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name)
+        and isinstance(node.value, ast.Lambda) and _hash_lambda(node.value)
+    }
+    approved_lambdas = {
+        id(node.value) for node in ast.walk(tree)
+        if isinstance(node, ast.Assign) and len(node.targets) == 1
+        and id(node.targets[0]) in lambda_bindings
+    }
+    helpers = ({node.name for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
+               | set(lambda_bindings.values()))
     if helpers & (_RECORD_MODULES | _RECORD_CALLS):
         return False
     for node in ast.walk(tree):
@@ -44,14 +74,17 @@ def _record_only_python(body: str) -> bool:
                     or any(alias.name != "Path" or alias.asname for alias in node.names)):
                 return False
         elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-            if node.id in _RECORD_MODULES | _RECORD_CALLS | helpers:
+            if node.id in _RECORD_MODULES | _RECORD_CALLS | helpers and id(node) not in lambda_bindings:
                 return False
         elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store):
             return False
         elif isinstance(node, ast.FunctionDef):
             if node.decorator_list or node.returns or any(arg.annotation for arg in node.args.args):
                 return False
-        elif isinstance(node, (ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+        elif isinstance(node, ast.Lambda):
+            if id(node) not in approved_lambdas:
+                return False
+        elif isinstance(node, (ast.AsyncFunctionDef, ast.ClassDef)):
             return False
         elif isinstance(node, ast.Attribute) and node.attr.startswith("__"):
             return False

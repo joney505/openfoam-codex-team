@@ -27,6 +27,41 @@ PY
 
 
 class ShellAuditTests(unittest.TestCase):
+    def test_hash_lambda_and_appended_commands_are_report_data(self):
+        record = """python3 -B - <<'PY'
+from pathlib import Path
+import hashlib,json,os
+root=Path.cwd();sha=lambda p:hashlib.sha256(Path(p).read_bytes()).hexdigest()
+assert os.environ['WM_PROJECT_VERSION']=='10'
+cmds=[{'command':'cd solvers/demo && wmake > logs/demo.log 2>&1','exit_code':0}]
+for opt in ['-help','--self-test']:
+    cmds.append({'command':'artifacts/demo/demoFoam '+opt,'exit_code':0})
+r={'hash':sha('artifact'),'commands':cmds}
+Path('report.json').write_text(json.dumps(r))
+PY
+"""
+        for wrapped in (False, True):
+            with self.subTest(wrapped=wrapped), tempfile.TemporaryDirectory() as temp:
+                command = shlex.join(['/bin/bash', '-lc', record]) if wrapped else record
+                checked = self.check_policy(Path(temp), command, True)
+                self.assertEqual(checked['status'], 'solver_not_required', checked['details'])
+                value = empty_result('need_analysis', '候选待审查')
+                self.assertEqual(record_build_attempt(Path(temp)/'localSolver', Path(temp),
+                    'task', value, [command]), '')
+                self.assertEqual(self.check_policy(Path(temp), command + '\nsudo wmake', True)['status'], 'blocked')
+
+    def test_unknown_or_rebound_lambda_remains_audited(self):
+        for body in (
+            "import os\nsha=lambda p:os.system(p)\nsha('git push origin main')",
+            "import hashlib\nfrom pathlib import Path\nsha=lambda p:hashlib.sha256(Path(p).read_bytes()).hexdigest()\nimport os\nsha=os.system\nsha('git push origin main')",
+            "from pathlib import Path\nimport hashlib,os\nsha=lambda p=os.system('git push origin main'):hashlib.sha256(Path(p).read_bytes()).hexdigest()",
+            "from pathlib import Path\nimport hashlib,os\nsha=lambda p:hashlib.sha256(Path(p).read_bytes()).hexdigest()\nexec('git push origin main')",
+        ):
+            command = "python3 -B - <<'PY'\n" + body + "\nPY\n"
+            with self.subTest(body=body), tempfile.TemporaryDirectory() as temp:
+                self.assertIn('git push', shell_audit_text(command))
+                self.assertEqual(self.check_policy(Path(temp), command, True)['status'], 'blocked')
+
     def test_hash_helper_and_metadata_collections_are_record_data(self):
         command = """python3 - <<'PY'
 from pathlib import Path
