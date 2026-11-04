@@ -26,6 +26,8 @@ Schema 没有 next_request 时，将上述人类需求写入 summary 和 evidenc
 所有面向人类的需求由编排器统一追加至 task/history.md；Agent 不得直接编辑该文件。
 交接状态必须与 next_request 一致，不能一边要求转交其他 Agent、一边返回完成/确认状态。
 acknowledged 仅供 reader 确认请求后返回人类，writer/coder/analyzer 不得用它代替 need_evidence。
+终态职责边界：writer/analyzer完成本次限定的核对、预处理或分析且没有新的可执行交接时，可以返回completed；必须写清仅本轮完成，列出未通过的整体验收项目，不改变production_ready、不启动计算、不为确认同一结论再次交接。blocked仅用于实际需要人类提供信息、作出决定或授权的情况，next_request必须写清具体回复及原因；不得一边写“人类无需回复”一边返回blocked。
+writer/coder/analyzer遇到确需修改工作流项目接口、权限策略或编排器实现的问题，使用maintenance_required，写明文件或接口、实际错误、影响、修复动作和通过标准；编排器记录为内部维护停止，不伪装成等待人类回复，也不声称已自动修复。该终态不授予角色修改项目代码或机器登记的权限。已完成核对不得通过writer与analyzer相互确认构成无新增工作的循环。
 明确交接使用：writer→reader 为 need_evidence，writer→analyzer 为 need_analysis，writer→coder 为 need_solver；
 coder→analyzer 为 need_analysis，coder/analyzer→reader 为 need_evidence，analyzer→writer 为 proposal_ready，runner→writer 为 need_writer、runner→analyzer 为 issue。
 coder完成文档补充、来源整理或既有数据预处理准备后，使用need_writer交给writer核对与编写算例处理脚本；该状态不要求新增产物，不改变当前已接入求解器。coder不得使用ready_for_run或直接交runner。runner只负责只读确认和托管运行，不能修改预处理脚本；需分析已有数据时由writer组织后交analyzer，不把预处理请求当成求解启动授权。

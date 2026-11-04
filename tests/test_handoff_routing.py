@@ -9,6 +9,73 @@ from openfoam_team.workflow import build_workflow, empty_result, normalize_hando
 
 
 class HandoffRoutingTests(unittest.TestCase):
+    def test_chinese_handoffs_enforce_same_boundary_as_role_ids(self):
+        for text, status in [
+            ('交算例配置负责人（writer）：准备配置', 'need_writer'),
+            ('交计算执行负责人（runner）：修改脚本', 'ready_for_run'),
+            ('交资料核查负责人（reader）：核验', 'need_writer'),
+        ]:
+            with self.subTest(text=text):
+                value = empty_result(status, '测试中文交接')
+                value['next_request'] = text
+                checked = normalize_handoff('coder', value)
+                self.assertEqual(checked.get('_handoff_repair', False), status != 'need_writer' or 'reader' in text)
+        value = empty_result('blocked', '需内部修正')
+        value['next_request'] = '人类：本轮无需回复或重复授权；本轮核对完成。'
+        self.assertTrue(normalize_handoff('writer', value)['_handoff_repair'])
+        value['next_request'] = '人类：请提供入口温度，单位K。'
+        self.assertNotIn('_handoff_repair', normalize_handoff('writer', value))
+
+    def test_terminal_boundaries_do_not_wait_for_human_or_run_solver(self):
+        from openfoam_team.agent_status import human_status, read_agent_status
+        for role, status, expected_phase in [
+            ('writer', 'completed', 'completed'),
+            ('analyzer', 'completed', 'completed'),
+            ('writer', 'maintenance_required', 'waiting_for_maintenance'),
+            ('coder', 'maintenance_required', 'waiting_for_maintenance'),
+            ('analyzer', 'maintenance_required', 'waiting_for_maintenance'),
+        ]:
+            with self.subTest(role=role, status=status), tempfile.TemporaryDirectory() as temp:
+                case = Path(temp)
+                initialize_case(case, [])
+                value = empty_result(status, '仅本轮核对完成，production_ready=false')
+                value['next_request'] = '项目维护：需要受支持的引用更新接口。' if status == 'maintenance_required' else '人类：无需回复，本轮核对完成；整体物理验收未完成。'
+                backend = Mock()
+                backend.invoke.return_value = value
+                state = self.state(case, enabled=False)
+                state.update(cycle=state['max_cycles'] - 1)
+                with patch('openfoam_team.workflow.queue_and_spawn') as launch:
+                    final = build_workflow(backend, entry_point=role).invoke(state)
+                backend.invoke.assert_called_once()
+                launch.assert_not_called()
+                self.assertTrue(final['finished'])
+                self.assertEqual(final['last_status'], status)
+                self.assertEqual(read_agent_status(case)['phase'], expected_phase)
+                text = human_status(case)
+                self.assertNotIn('正在等待人类处理', text)
+                if status == 'maintenance_required':
+                    self.assertIn('当前不会自动继续', text)
+
+    def test_no_reply_blocked_is_repaired_without_repeating_analysis(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            invalid = empty_result('blocked', '本轮核对已完成')
+            invalid['next_request'] = '人类：本轮无需回复；现有数据不足，不再重复分析。'
+            valid = empty_result('completed', '仅本轮核对完成，仍不具备生产准入')
+            valid['next_request'] = '人类：本轮无需回复，结果供查阅。'
+            backend = Mock()
+            backend.invoke.side_effect = [invalid, valid]
+            final = build_workflow(backend).invoke(self.state(case, enabled=False))
+            self.assertEqual([c.args[0] for c in backend.invoke.call_args_list], ['writer', 'writer'])
+            self.assertEqual(final['last_status'], 'completed')
+
+    def test_terminal_status_cannot_carry_execution_request(self):
+        for status in ('completed', 'maintenance_required'):
+            value = empty_result(status, '错误的结束请求')
+            value['run_command'] = 'bash run_case.sh'
+            self.assertTrue(normalize_handoff('writer', value)['_handoff_repair'])
+
     def test_coder_document_handoff_and_invalid_output_recovery(self):
         for invalid_count, budget in [(0, 5), (1, 5), (3, 5), (1, 1)]:
             with self.subTest(invalid_count=invalid_count, budget=budget), tempfile.TemporaryDirectory() as temp:

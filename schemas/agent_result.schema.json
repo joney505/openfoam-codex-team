@@ -15,6 +15,7 @@
         "need_writer",
         "need_evidence",
         "completed",
+        "maintenance_required",
         "issue",
         "launch_requested",
         "proposal_ready",

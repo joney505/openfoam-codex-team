@@ -446,13 +446,13 @@ def empty_result(status: str, summary: str) -> Dict[str, Any]:
 # One source of truth for role/status routing; terminal statuses are explicit too.
 ROLE_ROUTES = {
     "writer": {"ready_for_run": "runner", "need_analysis": "analyzer", "need_solver": "coder",
-               "need_evidence": "reader", "blocked": "human"},
+               "need_evidence": "reader", "completed": "human", "maintenance_required": "maintenance", "blocked": "human"},
     "coder": {"solver_ready": "writer", "solver_not_required": "writer", "need_writer": "writer", "need_analysis": "analyzer", "need_evidence": "reader",
-              "blocked": "human", "compile_authorization_required": "human"},
+              "maintenance_required": "maintenance", "blocked": "human", "compile_authorization_required": "human"},
     "runner": {"launch_requested": "watcher", "completed": "human", "issue": "analyzer",
                "need_writer": "writer", "blocked": "human"},
     "analyzer": {"proposal_ready": "writer", "need_evidence": "reader", "validated": "human",
-                 "blocked": "human"},
+                 "completed": "human", "maintenance_required": "maintenance", "blocked": "human"},
     "reader": {"evidence_ready": "writer", "insufficient": "writer", "acknowledged": "human",
                "blocked": "human"},
 }
@@ -463,7 +463,8 @@ def _explicit_handoff(request: str) -> str:
     match = re.match(
         r"^\s*(?:编排器\s*[：:]\s*)?(?:请\s*)?"
         r"(?:将(?:本请求|本任务|该请求|此请求)\s*)?"
-        r"(?:转交|交给|转给|提交至|提交给|提交|交由|调用|返回)\s*"
+        r"(?:转交|交给|转给|提交至|提交给|提交|交由|调用|返回|交)\s*"
+        r"(?:(?:算例配置负责人|求解器开发负责人|计算执行负责人|结果分析负责人|资料核查负责人)\s*[（(]\s*)?"
         r"(reader|writer|coder|runner|analyzer)\b", request, re.IGNORECASE,
     )
     return match.group(1).lower() if match else ""
@@ -502,8 +503,13 @@ def normalize_handoff(
                 f"按角色约定改为 {matching[0]}，执行交接。"
             ]
             return result
-    if status not in routes or (target and status not in {"blocked", "issue", "compile_authorization_required"}
-                                and routes[status] != target):
+    no_human_action = bool(re.search(
+        r"(?:^|\n)\s*(?:人类(?:待办|操作)?[：:]\s*(?:本轮)?(?:无需|无须|不需要)(?:回复|操作|处理)|人类待办[：:]\s*无[。；;\s])",
+        request,
+    ))
+    invalid_terminal = status in {"completed", "maintenance_required"} and role in {"writer", "coder", "analyzer"} and bool(result.get("run_command"))
+    if (status not in routes or (target and routes.get(status) != target)
+            or (status == "blocked" and no_human_action) or invalid_terminal):
         blocked = empty_result("blocked", f"{role} 返回的状态与交接对象不一致，不能静默结束任务。")
         blocked["details"] = list(result.get("details") or []) + [
                               f"原始工作结果：{result.get('summary', '')}",
@@ -512,6 +518,9 @@ def normalize_handoff(
                               "修正责任：返回结果的 Agent 应使用与交接对象匹配的状态；编排器不根据正文推定生产运行授权。"]
         blocked["next_request"] = (
             f"交 {role}：修正本轮状态与交接对象，允许状态为{', '.join(routes)}。"
+            "blocked仅用于确需人类补充信息、决策或授权，必须列出具体所需回复。"
+            "本轮核对已完成且无新操作时writer/analyzer使用completed，写清范围和剩余限制，不能冒称整体验收。"
+            "仅需项目接口或编排器维护时使用maintenance_required，明确故障对象、影响及通过标准，不要求人类提交重试。"
             "coder完成文档、来源或既有数据处理准备后使用need_writer交writer，"
             "由writer准备处理脚本或组织分析；不得直接交runner，也不得用ready_for_run代替。"
             "保留已完成工作，不重复编译或计算。原交接请求：" + request
@@ -1222,14 +1231,14 @@ def build_workflow(
         if role == "analyzer" and state.get("last_status") == "compute_stopped":
             destination = "human"
             result["next_request"] = "计算由人类停止；分析后等待新任务，不自动修改或重启。"
-        if cycle >= state["max_cycles"] and destination not in {"watcher", "human"}:
+        if cycle >= state["max_cycles"] and destination not in {"watcher", "human", "maintenance"}:
             destination = "human"
             if result["status"] == "need_writer":
                 result["details"] = list(result["details"]) + [
                     f"原接力请求：{result['next_request']}"
                 ]
                 result["status"] = "blocked"
-                result["summary"] = "runner 请求 writer 修复，但已达到最大接力循环次数。"
+                result["summary"] = f"{role} 请求 writer 继续处理，但已达到最大接力循环次数。"
                 result["next_request"] = "检查重复出现的配置问题后重新提交任务。"
             else:
                 original_status = result["status"]
@@ -1277,7 +1286,7 @@ def build_workflow(
             },
         )
         append_history(case_dir, role, result, destination=destination)
-        finished = destination in {"human", "watcher"} or cycle >= state["max_cycles"]
+        finished = destination in {"human", "watcher", "maintenance"} or cycle >= state["max_cycles"]
         if destination == "watcher":
             write_agent_status(
                 case_dir,
@@ -1287,6 +1296,13 @@ def build_workflow(
                 previous_agent=role,
                 next_agent="analyzer",
                 waiting_for="OpenFOAM 计算结束、中断或超时",
+                summary=result["summary"],
+            )
+        elif destination == "maintenance":
+            write_agent_status(
+                case_dir, task_id=state["task_id"], run_id=run_id,
+                phase="waiting_for_maintenance", previous_agent=role,
+                next_agent="maintenance", waiting_for="项目维护修复内部接口或编排问题",
                 summary=result["summary"],
             )
         elif destination == "human":
