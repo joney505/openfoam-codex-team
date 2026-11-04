@@ -9,6 +9,38 @@ from openfoam_team.workflow import build_workflow, empty_result, normalize_hando
 
 
 class HandoffRoutingTests(unittest.TestCase):
+    def test_coder_document_handoff_and_invalid_output_recovery(self):
+        for invalid_count, budget in [(0, 5), (1, 5), (3, 5), (1, 1)]:
+            with self.subTest(invalid_count=invalid_count, budget=budget), tempfile.TemporaryDirectory() as temp:
+                case = Path(temp)
+                initialize_case(case, [])
+                roles = []
+                def invoke(role, case_dir, prompt):
+                    roles.append(role)
+                    if role == 'writer':
+                        return empty_result('blocked', '在writer停止，不启动计算')
+                    invalid = roles.count('coder') <= invalid_count
+                    value = empty_result('ready_for_run' if invalid else 'need_writer', '技术说明补充完成')
+                    value['next_request'] = '交计算执行负责人（runner）：处理已有数据' if invalid else '请转交 writer，准备已有数据处理。'
+                    value['details'] = ['已完成说明，无需重编译']
+                    return value
+                backend = Mock()
+                backend.invoke.side_effect = invoke
+                state = self.state(case, enabled=False)
+                state.update(max_cycles=budget, solver_artifact_id='accepted-v6')
+                with patch('openfoam_team.workflow.queue_and_spawn') as launch:
+                    final = build_workflow(backend, entry_point='coder').invoke(state)
+                launch.assert_not_called()
+                self.assertEqual(final['solver_artifact_id'], 'accepted-v6')
+                if invalid_count < 3 and budget > invalid_count:
+                    self.assertEqual(roles, ['coder'] * (invalid_count + 1) + ['writer'])
+                else:
+                    self.assertEqual(roles, ['coder'] * min(3, budget))
+                events = [json.loads(s) for s in (case/'task/events.jsonl').read_text().splitlines()]
+                self.assertTrue(all('_handoff_repair' not in e for e in events))
+                if invalid_count:
+                    self.assertIn('已完成说明', str(events[0]['details']))
+
     def test_compile_retry_respects_authorization_and_call_budget(self):
         for authorized, resolves, expected_roles, expected_status in [
             (False, False, ['coder'], 'compile_authorization_required'),

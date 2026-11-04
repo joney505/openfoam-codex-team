@@ -69,6 +69,7 @@ class WorkflowState(TypedDict):
     reader_requester: str
     reader_calls: int
     reader_output_repairs: int
+    handoff_repairs: int
     reader_parsed_files: list[str]
 
 
@@ -446,7 +447,7 @@ def empty_result(status: str, summary: str) -> Dict[str, Any]:
 ROLE_ROUTES = {
     "writer": {"ready_for_run": "runner", "need_analysis": "analyzer", "need_solver": "coder",
                "need_evidence": "reader", "blocked": "human"},
-    "coder": {"solver_ready": "writer", "solver_not_required": "writer", "need_analysis": "analyzer", "need_evidence": "reader",
+    "coder": {"solver_ready": "writer", "solver_not_required": "writer", "need_writer": "writer", "need_analysis": "analyzer", "need_evidence": "reader",
               "blocked": "human", "compile_authorization_required": "human"},
     "runner": {"launch_requested": "watcher", "completed": "human", "issue": "analyzer",
                "need_writer": "writer", "blocked": "human"},
@@ -504,10 +505,21 @@ def normalize_handoff(
     if status not in routes or (target and status not in {"blocked", "issue", "compile_authorization_required"}
                                 and routes[status] != target):
         blocked = empty_result("blocked", f"{role} 返回的状态与交接对象不一致，不能静默结束任务。")
-        blocked["details"] = [f"问题对象：{role}.status={status}；next_request={request}",
+        blocked["details"] = list(result.get("details") or []) + [
+                              f"原始工作结果：{result.get('summary', '')}",
+                              f"问题对象：{role}.status={status}；next_request={request}",
                               f"该角色允许的状态：{', '.join(routes)}。",
                               "修正责任：返回结果的 Agent 应使用与交接对象匹配的状态；编排器不根据正文推定生产运行授权。"]
-        blocked["next_request"] = f"请按原任务重新调用 {role}，修正状态与交接对象的一致性；无需人类编辑机器 JSON。"
+        blocked["next_request"] = (
+            f"交 {role}：修正本轮状态与交接对象，允许状态为{', '.join(routes)}。"
+            "coder完成文档、来源或既有数据处理准备后使用need_writer交writer，"
+            "由writer准备处理脚本或组织分析；不得直接交runner，也不得用ready_for_run代替。"
+            "保留已完成工作，不重复编译或计算。原交接请求：" + request
+        )
+        for key in ("commands", "files_changed", "log_files", "_trace_commands"):
+            if key in result:
+                blocked[key] = result[key]
+        blocked["_handoff_repair"] = True
         return blocked
     return result
 
@@ -799,6 +811,8 @@ def build_workflow(
             load_performance_report(config),
         )
         prompt += f"\n当前工作流已接入的 artifact ID（不代表人类固定版本）：{state.get('solver_artifact_id', '')}。\n"
+        if state.get("handoff_repairs", 0):
+            prompt += "\n上一轮交接校验失败：请根据最新机器事件中的允许状态及原交接请求修正输出，复用已完成工作，不重复编译或运行。\n"
         if role == "reader" and state.get("reader_output_repairs", 0):
             prompt += (
                 "\n这是上一轮输出校验失败后的自动修正。请依据最新机器事件中的失败条目、原始输出和失败原因修正引用。"
@@ -1039,7 +1053,7 @@ def build_workflow(
         if role == "reader":
             if mineru_details:
                 result.setdefault("details", []).extend(mineru_details)
-            result = enforce_reader_result(
+            result = result if result.get("_handoff_repair") else enforce_reader_result(
                 case_dir,
                 result,
                 state.get("reader_request", ""),
@@ -1137,6 +1151,21 @@ def build_workflow(
             )
         else:
             destination = _destination(role, result["status"])
+        handoff_repair = result.pop("_handoff_repair", False)
+        handoff_repairs = state.get("handoff_repairs", 0) if state.get("last_agent") == role else 0
+        if handoff_repair:
+            role_calls = coder_calls if role == "coder" else reader_calls if role == "reader" else 0
+            if handoff_repairs < 2 and role_calls < state["max_cycles"] and cycle < state["max_cycles"]:
+                destination = role
+                handoff_repairs += 1
+                result["details"].append(f"人类待办：无。自动返回{role}修正交接，第{handoff_repairs}/2次。")
+            else:
+                result["next_request"] = (
+                    "自动交接修正次数或任务预算已达到上限，请人类决定继续排查或暂停；无需编辑机器JSON。\n"
+                    + result["next_request"]
+                )
+        else:
+            handoff_repairs = 0
         reader_repair = result.pop("_reader_output_repair", False)
         reader_output_repairs = state.get("reader_output_repairs", 0)
         if role == "reader":
@@ -1304,6 +1333,7 @@ def build_workflow(
             ),
             "reader_calls": reader_calls,
             "reader_output_repairs": reader_output_repairs,
+            "handoff_repairs": handoff_repairs,
             "reader_parsed_files": parsed_files,
             "reader_request": (
                 result.get("next_request", "")
@@ -1353,11 +1383,11 @@ def build_workflow(
     graph.add_node("reader", reader)
     graph.add_edge(START, entry_point)
     graph.add_conditional_edges(
-        "writer", after_role, ["coder", "runner", "analyzer", "reader", END]
+        "writer", after_role, ["writer", "coder", "runner", "analyzer", "reader", END]
     )
     graph.add_conditional_edges("coder", after_role, ["coder", "writer", "analyzer", "reader", END])
-    graph.add_conditional_edges("runner", after_role, ["writer", "analyzer", END])
-    graph.add_conditional_edges("analyzer", after_role, ["writer", "reader", END])
+    graph.add_conditional_edges("runner", after_role, ["runner", "writer", "analyzer", END])
+    graph.add_conditional_edges("analyzer", after_role, ["analyzer", "writer", "reader", END])
     graph.add_conditional_edges(
         "reader", after_role, ["reader", "writer", "coder", "analyzer", END]
     )

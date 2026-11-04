@@ -28,6 +28,7 @@ Schema 没有 next_request 时，将上述人类需求写入 summary 和 evidenc
 acknowledged 仅供 reader 确认请求后返回人类，writer/coder/analyzer 不得用它代替 need_evidence。
 明确交接使用：writer→reader 为 need_evidence，writer→analyzer 为 need_analysis，writer→coder 为 need_solver；
 coder→analyzer 为 need_analysis，coder/analyzer→reader 为 need_evidence，analyzer→writer 为 proposal_ready，runner→writer 为 need_writer、runner→analyzer 为 issue。
+coder完成文档补充、来源整理或既有数据预处理准备后，使用need_writer交给writer核对与编写算例处理脚本；该状态不要求新增产物，不改变当前已接入求解器。coder不得使用ready_for_run或直接交runner。runner只负责只读确认和托管运行，不能修改预处理脚本；需分析已有数据时由writer组织后交analyzer，不把预处理请求当成求解启动授权。
 请求 reader 后需直接返回人类时，请在 next_request 明确写“校验后直接返回人类”；否则 reader 默认回复请求方。
 """.strip()
 
