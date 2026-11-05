@@ -105,6 +105,52 @@ def verify_artifact(root: Path, artifact_id: str) -> dict[str, Any]:
     return record
 
 
+def add_artifact_references(
+    root: Path, artifact_id: str, expected_sha256: str, references: list[str]
+) -> dict[str, Any]:
+    """Append local documentation links without changing identity or validation."""
+    initialize_solver_library(root)
+    root = root.resolve()
+    if not references:
+        raise ValueError("at least one documentation reference is required")
+    additions = []
+    for value in references:
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("documentation reference must be a nonempty path")
+        relative = Path(value)
+        if relative.is_absolute() or ".." in relative.parts or not relative.parts or relative.parts[0] != "docs":
+            raise ValueError("new documentation reference must be relative under docs/")
+        path = root / relative
+        if not path.is_file() or not path.resolve().is_relative_to(root / "docs"):
+            raise ValueError("documentation reference is missing or outside docs/")
+        additions.append(relative.as_posix())
+    with (root / ".locks" / "registry.lock").open("a+") as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        previous = verify_artifact(root, artifact_id)
+        if previous["artifact_sha256"] != expected_sha256:
+            raise ArtifactIdentityConflict("reference update expected hash does not match registered artifact")
+        merged = list(dict.fromkeys([*previous["references"], *additions]))
+        record = {**previous, "references": merged}
+        # Keep identity, applicability and validation exactly as registered.
+        if merged != previous["references"]:
+            _atomic_json(root / "registry" / "solvers" / f"{artifact_id}.json", record)
+        # Refresh derived views even on an idempotent retry.
+        _write_human_doc(root, record)
+        _write_index(root)
+        if merged != previous["references"]:
+            event = {
+                "schema": "openfoam-artifact-reference-update/v1",
+                "artifact_id": artifact_id, "artifact_sha256": expected_sha256,
+                "added_references": [item for item in merged if item not in previous["references"]],
+                "updated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+            }
+            with (root / "registry" / "events.jsonl").open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(event, ensure_ascii=False) + "\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+        return record
+
+
 def register_solver_result(root: Path, result: dict[str, Any]) -> str:
     manifest = result.get("solver_manifest")
     if result.get("status") not in {"solver_ready", "need_analysis"}:

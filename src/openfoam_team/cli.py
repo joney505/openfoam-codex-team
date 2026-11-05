@@ -22,6 +22,11 @@ MB_BYTES = 1024 * 1024
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(prog="openfoam-team")
     commands = result.add_subparsers(dest="command", required=True)
+    references = commands.add_parser("solver-add-references", help="append existing local docs without changing artifact identity")
+    references.add_argument("--case", required=True, type=Path)
+    references.add_argument("--artifact-id", required=True)
+    references.add_argument("--expected-sha256", required=True)
+    references.add_argument("--reference", action="append", required=True)
     init = commands.add_parser("init", help="initialize task/ and log/ in a case")
     init.add_argument("--case", required=True, type=Path)
     init.add_argument(
@@ -292,6 +297,14 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     from .watcher import recover_active, request_stop
     from .workflow import check_case_script_contracts, submit
     from .validation import preflight
+    if args.command == "solver-add-references":
+        from .solver_registry import add_artifact_references
+        record = add_artifact_references(
+            Path(load_config(args.case)["solver_library"]), args.artifact_id,
+            args.expected_sha256, args.reference,
+        )
+        print(json.dumps({"artifact_id": record["artifact_id"], "references": record["references"]}, ensure_ascii=False, indent=2))
+        return 0
     if args.command == "init":
         for item in [
             args.run_script,

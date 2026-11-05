@@ -113,6 +113,8 @@ PERFORMANCE_REPORT_DIR="/absolute/path/to/cpu_openfoam_benchmark/results"
 ### 交接和终态边界
 
 角色状态与下一执行者必须一致，中文职责名称与英文角色ID使用相同检查。
+`completed`不能携带`pending_actions`：原任务仍有待执行工作时必须继续交接，
+不能以局部核对完成结束主任务。状态页的提交结束不代表算例整体完成。
 writer/analyzer完成本轮限定的核对、预处理或分析后可用 `completed` 结束；这不代表
 整体物理验收通过，也不改变生产准入。不得为了再次确认同一结论循环交接。
 需要修改工作流接口、权限策略或编排器时，用 `maintenance_required` 停在项目内部维护，
@@ -140,6 +142,17 @@ CASE_COLLECTION_DIR/localSolver/
 
 编译默认关闭，必须按任务明确授权。工作流禁止修改 OpenFOAM 安装源码，并禁止把本地求解器
 源码或产物上传到远程仓库。
+
+既有产物的文档引用可由coder通过受支持接口追加，无需重新编译：
+
+```bash
+openfoam-team solver-add-references --case /path/to/case \
+  --artifact-id example-v1 --expected-sha256 <登记的SHA256> \
+  --reference docs/models/example-v1.md
+```
+
+该命令验证产物哈希及环境，只追加共享`docs/`内存在的文件，保留原引用、
+身份、适用范围及验收状态，刷新登记摘要并记录引用更新事件。
 
 ### 求解器验收后的整理与隔离
 

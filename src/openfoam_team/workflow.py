@@ -507,12 +507,14 @@ def normalize_handoff(
         r"(?:^|\n)\s*(?:人类(?:待办|操作)?[：:]\s*(?:本轮)?(?:无需|无须|不需要)(?:回复|操作|处理)|人类待办[：:]\s*无[。；;\s])",
         request,
     ))
+    unfinished_actions = status == "completed" and role in {"writer", "analyzer"} and bool(result.get("pending_actions"))
     invalid_terminal = status in {"completed", "maintenance_required"} and role in {"writer", "coder", "analyzer"} and bool(result.get("run_command"))
     if (status not in routes or (target and routes.get(status) != target)
-            or (status == "blocked" and no_human_action) or invalid_terminal):
+            or (status == "blocked" and no_human_action) or invalid_terminal or unfinished_actions):
         blocked = empty_result("blocked", f"{role} 返回的状态与交接对象不一致，不能静默结束任务。")
         blocked["details"] = list(result.get("details") or []) + [
                               f"原始工作结果：{result.get('summary', '')}",
+                              *[f"原待办内容：{item}" for item in result.get("pending_actions", [])],
                               f"问题对象：{role}.status={status}；next_request={request}",
                               f"该角色允许的状态：{', '.join(routes)}。",
                               "修正责任：返回结果的 Agent 应使用与交接对象匹配的状态；编排器不根据正文推定生产运行授权。"]
@@ -520,6 +522,7 @@ def normalize_handoff(
             f"交 {role}：修正本轮状态与交接对象，允许状态为{', '.join(routes)}。"
             "blocked仅用于确需人类补充信息、决策或授权，必须列出具体所需回复。"
             "本轮核对已完成且无新操作时writer/analyzer使用completed，写清范围和剩余限制，不能冒称整体验收。"
+            "completed不得携带pending_actions；原任务范围内还有可执行待办时必须继续合法角色交接，不能把剩余工作推到以后。"
             "仅需项目接口或编排器维护时使用maintenance_required，明确故障对象、影响及通过标准，不要求人类提交重试。"
             "coder完成文档、来源或既有数据处理准备后使用need_writer交writer，"
             "由writer准备处理脚本或组织分析；不得直接交runner，也不得用ready_for_run代替。"

@@ -23,7 +23,7 @@ PHASE_LABELS = {
     "waiting_for_run": "正在等待 OpenFOAM 计算",
     "waiting_for_human": "正在等待人类处理",
     "waiting_for_maintenance": "工作流因项目内部维护问题停止",
-    "completed": "本轮工作流已完成",
+    "completed": "本次提交已结束（不代表算例整体完成）",
     "failed": "工作流异常",
 }
 

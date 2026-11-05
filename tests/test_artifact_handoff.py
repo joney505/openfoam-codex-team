@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from openfoam_team.solver_registry import register_solver_result, ArtifactIdentityConflict
+from openfoam_team.solver_registry import register_solver_result, ArtifactIdentityConflict, add_artifact_references
 from openfoam_team.storage import initialize_case, load_config
 from openfoam_team.workflow import build_workflow, empty_result
 
@@ -15,6 +15,34 @@ IDENTITY = dict(WM_PROJECT='OpenFOAM', WM_PROJECT_VERSION='10',
 
 
 class ArtifactHandoffTests(unittest.TestCase):
+    @patch.dict(os.environ, IDENTITY)
+    def test_reference_updates_preserve_identity_validation_and_existing_links(self):
+        with tempfile.TemporaryDirectory() as temp:
+            _, root, _, before = self.prepare(Path(temp))
+            (root/'artifacts/demo-v1/libDemo.so').write_bytes(b'\x7fELFold')
+            original = json.loads(before)
+            doc = root/'docs/models/demo.md'
+            doc.parent.mkdir()
+            doc.write_text('控制方程与来源')
+            updated = add_artifact_references(root, 'demo-v1', original['artifact_sha256'], ['docs/models/demo.md'])
+            self.assertEqual(updated['references'], ['test', 'docs/models/demo.md'])
+            self.assertEqual({k:v for k,v in updated.items() if k != 'references'},
+                             {k:v for k,v in original.items() if k != 'references'})
+            log_before = (root/'registry/events.jsonl').read_bytes()
+            self.assertEqual(add_artifact_references(root, 'demo-v1', original['artifact_sha256'], ['docs/models/demo.md']), updated)
+            self.assertEqual((root/'registry/events.jsonl').read_bytes(), log_before)
+            self.assertIn('docs/models/demo.md', (root/'docs/solvers/demo-v1.md').read_text())
+            for references, digest in [(['../outside.md'], original['artifact_sha256']),
+                                       (['docs/missing.md'], original['artifact_sha256']),
+                                       (['docs/models/demo.md'], '0'*64)]:
+                with self.subTest(references=references, digest=digest):
+                    with self.assertRaises(ValueError):
+                        add_artifact_references(root, 'demo-v1', digest, references)
+            self.assertEqual(json.loads((root/'registry/solvers/demo-v1.json').read_text()), updated)
+            (root/'artifacts/demo-v1/libDemo.so').write_bytes(b'changed')
+            with self.assertRaises(ValueError):
+                add_artifact_references(root, 'demo-v1', original['artifact_sha256'], ['docs/models/demo.md'])
+
     def prepare(self, collection):
         case = collection/'case'
         case.mkdir()

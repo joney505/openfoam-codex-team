@@ -1643,7 +1643,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(live["previous_agent"], "runner")
             display = human_status(case)
             self.assertIn("当前 Agent：无", display)
-            self.assertIn("本轮工作流已完成", display)
+            self.assertIn("本次提交已结束（不代表算例整体完成）", display)
             history = (case / "task" / "history.md").read_text()
             self.assertRegex(history, r"## .* writer\n### case ready")
             self.assertRegex(history, r"## .* runner\n### run complete")
