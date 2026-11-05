@@ -9,21 +9,17 @@ from openfoam_team.workflow import build_workflow, empty_result, normalize_hando
 
 
 class HandoffRoutingTests(unittest.TestCase):
-    def test_completed_with_pending_work_is_returned_for_continuation(self):
+    def test_completed_can_preserve_future_suggestions_without_forced_retry(self):
         with tempfile.TemporaryDirectory() as temp:
             case = Path(temp)
             initialize_case(case, [])
             premature = empty_result('completed', '局部核对完成，但主任务未完成')
             premature['pending_actions'] = ['writer：继续下一项验收']
-            continued = empty_result('need_analysis', '进入下一项验收分析')
-            continued['next_request'] = '交结果分析负责人（analyzer）：分析剩余验收缺项并给可执行方案。'
-            stopped = empty_result('blocked', '确需人类决定物理输入')
-            stopped['next_request'] = '人类：请提供入口温度，单位K。'
             backend = Mock()
-            backend.invoke.side_effect = [premature, continued, stopped]
+            backend.invoke.return_value = premature
             with patch('openfoam_team.workflow.queue_and_spawn') as launch:
                 build_workflow(backend).invoke(self.state(case, enabled=False))
-            self.assertEqual([c.args[0] for c in backend.invoke.call_args_list], ['writer', 'writer', 'analyzer'])
+            backend.invoke.assert_called_once()
             launch.assert_not_called()
 
     def test_chinese_handoffs_enforce_same_boundary_as_role_ids(self):

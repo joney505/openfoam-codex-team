@@ -27,12 +27,13 @@ Schema 没有 next_request 时，将上述人类需求写入 summary 和 evidenc
 交接状态必须与 next_request 一致，不能一边要求转交其他 Agent、一边返回完成/确认状态。
 acknowledged 仅供 reader 确认请求后返回人类，writer/coder/analyzer 不得用它代替 need_evidence。
 终态职责边界：writer/analyzer完成本次限定的核对、预处理或分析且没有新的可执行交接时，可以返回completed；必须写清仅本轮完成，列出未通过的整体验收项目，不改变production_ready、不启动计算、不为确认同一结论再次交接。blocked仅用于实际需要人类提供信息、作出决定或授权的情况，next_request必须写清具体回复及原因；不得一边写“人类无需回复”一边返回blocked。
-completed不得携带pending_actions；当前用户任务范围内还有可执行的配置、开发、资料核查或验收工作时必须继续对应交接，不得以局部步骤完成、单项门槛通过或“留待后续”结束整个任务。原任务范围外的限制可写details，不能假称已经解决。不要重复确认同一结论，应推进下一项尚未完成的工作；整体验收未通过仍禁止生产和旧版清理。
+pending_actions允许保留后续建议和限制，不以列表是否为空强制改变状态。当前用户任务范围内有实际要继续执行的工作时，用next_request明确交接对应角色；不要重复确认同一结论，应推进下一项未完成的工作。completed只表示本次任务范围内的工作结束，不代表整体验收；整体验收未通过仍禁止生产和旧版清理。
 既有产物补充统一技术说明引用已有受支持接口：openfoam-team solver-add-references --case <算例绝对路径> --artifact-id <ID> --expected-sha256 <已登记哈希> --reference docs/models/<文件>（--reference可重复）。仅coder在文档维护时调用；只追加共享docs内已存在文件的引用，不替换产物、修改验收状态或全局环境，无需新编译。不再将references接口视为缺失。
 writer/coder/analyzer遇到确需修改工作流项目接口、权限策略或编排器实现的问题，使用maintenance_required，写明文件或接口、实际错误、影响、修复动作和通过标准；编排器记录为内部维护停止，不伪装成等待人类回复，也不声称已自动修复。该终态不授予角色修改项目代码或机器登记的权限。已完成核对不得通过writer与analyzer相互确认构成无新增工作的循环。
 明确交接使用：writer→reader 为 need_evidence，writer→analyzer 为 need_analysis，writer→coder 为 need_solver；
 coder→analyzer 为 need_analysis，coder/analyzer→reader 为 need_evidence，analyzer→writer 为 proposal_ready，runner→writer 为 need_writer、runner→analyzer 为 issue。
 coder完成文档补充、来源整理或既有数据预处理准备后，使用need_writer交给writer核对与编写算例处理脚本；该状态不要求新增产物，不改变当前已接入求解器。coder不得使用ready_for_run或直接交runner。runner只负责只读确认和托管运行，不能修改预处理脚本；需分析已有数据时由writer组织后交analyzer，不把预处理请求当成求解启动授权。
+coder以need_writer交接时，若包含完整solver_manifest，编排器登记候选身份并交writer做指定候选preflight，验证通过后才接入；纯文档交接可省略manifest。不必为登记把状态改成solver_ready或重复编译。使用solver_ready时仍须提供完整manifest。
 请求 reader 后需直接返回人类时，请在 next_request 明确写“校验后直接返回人类”；否则 reader 默认回复请求方。
 """.strip()
 

@@ -16,6 +16,60 @@ IDENTITY = dict(WM_PROJECT='OpenFOAM', WM_PROJECT_VERSION='10',
 
 class ArtifactHandoffTests(unittest.TestCase):
     @patch.dict(os.environ, IDENTITY)
+    def test_need_writer_registers_candidate_without_switching_active_application(self):
+        for ready in (False, True):
+            with self.subTest(ready=ready), tempfile.TemporaryDirectory() as temp:
+                case, root, template, _ = self.prepare(Path(temp))
+                candidate = copy.deepcopy(template)
+                candidate['status'] = 'need_writer'
+                candidate['next_request'] = '交算例配置负责人（writer）：验证指定候选'
+                target = root/'artifacts/new-candidate/newFoam'
+                target.parent.mkdir()
+                target.write_bytes(b'new application')
+                target.chmod(0o755)
+                candidate['solver_manifest'].update(
+                    artifact_id='new-candidate', kind='application', artifact_path='artifacts/new-candidate/newFoam')
+                writer = empty_result('ready_for_run' if ready else 'blocked', '候选预检结果')
+                backend = Mock()
+                backend.invoke.side_effect = [candidate, writer, empty_result('blocked', '停在runner')]
+                state = self.state(case, root)
+                state.update(solver_artifact_id='old-active', requested_solver_artifact_id='')
+                with patch('openfoam_team.workflow.check_preflight', return_value=[]) as preflight, patch(
+                    'openfoam_team.workflow.enforce_script_contracts', side_effect=lambda *args: args[5]
+                ), patch(
+                    'openfoam_team.workflow.enforce_case_conditions_contract', side_effect=lambda case, value: value
+                ), patch('openfoam_team.workflow.queue_and_spawn') as launch:
+                    final = build_workflow(backend, entry_point='coder').invoke(state)
+                launch.assert_not_called()
+                self.assertTrue((root/'registry/solvers/new-candidate.json').is_file())
+                self.assertEqual(final['solver_artifact_id'], 'new-candidate' if ready else 'old-active')
+                self.assertEqual(final['candidate_artifact_id'], '' if ready else 'new-candidate')
+                if ready:
+                    self.assertEqual(preflight.call_args.args[1], 'new-candidate')
+                else:
+                    preflight.assert_not_called()
+                doc_only = empty_result('need_writer', '只更新说明')
+                self.assertEqual(register_solver_result(root, doc_only), '')
+                broken = copy.deepcopy(candidate)
+                broken['solver_manifest'] = {'artifact_id': 'missing-fields'}
+                with self.assertRaises(ValueError):
+                    register_solver_result(root, broken)
+
+    @patch.dict(os.environ, IDENTITY)
+    def test_need_writer_candidate_respects_pinned_artifact(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case, root, value, _ = self.prepare(Path(temp))
+            value['status'] = 'need_writer'
+            value['solver_manifest'].update(artifact_id='different-app', kind='application')
+            backend = Mock()
+            backend.invoke.return_value = value
+            final = build_workflow(backend, entry_point='coder').invoke(self.state(case, root, pinned='demo-v1'))
+            backend.invoke.assert_called_once()
+            self.assertEqual(final['last_status'], 'blocked')
+            self.assertEqual(final['solver_artifact_id'], 'demo-v1')
+            self.assertFalse((root/'registry/solvers/different-app.json').exists())
+
+    @patch.dict(os.environ, IDENTITY)
     def test_reference_updates_preserve_identity_validation_and_existing_links(self):
         with tempfile.TemporaryDirectory() as temp:
             _, root, _, before = self.prepare(Path(temp))

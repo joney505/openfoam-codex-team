@@ -153,11 +153,11 @@ def add_artifact_references(
 
 def register_solver_result(root: Path, result: dict[str, Any]) -> str:
     manifest = result.get("solver_manifest")
-    if result.get("status") not in {"solver_ready", "need_analysis"}:
+    if result.get("status") not in {"solver_ready", "need_analysis", "need_writer"}:
         return ""
     # A candidate can be identity-bound before scientific review, without
     # becoming the workflow's active artifact or gaining run authorization.
-    if result.get("status") == "need_analysis" and manifest is None:
+    if result.get("status") in {"need_analysis", "need_writer"} and manifest is None:
         return ""
     if not isinstance(manifest, dict):
         raise ValueError("coder solver_ready result must include solver_manifest")

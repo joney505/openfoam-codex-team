@@ -61,6 +61,7 @@ class WorkflowState(TypedDict):
     solver_library: str
     coder_mode: str
     solver_artifact_id: str
+    candidate_artifact_id: str
     requested_solver_artifact_id: str
     coder_calls: int
     reader_directories: list[str]
@@ -507,10 +508,9 @@ def normalize_handoff(
         r"(?:^|\n)\s*(?:人类(?:待办|操作)?[：:]\s*(?:本轮)?(?:无需|无须|不需要)(?:回复|操作|处理)|人类待办[：:]\s*无[。；;\s])",
         request,
     ))
-    unfinished_actions = status == "completed" and role in {"writer", "analyzer"} and bool(result.get("pending_actions"))
     invalid_terminal = status in {"completed", "maintenance_required"} and role in {"writer", "coder", "analyzer"} and bool(result.get("run_command"))
     if (status not in routes or (target and routes.get(status) != target)
-            or (status == "blocked" and no_human_action) or invalid_terminal or unfinished_actions):
+            or (status == "blocked" and no_human_action) or invalid_terminal):
         blocked = empty_result("blocked", f"{role} 返回的状态与交接对象不一致，不能静默结束任务。")
         blocked["details"] = list(result.get("details") or []) + [
                               f"原始工作结果：{result.get('summary', '')}",
@@ -522,7 +522,7 @@ def normalize_handoff(
             f"交 {role}：修正本轮状态与交接对象，允许状态为{', '.join(routes)}。"
             "blocked仅用于确需人类补充信息、决策或授权，必须列出具体所需回复。"
             "本轮核对已完成且无新操作时writer/analyzer使用completed，写清范围和剩余限制，不能冒称整体验收。"
-            "completed不得携带pending_actions；原任务范围内还有可执行待办时必须继续合法角色交接，不能把剩余工作推到以后。"
+            "待办可保留后续建议；本轮实际要继续执行的工作用next_request明确交接，不根据待办列表是否为空推定状态错误。"
             "仅需项目接口或编排器维护时使用maintenance_required，明确故障对象、影响及通过标准，不要求人类提交重试。"
             "coder完成文档、来源或既有数据处理准备后使用need_writer交writer，"
             "由writer准备处理脚本或组织分析；不得直接交runner，也不得用ready_for_run代替。"
@@ -758,6 +758,7 @@ def build_workflow(
         case_dir = Path(state["case_dir"])
         config = load_config(case_dir)
         active_artifact_id = state.get("solver_artifact_id", "")
+        candidate_artifact_id = state.get("candidate_artifact_id", "")
         parsed_files: list[str] = list(state.get("reader_parsed_files", []))
         reader_source_map: list[dict[str, str]] = []
         mineru_details: list[str] = []
@@ -823,6 +824,8 @@ def build_workflow(
             load_performance_report(config),
         )
         prompt += f"\n当前工作流已接入的 artifact ID（不代表人类固定版本）：{state.get('solver_artifact_id', '')}。\n"
+        if candidate_artifact_id:
+            prompt += f"\n本轮待验证候选产物：{candidate_artifact_id}。writer须用该ID执行preflight；验证通过且ready_for_run后才接入运行。\n"
         if state.get("handoff_repairs", 0):
             prompt += "\n上一轮交接校验失败：请根据最新机器事件中的允许状态及原交接请求修正输出，复用已完成工作，不重复编译或运行。\n"
         if role == "reader" and state.get("reader_output_repairs", 0):
@@ -966,11 +969,14 @@ def build_workflow(
                            if inputs_before.get(key) != after.get(key)}
                 condition_changes = [key for key in changed if key == "simulation_spec.json"
                                      or key.startswith(("0/", "0.orig/", "constant/", "system/"))]
-                failures = check_preflight(case_dir, state.get("solver_artifact_id", ""))
+                failures = check_preflight(case_dir, candidate_artifact_id or state.get("solver_artifact_id", ""))
                 if condition_changes and conditions_path.read_bytes() == conditions_before:
                     failures.append("实际工况输入已变化，但工况文档内容未更新。")
                 if failures:
                     result = empty_result("blocked", "生产准入失败：" + " ".join(failures))
+                elif candidate_artifact_id:
+                    active_artifact_id = candidate_artifact_id
+                    candidate_artifact_id = ""
         elif role == "coder":
             build_commands = list(result.get("commands") or []) + list(result.get("_trace_commands") or [])
             result = enforce_coder_policy(
@@ -995,7 +1001,7 @@ def build_workflow(
                     and verify_artifact(Path(config["solver_library"]), primary_id)["kind"] == "application"
                 )
                 if (
-                    result.get("status") in {"solver_ready", "need_analysis"}
+                    result.get("status") in {"solver_ready", "need_analysis", "need_writer"}
                     and manifest and selected_id
                     and manifest.get("artifact_id") != selected_id
                     and not supporting_library
@@ -1009,6 +1015,11 @@ def build_workflow(
                 )
                 if manifest_path:
                     result.setdefault("details", []).insert(0, f"共享求解器 manifest：{manifest_path}")
+                    if result.get("status") == "need_writer" and not supporting_library:
+                        candidate_artifact_id = manifest["artifact_id"]
+                        result.setdefault("details", []).append(
+                            "候选身份已登记，交writer验证；尚未接入运行，也未提升验收状态。"
+                        )
                     if result.get("status") == "solver_ready":
                         if supporting_library:
                             result.setdefault("details", []).append(
@@ -1347,9 +1358,11 @@ def build_workflow(
                 else state.get("approved_run_purpose", "production")
             ),
             "solver_artifact_id": (
-                active_artifact_id if role == "coder" and result.get("status") == "solver_ready"
+                active_artifact_id if (role == "coder" and result.get("status") == "solver_ready")
+                or (role == "writer" and result.get("status") == "ready_for_run")
                 else state.get("solver_artifact_id", "")
             ),
+            "candidate_artifact_id": candidate_artifact_id,
             "reader_calls": reader_calls,
             "reader_output_repairs": reader_output_repairs,
             "handoff_repairs": handoff_repairs,
