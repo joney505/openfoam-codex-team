@@ -76,6 +76,7 @@ class WorkflowState(TypedDict):
     suspended_tasks: list[dict[str, Any]]
     maintenance_calls: int
     refresh_runtime: bool
+    completion_repairs: int
     inherited_events: list[dict[str, Any]]
 
 
@@ -162,6 +163,8 @@ def resolve_entry_agent(
             if handoffs:
                 latest = handoffs[-1]
                 target = latest.get("to", "")
+                if target == "human" and latest.get("from") in {"writer", "coder", "analyzer"} and unfinished_completion(latest):
+                    return latest["from"], False, "unfinished_workflow_handoff"
                 if target == "runner":
                     return "writer", False, "unfinished_workflow_handoff"
                 if target == "reader" and reader_directories:
@@ -454,6 +457,7 @@ def empty_result(status: str, summary: str) -> Dict[str, Any]:
         "next_request": "",
         "run_command": "",
         "run_purpose": "production",
+        "task_outcome": "completed",
         "specific_request": "",
         "pending_actions": [],
         "timeout_seconds": 0,
@@ -555,6 +559,18 @@ def normalize_handoff(
         blocked["_handoff_repair"] = True
         return blocked
     return result
+
+
+def unfinished_completion(result: Dict[str, Any]) -> bool:
+    """Reject explicit unfinished current work, not future suggestions or scientific limits."""
+    if result.get("task_outcome") in {"pending", "waiting_external"}:
+        return True
+    text = str(result.get("summary", "")) + "\n" + str(result.get("next_request", ""))
+    # Deliberately exclude generic scientific acceptance / production limitations.
+    return bool(re.search(
+        r"(?:原任务|原页任务|当前任务|本次任务|获取任务|补证任务)(?:仍|保持|尚|还|并|实际|明确|未能|没有|\s|，|：)*未完成"
+        r"|(?:实际文件交付条件|文件交付条件|获取条件)(?:恢复|满足)后"
+        r"|(?:实际可检查原页|实际可读原页|原页材料|原页)(?:仍|尚|还|\s)*(?:未取得|未获取|未交付)", text))
 
 
 def clarify_reader_human_request(
@@ -1232,11 +1248,37 @@ def build_workflow(
             refresh_runtime = True
             result["details"].append(f"维护验证通过，交{destination}继续；原任务、候选身份及未完成目标均保留。")
         elif role != "maintenance" and suspended_tasks:
-            if suspended_tasks[-1]["agent"] == role and result["status"] not in {"blocked", "maintenance_required"}:
+            if suspended_tasks[-1]["agent"] == role and result["status"] not in {"blocked", "maintenance_required"} and not unfinished_completion(result):
                 suspended_tasks.pop()
             elif destination == "human" and result["status"] in {"completed", "validated"}:
                 destination = suspended_tasks[-1]["agent"]
                 result["details"].append(f"专项工作完成，返回{destination}继续保留的原任务。")
+        completion_repairs = state.get("completion_repairs", 0)
+        if role in {"writer", "coder", "analyzer"} and result["status"] in {"completed", "validated"} and unfinished_completion(result):
+            if not suspended_tasks or suspended_tasks[-1]["agent"] != role:
+                suspended_tasks.append(dict(agent=role, request=result.get("next_request", ""),
+                                            pending_actions=list(result.get("pending_actions") or []),
+                                            summary=result.get("summary", "")))
+            result["details"].append("原回报的局部完成不满足原任务完成条件，未完成目标已保留。")
+            original_request = result.get("next_request", "")
+            if completion_repairs < 2 and cycle < state["max_cycles"]:
+                completion_repairs += 1
+                destination = role
+                result["status"] = "in_progress"
+                result["next_request"] = (
+                    f"交 {role}：原目标尚未完成，请推进尚未执行的可行路径并明确下一执行角色。"
+                    "writer可在现有沙箱内下载公开资料；下载失败须区分执行环境网络限制与来源缺失。"
+                    "不得把一次获取尝试结束视为原任务完成；不要重复同一失败请求或重新编译。"
+                    "确实用尽可行获取路径时使用blocked，写清缺少的实际材料、来源、已尝试路径和需人类提供的具体文件；"
+                    "不能声称自动等待不存在的条件恢复。原后续要求：" + original_request)
+            else:
+                destination = "human"
+                result["status"] = "blocked"
+                result["next_request"] = (
+                    "人类：当前资料获取或原目标在两次自动续接后仍未完成，请提供下述实际缺失材料，"
+                    "或决定暂停此目标。原目标与候选身份仍保留，不能作为完成结案。具体对象与已知限制：\n" + original_request)
+        elif role != "maintenance" and result["status"] not in {"blocked", "maintenance_required"}:
+            completion_repairs = 0
         handoff_repair = result.pop("_handoff_repair", False)
         handoff_repairs = state.get("handoff_repairs", 0) if state.get("last_agent") == role else 0
         if handoff_repair:
@@ -1421,6 +1463,7 @@ def build_workflow(
             "candidate_artifact_id": candidate_artifact_id,
             "suspended_tasks": suspended_tasks,
             "maintenance_calls": maintenance_calls,
+            "completion_repairs": completion_repairs,
             "refresh_runtime": refresh_runtime,
             "reader_calls": reader_calls,
             "reader_output_repairs": reader_output_repairs,

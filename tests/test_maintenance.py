@@ -153,3 +153,84 @@ class MaintenanceTests(unittest.TestCase):
                 result = enforce_coder_policy(case, value, str(case/'localSolver'), True)
                 self.assertEqual(result['status'], expected)
                 self.assertFalse(result['_coder_policy_repair'])
+
+    def test_incomplete_original_goal_survives_local_completion_and_continues(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            unfinished = empty_result('completed', '本轮尝试结束，原页任务未完成')
+            unfinished['next_request'] = '实际文件交付条件恢复后继续，当前无人执行'
+            unfinished['task_outcome'] = 'waiting_external'
+            done = empty_result('completed', '原请求原页已归档且完成核验')
+            backend = Mock()
+            backend.invoke.side_effect = [unfinished, done]
+            state = self.state(case)
+            state['suspended_tasks'] = [dict(agent='writer', request='取得原页', pending_actions=['保存原页及来源'])]
+            final = build_workflow(backend).invoke(state)
+            self.assertEqual([c.args[0] for c in backend.invoke.call_args_list], ['writer', 'writer'])
+            self.assertIn('保存原页及来源', backend.invoke.call_args_list[1].args[2])
+            self.assertEqual(final['suspended_tasks'], [])
+            events = [json.loads(line) for line in (case/'task/events.jsonl').read_text().splitlines()]
+            self.assertEqual(events[0]['to'], 'writer')
+            self.assertEqual(events[0]['status'], 'in_progress')
+            self.assertEqual(final['last_status'], 'completed')
+
+    def test_repeat_incomplete_completion_stops_with_real_material_request_and_goals(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            backend = Mock()
+            value = empty_result('completed', '本轮尝试结束；式(5)原页仍未取得')
+            value['next_request'] = '缺少公开报告式(5)原页，请求继续获取'
+            backend.invoke.side_effect = [dict(value) for _ in range(3)]
+            final = build_workflow(backend).invoke(self.state(case))
+            self.assertEqual(backend.invoke.call_count, 3)
+            self.assertEqual(final['last_status'], 'blocked')
+            self.assertEqual(final['next_agent'], 'human')
+            self.assertEqual(final['suspended_tasks'][0]['agent'], 'writer')
+            event = json.loads((case/'task/events.jsonl').read_text().splitlines()[-1])
+            self.assertIn('具体缺失', event['next_request'].replace('实际缺失', '具体缺失'))
+
+    def test_future_scientific_limits_do_not_block_valid_scoped_completion(self):
+        from openfoam_team.workflow import unfinished_completion
+        value = empty_result('completed', '指定来源核对完成；完整科学验收未通过，禁止生产')
+        value['pending_actions'] = ['未来生产前补充两步敏感性验证']
+        self.assertFalse(unfinished_completion(value))
+        value['task_outcome'] = 'pending'
+        self.assertTrue(unfinished_completion(value))
+
+    def test_resume_reads_latest_run_checkpoint_not_older_submission(self):
+        import sqlite3
+        from langgraph.checkpoint.sqlite import SqliteSaver
+        from openfoam_team.maintenance import load_continuation_context
+        from openfoam_team.workflow import _invoke_persistent
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            state = self.state(case)
+            state.update(run_id='last-run', candidate_artifact_id='latest-candidate')
+            backend = Mock()
+            backend.invoke.return_value = empty_result('completed', '限定验证完成')
+            _invoke_persistent(case, 'repair:run:last-run', state, backend, 'writer', 30)
+            context = load_continuation_context(case)
+            self.assertEqual(context['candidate_artifact_id'], 'latest-candidate')
+
+    def test_network_enabled_only_for_writer_public_material_acquisition(self):
+        import subprocess
+        from openfoam_team.codex_backend import CodexCliBackend
+        from openfoam_team.resources import schema_path
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            backend = CodexCliBackend(schema_path('agent_result'))
+            def invoke(command, **kwargs):
+                output = Path(command[command.index('--output-last-message') + 1])
+                output.write_text(json.dumps(empty_result('completed', '完成')))
+                return subprocess.CompletedProcess(command, 0, stderr='')
+            for role in ('writer', 'coder', 'maintenance', 'reader', 'runner', 'analyzer'):
+                with self.subTest(role=role), patch('openfoam_team.codex_backend.run_agent', side_effect=invoke) as run:
+                    backend.invoke(role, case, '核验')
+                    self.assertIn('sandbox_workspace_write.network_access=' + str(role == 'writer').lower(), run.call_args.args[0])
+            with patch('openfoam_team.codex_backend.run_agent', side_effect=invoke) as run:
+                backend.invoke_read_only('writer', case, '只读核验')
+                self.assertIn('sandbox_workspace_write.network_access=false', run.call_args.args[0])

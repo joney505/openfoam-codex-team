@@ -119,7 +119,7 @@ class CodexCliBackend:
             "--sandbox",
             sandbox,
             "--config",
-            "sandbox_workspace_write.network_access=false",
+            f"sandbox_workspace_write.network_access={str(role == 'writer' and not read_only).lower()}",
             "--config",
             "sandbox_workspace_write.exclude_slash_tmp=true",
             "--cd",

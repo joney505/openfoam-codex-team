@@ -106,13 +106,23 @@ def load_continuation_context(case_dir):
     database = case_paths(case_dir)['database']
     if database.is_file():
         with sqlite3.connect(f'{database.as_uri()}?mode=ro', uri=True) as connection:
-            checkpoint = SqliteSaver(connection).get_tuple({'configurable': {'thread_id': task_id}})
+            saver = SqliteSaver(connection)
+            run_id = previous.get('run_id', '')
+            checkpoint = saver.get_tuple({'configurable': {'thread_id': f'{task_id}:run:{run_id}'}}) if run_id else None
+            if checkpoint is None:
+                checkpoint = saver.get_tuple({'configurable': {'thread_id': task_id}})
             if checkpoint:
                 values = checkpoint.checkpoint['channel_values']
                 for key in ('request', 'solver_artifact_id', 'candidate_artifact_id', 'suspended_tasks',
                             'reader_request', 'reader_return_to', 'reader_requester', 'reader_parsed_files'):
                     if key in values:
                         context[key] = values[key]
+    if events:
+        from .workflow import unfinished_completion
+        latest = events[-1]
+        if latest.get('from') in {'writer', 'coder', 'analyzer'} and unfinished_completion(latest) and not context.get('suspended_tasks'):
+            context['suspended_tasks'] = [dict(agent=latest['from'], request=latest.get('next_request', ''),
+                                             pending_actions=latest.get('pending_actions', []), summary=latest.get('summary', ''))]
     if not context.get('suspended_tasks') and events and events[-1].get('to') == 'maintenance':
         latest = events[-1]
         context['suspended_tasks'] = [dict(agent=latest['from'], request=latest.get('next_request', ''),

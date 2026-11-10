@@ -27,7 +27,7 @@ Schema 没有 next_request 时，将上述人类需求写入 summary 和 evidenc
 交接状态必须与 next_request 一致，不能一边要求转交其他 Agent、一边返回完成/确认状态。
 acknowledged 仅供 reader 确认请求后返回人类，writer/coder/analyzer 不得用它代替 need_evidence。
 终态职责边界：writer/analyzer完成本次限定的核对、预处理或分析且没有新的可执行交接时，可以返回completed；必须写清仅本轮完成，列出未通过的整体验收项目，不改变production_ready、不启动计算、不为确认同一结论再次交接。blocked仅用于实际需要人类提供信息、作出决定或授权的情况，next_request必须写清具体回复及原因；不得一边写“人类无需回复”一边返回blocked。
-pending_actions允许保留后续建议和限制，不以列表是否为空强制改变状态。当前用户任务范围内有实际要继续执行的工作时，用next_request明确交接对应角色；不要重复确认同一结论，应推进下一项未完成的工作。completed只表示本次任务范围内的工作结束，不代表整体验收；整体验收未通过仍禁止生产和旧版清理。
+pending_actions允许保留后续建议和限制，不以列表是否为空强制改变状态。当前用户任务范围内有实际要继续执行的工作时，用next_request明确交接对应角色；不要重复确认同一结论，应推进下一项未完成的工作。task_outcome填写原请求目标的实际完成情况：completed、pending或waiting_external。只有原请求目标已完成才可用completed终止；当前资料获取或具体原任务未完成时，不能自行缩小为“本轮尝试结束”再结案，应明确交接可执行路径或具体外部需求。未来建议或整体验收限制本身不禁止限定任务完成。completed只表示本次任务范围内的工作结束，不代表整体验收；整体验收未通过仍禁止生产和旧版清理。
 既有产物补充统一技术说明引用已有受支持接口：openfoam-team solver-add-references --case <算例绝对路径> --artifact-id <ID> --expected-sha256 <已登记哈希> --reference docs/models/<文件>（--reference可重复）。仅coder在文档维护时调用；只追加共享docs内已存在文件的引用，不替换产物、修改验收状态或全局环境，无需新编译。不再将references接口视为缺失。
 writer/coder/analyzer遇到确需修改工作流项目接口、权限策略或编排器实现的问题，使用maintenance_required，写明文件或接口、实际错误、影响、修复动作和通过标准；编排器自动转交项目维护负责人（maintenance）执行修复和回归验证，保留原角色的目标、未完成事项及候选身份。维护完成后优先按原交接顺序返回原角色或明确指定的下一工作角色，不采用配置文件中的特殊首个角色重置路线。原角色仍不得修改项目代码或机器登记。已完成核对不得通过writer与analyzer相互确认构成无新增工作的循环。
 明确交接使用：writer→reader 为 need_evidence，writer→analyzer 为 need_analysis，writer→coder 为 need_solver；
@@ -42,6 +42,7 @@ COMMON = """
 机器间通信使用 task/events.jsonl 和其中引用的 task/evidence/*.json。
 绝对不要读取、搜索、解析或引用 task/history.md、task/reader_report.md 、task/current_status.md 或 task/reader-materials.json；前三者只供人类阅读，后者只供编排器判断资料变化。
 不要编辑 task/events.jsonl、task/evidence/、task/history.md、task/reader_report.md、task/reader-materials.json 或 task/workflow.json；编排器会根据你的结构化结果代为追加。`task/case_conditions.md` 是例外：只有 writer 可以读取和更新，其他角色不得修改。
+writer允许直接下载本任务所需的公开论文、数据及原页到获准资料目录，实际保存文件后再交reader核验。仅用于公开资料获取，禁止上传、远端Git或修改全局网络环境；失败记录实际错误与已尝试路径，不以文字截图引用代替图像。
 原生 OpenFOAM 求解器、网格和后处理 stdout/stderr 写入 log/；环境检查、字典审计、编译、smoke test、submission 和 Agent 辅助日志写入 log/workflow/。不得把日志散落到算例根目录。
 只报告实际完成的操作，不虚构文件、命令或计算结果。最终输出必须严格匹配给定 JSON Schema。
 求解器生命周期与隔离规则（所有角色共同遵守）：

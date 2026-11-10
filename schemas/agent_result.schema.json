@@ -26,6 +26,7 @@
         "insufficient"
       ]
     },
+    "task_outcome": {"type": "string", "enum": ["completed", "pending", "waiting_external"], "description": "原请求目标实际完成情况，不能以本轮尝试结束代替目标完成。"},
     "summary": {"type": "string"},
     "details": {"type": "array", "items": {"type": "string"}},
     "files_changed": {"type": "array", "items": {"type": "string"}},
@@ -62,6 +63,7 @@
   },
   "required": [
     "status",
+    "task_outcome",
     "summary",
     "details",
     "files_changed",
