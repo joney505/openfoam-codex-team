@@ -153,3 +153,20 @@ PY
         for command in ("python3 - <<'PY'\ngit push origin main\n",
                         "python3 - <<'PY'\nnot valid Python!\ngit push origin main\nPY\n"):
             self.assertIn('git push', shell_audit_text(command))
+
+    def test_literal_search_patterns_are_not_builds_but_executed_commands_are(self):
+        searches = [
+            "ls -lh logs/*v8*; ps -eo pid,etime,args | rg '(wmake|cc1plus|reactingFoam.C|fixture.C)' | head -12",
+            "rg -n 'def solver_catalog|def .*catalog|def .*environment' src/solver*; rg -n 'wmake.*必须|wmake|cwd' src/*audit*",
+            'rg "(wmake|git push origin main)" README.md',
+        ]
+        for script in searches:
+            for wrapped in (script, shlex.join(['/bin/bash', '-lc', script])):
+                with self.subTest(command=wrapped), tempfile.TemporaryDirectory() as temp:
+                    self.assertEqual(self.check_policy(Path(temp), wrapped)['status'], 'solver_not_required')
+                    for suffix in ('; cd /tmp && wmake', '; git push origin main'):
+                        self.assertEqual(self.check_policy(Path(temp), wrapped + suffix)['status'], 'blocked')
+        for command in ('rg "$(wmake)" README', "rg --pre 'git push origin main' README",
+                        "bash -lc 'wmake'", "python3 -c 'import os; os.system(\"git push origin main\")'"):
+            with self.subTest(command=command), tempfile.TemporaryDirectory() as temp:
+                self.assertEqual(self.check_policy(Path(temp), command)['status'], 'blocked')

@@ -142,4 +142,48 @@ def shell_audit_text(command: str) -> str:
             for pos in range(index + 1, end):
                 lines[pos] = "\n" if lines[pos].endswith("\n") else ""
         index = end + 1
-    return "".join(lines)
+    return _mask_search_arguments("".join(lines))
+
+
+def _mask_search_arguments(command: str) -> str:
+    """Hide literal quoted search data, preserving positions and real commands.
+
+    Only rg/grep arguments qualify. Expanding double quotes and search preprocessors
+    remain visible; nested interpreter programs are never treated as search data.
+    """
+    output = list(command)
+    start = 0
+    index = 0
+    while index < len(command):
+        char = command[index]
+        if char == "\\":
+            index += 2
+            continue
+        if char in "'\"":
+            end = index + 1
+            while end < len(command):
+                if command[end] == "\\" and char == '"':
+                    end += 2
+                    continue
+                if command[end] == char:
+                    break
+                end += 1
+            if end == len(command):
+                return command
+            prefix = command[start:index].strip()
+            try:
+                words = shlex.split(prefix)
+            except ValueError:
+                words = []
+            if (words and words[0].rsplit('/', 1)[-1] in {"rg", "grep", "egrep", "fgrep"}
+                    and not any(w.startswith("--pre") for w in words)
+                    and (char == "'" or not any(c in command[index + 1:end] for c in "$`"))):
+                for pos in range(index + 1, end):
+                    if output[pos] != "\n":
+                        output[pos] = " "
+            index = end + 1
+            continue
+        if char in ";&|()\n":
+            start = index + 1
+        index += 1
+    return "".join(output)

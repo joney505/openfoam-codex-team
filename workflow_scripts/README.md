@@ -426,3 +426,5 @@ FORCE_COEFFS_CONFIGURE=true
 窗口不构成时间步独立性证明。
 
 不要使用 `. script.sh` 或 `source script.sh`，应直接执行 `./script.sh`。
+
+项目维护自动接力、未完成任务保留及配置入口优先级见 [交接修复规则](../docs/handoff-repair.md#项目维护自动接力与原任务续接)。维护需求不再仅停止等待人工重提。

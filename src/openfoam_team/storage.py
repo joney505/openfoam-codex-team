@@ -490,7 +490,7 @@ def append_history(
         "writer": "算例配置负责人（writer）", "coder": "求解器开发负责人（coder）",
         "runner": "计算执行负责人（runner）", "analyzer": "结果分析负责人（analyzer）",
         "reader": "资料核查负责人（reader）", "watcher": "运行监控程序（watcher）",
-        "orchestrator": "工作流调度程序", "human": "人类", "maintenance": "项目内部维护",
+        "orchestrator": "工作流调度程序", "human": "人类", "maintenance": "项目维护负责人（maintenance）",
     }
     target = roles.get(destination, destination) if destination else "本条未指定交接对象"
     request = str(result.get("specific_request") or result.get("next_request") or "").strip()
@@ -514,7 +514,7 @@ def append_history(
     else:
         body.append("本轮没有新增待办，结果供查阅。")
     if destination == "maintenance":
-        body += ["", "人类待办：无；项目内部维护尚未完成，本轮已停止，不会自动继续。"]
+        body += ["", "人类待办：无；项目维护负责人将执行修复及验证，随后继续保留的原任务。"]
     elif destination != "human" and destination:
         body += ["", f"人类待办：无；由 {_markdown_text(target)} 执行上述事项。"]
     elif destination == "human" and not needs_human:
@@ -581,7 +581,7 @@ def write_current_status(case_dir: Path, agent: str, result: Dict[str, Any], *, 
     request = str(result.get("next_request") or "").strip()
     lines = ["# 当前任务", "", f"更新时间：{now_iso()}",
              f"当前结论：{_markdown_prose(result.get('summary', '无摘要'))}",
-             f"执行责任：{'等待人类决定' if needs_human else '项目内部维护（当前停止）' if destination == 'maintenance' else destination or agent}", ""]
+             f"执行责任：{'等待人类决定' if needs_human else '项目维护负责人（自动执行）' if destination == 'maintenance' else destination or agent}", ""]
     if needs_human:
         lines += ["## 人类待办", "", _markdown_prose(request or "回报缺少具体决策项，应由编排器补齐。")]
     else:
@@ -589,7 +589,7 @@ def write_current_status(case_dir: Path, agent: str, result: Dict[str, Any], *, 
                   _markdown_prose(request)
                   if request else "本轮已结束，结果供查阅。"]
     if destination == "maintenance":
-        lines += ["", "项目内部维护尚未完成，当前不会自动继续。"]
+        lines += ["", "项目维护负责人将执行修复与验证，然后按原交接顺序继续未完成工作。"]
     lines += ["", "完整记录：[历史](history.md)；技术证据：[机器事件](events.jsonl)。", ""]
     path = case_paths(case_dir)["history"].with_name("current_status.md")
     temporary = path.with_suffix(".md.tmp")

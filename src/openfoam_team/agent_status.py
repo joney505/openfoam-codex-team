@@ -175,7 +175,7 @@ def human_status(case_dir: Path) -> str:
             latest = handoffs[-1]
             destination = latest.get("to", "")
             if destination == "maintenance":
-                lines.append("人类待办：无；项目内部维护尚未完成，当前不会自动继续。")
+                lines.append("人类待办：无；项目维护负责人将自动修复并继续原任务。" if phase == "routing" else "人类待办：无；此为旧版维护停止记录，需要恢复任务以启用自动维护。")
             elif destination and destination != "human":
                 lines.append(f"人类待办：无；下一执行角色为 {destination}。")
             elif phase == "completed":

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import json
 import re
 import sqlite3
 import subprocess
@@ -72,6 +73,10 @@ class WorkflowState(TypedDict):
     reader_output_repairs: int
     handoff_repairs: int
     reader_parsed_files: list[str]
+    suspended_tasks: list[dict[str, Any]]
+    maintenance_calls: int
+    refresh_runtime: bool
+    inherited_events: list[dict[str, Any]]
 
 
 MESH_COMMANDS = (
@@ -149,6 +154,20 @@ def resolve_entry_agent(
         )
     if requested_entry_agent != "auto" and not is_adjustment:
         raise ValueError("explicit entry agent is only allowed for adjustments")
+    if is_adjustment:
+        from .agent_status import read_agent_status
+        previous = read_agent_status(case_dir)
+        if previous.get("task_id"):
+            handoffs = [e for e in read_events(case_dir, previous["task_id"]) if e.get("kind") == "handoff"]
+            if handoffs:
+                latest = handoffs[-1]
+                target = latest.get("to", "")
+                if target == "runner":
+                    return "writer", False, "unfinished_workflow_handoff"
+                if target == "reader" and reader_directories:
+                    return "reader", True, "unfinished_workflow_handoff"
+                if target in {"writer", "coder", "analyzer", "maintenance"}:
+                    return target, False, "unfinished_workflow_handoff"
     if requested_entry_agent == "reader":
         if not reader_directories:
             raise ValueError(
@@ -454,6 +473,8 @@ ROLE_ROUTES = {
                "need_writer": "writer", "blocked": "human"},
     "analyzer": {"proposal_ready": "writer", "need_evidence": "reader", "validated": "human",
                  "completed": "human", "maintenance_required": "maintenance", "blocked": "human"},
+    "maintenance": {"completed": "return", "need_writer": "writer", "need_analysis": "analyzer",
+                    "need_solver": "coder", "issue": "maintenance", "blocked": "human"},
     "reader": {"evidence_ready": "writer", "insufficient": "writer", "acknowledged": "human",
                "blocked": "human"},
 }
@@ -465,8 +486,8 @@ def _explicit_handoff(request: str) -> str:
         r"^\s*(?:编排器\s*[：:]\s*)?(?:请\s*)?"
         r"(?:将(?:本请求|本任务|该请求|此请求)\s*)?"
         r"(?:转交|交给|转给|提交至|提交给|提交|交由|调用|返回|交)\s*"
-        r"(?:(?:算例配置负责人|求解器开发负责人|计算执行负责人|结果分析负责人|资料核查负责人)\s*[（(]\s*)?"
-        r"(reader|writer|coder|runner|analyzer)\b", request, re.IGNORECASE,
+        r"(?:(?:算例配置负责人|求解器开发负责人|计算执行负责人|结果分析负责人|资料核查负责人|项目维护负责人)\s*[（(]\s*)?"
+        r"(reader|writer|coder|runner|analyzer|maintenance)\b", request, re.IGNORECASE,
     )
     return match.group(1).lower() if match else ""
 
@@ -509,7 +530,7 @@ def normalize_handoff(
         request,
     ))
     invalid_terminal = status in {"completed", "maintenance_required"} and role in {"writer", "coder", "analyzer"} and bool(result.get("run_command"))
-    if (status not in routes or (target and routes.get(status) != target)
+    if (status not in routes or (target and routes.get(status) != target and not (role == "maintenance" and status == "completed" and target in {"writer", "coder", "analyzer"}))
             or (status == "blocked" and no_human_action) or invalid_terminal):
         blocked = empty_result("blocked", f"{role} 返回的状态与交接对象不一致，不能静默结束任务。")
         blocked["details"] = list(result.get("details") or []) + [
@@ -798,7 +819,7 @@ def build_workflow(
             summary=f"编排器正在准备 {role} 的调用上下文。",
             worker_pid=os.getpid(),
         )
-        events = read_events(case_dir, state["task_id"])
+        events = list(state.get("inherited_events", [])) + read_events(case_dir, state["task_id"])
         prompt = build_prompt(
             role,
             case_dir,
@@ -826,6 +847,14 @@ def build_workflow(
         prompt += f"\n当前工作流已接入的 artifact ID（不代表人类固定版本）：{state.get('solver_artifact_id', '')}。\n"
         if candidate_artifact_id:
             prompt += f"\n本轮待验证候选产物：{candidate_artifact_id}。writer须用该ID执行preflight；验证通过且ready_for_run后才接入运行。\n"
+        suspended_tasks = list(state.get("suspended_tasks", []))
+        if role == "maintenance" and not suspended_tasks:
+            prior = next((e for e in reversed(events) if e.get("kind") == "handoff" and e.get("to") == "maintenance"), None)
+            if prior:
+                suspended_tasks.append({"agent": prior["from"], "request": prior.get("next_request", ""),
+                                        "pending_actions": prior.get("pending_actions", []), "summary": prior.get("summary", "")})
+        if suspended_tasks:
+            prompt += "\n必须保留的未完成任务（按原交接顺序执行；配置首个角色不覆盖此顺序）：\n" + json.dumps(suspended_tasks, ensure_ascii=False)
         if state.get("handoff_repairs", 0):
             prompt += "\n上一轮交接校验失败：请根据最新机器事件中的允许状态及原交接请求修正输出，复用已完成工作，不重复编译或运行。\n"
         if role == "reader" and state.get("reader_output_repairs", 0):
@@ -839,6 +868,9 @@ def build_workflow(
                 f"\nwriter 已审核的本次运行用途：{state.get('approved_run_purpose', 'production')}。"
                 "run_purpose 必须与此一致；用途不符时返回 need_writer，不启动。\n"
             )
+        if role == "maintenance":
+            from .maintenance import maintenance_prompt, project_workspace
+            prompt = maintenance_prompt({**state, "suspended_tasks": suspended_tasks}, events, project_workspace())
         guard: Optional[RunnerGuard] = None
         if role == "reader" and config["reader_document_mode"] == "preparsed":
             prompt += (
@@ -861,7 +893,10 @@ def build_workflow(
         elif role == "writer":
             solver_guard = SolverSourceGuard(case_dir)
             solver_guard.capture()
-        if role == "reader" and state.get("reader_calls", 0) >= state["max_cycles"]:
+        if role == "maintenance" and state.get("maintenance_calls", 0) >= state["max_cycles"]:
+            result = empty_result("blocked", "项目维护调用预算已耗尽，原任务及未完成目标已保留。")
+            result["next_request"] = "人类：请决定增加维护预算继续排查或暂停；无需重复提供算例参数。"
+        elif role == "reader" and state.get("reader_calls", 0) >= state["max_cycles"]:
             result = empty_result("blocked", "reader 已达到本任务最大调用次数。")
             result["next_request"] = "需要人类检查证据需求后重新提交任务。"
         elif role == "coder" and state.get("coder_calls", 0) >= state["max_cycles"]:
@@ -907,7 +942,10 @@ def build_workflow(
                         else nullcontext()
                     )
                     with lock:
-                        if (
+                        if role == "maintenance":
+                            from .maintenance import project_workspace
+                            result = backend.invoke(role, case_dir, prompt, workspace_dir=project_workspace())
+                        elif (
                             role == "coder"
                             and not state["compile_allowed"]
                             and isinstance(backend, CodexCliBackend)
@@ -941,6 +979,9 @@ def build_workflow(
         for key in ("request_or_discovery", "data_or_evidence", "source_analysis"):
             result.setdefault(key, [])
         result = normalize_handoff(role, result, state.get("reader_return_to", "writer"))
+        if role == "maintenance" and result["status"] not in {"blocked", "issue"}:
+            from .maintenance import validate_maintenance
+            result = validate_maintenance(result)
         if role == "writer":
             restored_sources = solver_guard.restore_violations() if solver_guard else []
             if restored_sources:
@@ -1149,7 +1190,7 @@ def build_workflow(
                             ("coder_mode", "auto"), ("solver_artifact_id", ""),
                             ("requested_solver_artifact_id", state.get("solver_artifact_id", "")),
                             ("coder_calls", 0), ("reader_calls", 0),
-                            ("reader_directories", []),
+                            ("reader_directories", []), ("suspended_tasks", []), ("maintenance_calls", 0),
                         )
                     }},
                 )
@@ -1174,6 +1215,28 @@ def build_workflow(
             )
         else:
             destination = _destination(role, result["status"])
+        maintenance_calls = state.get("maintenance_calls", 0) + (role == "maintenance")
+        refresh_runtime = False
+        if destination == "maintenance" and role != "maintenance":
+            suspended_tasks.append({
+                "agent": role, "request": result.get("next_request", ""),
+                "summary": result.get("summary", ""),
+                "pending_actions": list(result.get("pending_actions") or []),
+                "specific_request": result.get("specific_request", ""),
+            })
+            result["details"].append(f"人类待办：无。交项目维护负责人修复；保留{role}原目标，维护后继续原交接。")
+        elif role == "maintenance" and result["status"] not in {"blocked", "issue"}:
+            origin = suspended_tasks[-1]["agent"] if suspended_tasks else "writer"
+            destination = (_explicit_handoff(result.get("next_request", "")) or origin
+                           if result["status"] == "completed" else destination)
+            refresh_runtime = True
+            result["details"].append(f"维护验证通过，交{destination}继续；原任务、候选身份及未完成目标均保留。")
+        elif role != "maintenance" and suspended_tasks:
+            if suspended_tasks[-1]["agent"] == role and result["status"] not in {"blocked", "maintenance_required"}:
+                suspended_tasks.pop()
+            elif destination == "human" and result["status"] in {"completed", "validated"}:
+                destination = suspended_tasks[-1]["agent"]
+                result["details"].append(f"专项工作完成，返回{destination}继续保留的原任务。")
         handoff_repair = result.pop("_handoff_repair", False)
         handoff_repairs = state.get("handoff_repairs", 0) if state.get("last_agent") == role else 0
         if handoff_repair:
@@ -1300,7 +1363,7 @@ def build_workflow(
             },
         )
         append_history(case_dir, role, result, destination=destination)
-        finished = destination in {"human", "watcher", "maintenance"} or cycle >= state["max_cycles"]
+        finished = destination in {"human", "watcher"} or (cycle >= state["max_cycles"] and destination != "maintenance")
         if destination == "watcher":
             write_agent_status(
                 case_dir,
@@ -1310,13 +1373,6 @@ def build_workflow(
                 previous_agent=role,
                 next_agent="analyzer",
                 waiting_for="OpenFOAM 计算结束、中断或超时",
-                summary=result["summary"],
-            )
-        elif destination == "maintenance":
-            write_agent_status(
-                case_dir, task_id=state["task_id"], run_id=run_id,
-                phase="waiting_for_maintenance", previous_agent=role,
-                next_agent="maintenance", waiting_for="项目维护修复内部接口或编排问题",
                 summary=result["summary"],
             )
         elif destination == "human":
@@ -1363,6 +1419,9 @@ def build_workflow(
                 else state.get("solver_artifact_id", "")
             ),
             "candidate_artifact_id": candidate_artifact_id,
+            "suspended_tasks": suspended_tasks,
+            "maintenance_calls": maintenance_calls,
+            "refresh_runtime": refresh_runtime,
             "reader_calls": reader_calls,
             "reader_output_repairs": reader_output_repairs,
             "handoff_repairs": handoff_repairs,
@@ -1405,9 +1464,10 @@ def build_workflow(
     def after_role(state: WorkflowState) -> str:
         # Follow the final audited route used for events/history, including policy overrides.
         destination = state["next_agent"]
-        return END if state["finished"] or destination in {"human", "watcher"} else destination
+        return END if state["finished"] or (state.get("refresh_runtime") and isinstance(backend, CodexCliBackend)) or destination in {"human", "watcher"} else destination
 
     graph = StateGraph(WorkflowState)
+    graph.add_node("maintenance", lambda state: run_role(state, "maintenance"))
     graph.add_node("writer", writer)
     graph.add_node("coder", coder)
     graph.add_node("runner", runner)
@@ -1415,14 +1475,15 @@ def build_workflow(
     graph.add_node("reader", reader)
     graph.add_edge(START, entry_point)
     graph.add_conditional_edges(
-        "writer", after_role, ["writer", "coder", "runner", "analyzer", "reader", END]
+        "writer", after_role, ["writer", "coder", "runner", "analyzer", "reader", "maintenance", END]
     )
-    graph.add_conditional_edges("coder", after_role, ["coder", "writer", "analyzer", "reader", END])
+    graph.add_conditional_edges("coder", after_role, ["coder", "writer", "analyzer", "reader", "maintenance", END])
     graph.add_conditional_edges("runner", after_role, ["runner", "writer", "analyzer", END])
-    graph.add_conditional_edges("analyzer", after_role, ["analyzer", "writer", "reader", END])
+    graph.add_conditional_edges("analyzer", after_role, ["analyzer", "writer", "coder", "reader", "maintenance", END])
     graph.add_conditional_edges(
         "reader", after_role, ["reader", "writer", "coder", "analyzer", END]
     )
+    graph.add_conditional_edges("maintenance", after_role, ["maintenance", "writer", "coder", "analyzer", END])
     return graph.compile(checkpointer=checkpointer)
 
 
@@ -1444,6 +1505,7 @@ def submit(
     coder_mode: str = "auto",
     solver_artifact_id: str = "",
     allow_active_run: bool = False,
+    continuation_context: Optional[dict[str, Any]] = None,
 ) -> WorkflowState:
     task_id = task_id or str(uuid.uuid4())
     config = load_config(case_dir)
@@ -1462,14 +1524,15 @@ def submit(
         )
     elif entry_agent == "auto":
         entry_agent = "reader" if reader_initial_call else "writer"
-    elif entry_agent not in ADJUSTMENT_ENTRY_AGENTS - {"auto"}:
+    elif entry_agent not in (ADJUSTMENT_ENTRY_AGENTS - {"auto"}) | {"maintenance"}:
         raise ValueError("persisted entry agent must be writer, coder, analyzer, or reader")
-    elif not is_adjustment:
-        raise ValueError("explicit entry agent is only allowed for adjustments")
-    if not reader_initial_call and entry_agent == "writer" and (
+    if reader_trigger != "unfinished_workflow_handoff" and not reader_initial_call and entry_agent == "writer" and (
         coder_mode == "always" or solver_artifact_id
     ):
         entry_agent = "coder"
+    if reader_trigger == "unfinished_workflow_handoff" and continuation_context is None:
+        from .maintenance import load_continuation_context
+        continuation_context = load_continuation_context(case_dir)
     if record_request:
         append_request_event(
             case_dir,
@@ -1508,11 +1571,14 @@ def submit(
         "reader_calls": 0,
         "reader_parsed_files": [],
     }
+    if continuation_context:
+        initial.update(continuation_context)
+        initial["request"] = continuation_context.get("request", "") + "\n\n本次调整要求：\n" + request
     backend = CodexCliBackend(schema_path=schema_path, model=model)
     initial["compile_allowed"] = compile_allowed
     initial["solver_library"] = config["solver_library"]
     initial["coder_mode"] = coder_mode
-    initial["solver_artifact_id"] = solver_artifact_id
+    initial["solver_artifact_id"] = solver_artifact_id or initial.get("solver_artifact_id", "")
     initial["requested_solver_artifact_id"] = solver_artifact_id
     write_agent_status(
         case_dir,
@@ -1677,6 +1743,8 @@ def continue_after_run(
             "reader_requester": "analyzer",
             "reader_calls": run["task_policy"].get("reader_calls", run["max_cycles"]),
             "reader_parsed_files": [],
+            "suspended_tasks": run["task_policy"].get("suspended_tasks", []),
+            "maintenance_calls": run["task_policy"].get("maintenance_calls", 0),
         }
         schema = packaged_schema_path("agent_result")
         if backend is None:
@@ -1696,7 +1764,6 @@ def continue_after_run(
         raise
 
 
-@serialized_case
 def _invoke_persistent(
     case_dir: Path,
     thread_id: str,
@@ -1706,6 +1773,18 @@ def _invoke_persistent(
     recursion_limit: int,
     allow_active_run: bool = False,
 ) -> WorkflowState:
+    result = _invoke_segment(case_dir, thread_id, initial, backend, entry_point,
+                             recursion_limit, allow_active_run)
+    if result.get("refresh_runtime") and not result["finished"] and isinstance(backend, CodexCliBackend):
+        from .maintenance import continue_in_fresh_process
+        return continue_in_fresh_process(case_dir, thread_id, result, backend,
+                                         recursion_limit, allow_active_run)
+    return result
+
+
+@serialized_case
+def _invoke_segment(case_dir, thread_id, initial, backend, entry_point,
+                    recursion_limit, allow_active_run=False):
     # Initialize/migrate the independent run database before the checkpoint
     # connection is held for the duration of graph execution.
     if RunStore(case_dir).list(active_only=True) and not allow_active_run:

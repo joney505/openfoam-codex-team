@@ -61,11 +61,15 @@ def queue_submission(
         is_adjustment,
         requested_entry_agent,
     )
+    continuation_context = {}
+    if reader_trigger == "unfinished_workflow_handoff":
+        from .maintenance import load_continuation_context
+        continuation_context = load_continuation_context(case_dir)
     if coder_mode not in {"auto", "always", "disabled"}:
         raise ValueError("coder mode must be auto, always, or disabled")
-    if requested_entry_agent == "coder" and coder_mode == "disabled":
+    if entry_agent == "coder" and coder_mode == "disabled":
         raise ValueError("entry agent coder conflicts with coder mode disabled")
-    if not reader_initial_call and entry_agent == "writer" and (
+    if reader_trigger != "unfinished_workflow_handoff" and not reader_initial_call and entry_agent == "writer" and (
         coder_mode == "always" or solver_artifact_id
     ):
         entry_agent = "coder"
@@ -106,6 +110,7 @@ def queue_submission(
             "is_adjustment": is_adjustment,
             "reader_initial_call": reader_initial_call,
             "reader_trigger": reader_trigger,
+            "continuation_context": continuation_context,
             "requested_entry_agent": requested_entry_agent,
             "entry_agent": entry_agent,
             "coder_mode": coder_mode,
@@ -304,7 +309,8 @@ def run_job(job_path: Path, lock_fd: int) -> int:
             is_adjustment=job.get("is_adjustment", False),
             reader_initial_call=job.get("reader_initial_call"),
             reader_trigger=job.get("reader_trigger", ""),
-            entry_agent=job.get("requested_entry_agent", "auto"),
+            entry_agent=job.get("entry_agent", "writer"),
+            continuation_context=job.get("continuation_context"),
             coder_mode=job.get("coder_mode", "auto"),
             solver_artifact_id=job.get("solver_artifact_id", ""),
             allow_active_run=job.get("allow_active_run", False),

@@ -9,3 +9,5 @@ dist/
 .coverage
 htmlcov/
 workflow_scripts/workflow.local.conf
+
+.tmp/

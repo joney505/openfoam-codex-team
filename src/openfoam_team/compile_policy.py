@@ -201,6 +201,7 @@ def enforce_coder_policy(
                     violations.append("wmake 后本轮工程均未生成 localSolver/artifacts 内的有效产物。")
 
     if violations:
+        maintenance_request = dict(result) if result.get("status") == "maintenance_required" else None
         result["status"] = "blocked"
         result["summary"] = "coder 本地编译/上传策略审计未通过。"
         result["details"] = list(result.get("details") or []) + sorted(set(violations))
@@ -229,7 +230,14 @@ def enforce_coder_policy(
             or re.search(r"/Make/files (?:缺少显式 EXE 或 LIB 目标。|必须且只能声明一个 EXE 或 LIB 目标。)$", item)
             for item in violations
         )
-        if not needs_authorization and not result["_coder_policy_repair"]:
+        if maintenance_request and result["_coder_policy_repair"]:
+            # Repairable audit failures must not erase a concrete project repair
+            # request and send a solver-only role into another build loop.
+            result["status"] = "maintenance_required"
+            result["summary"] = maintenance_request["summary"]
+            result["next_request"] = maintenance_request.get("next_request", "")
+            result["_coder_policy_repair"] = False
+        if result["status"] != "maintenance_required" and not needs_authorization and not result["_coder_policy_repair"]:
             result["next_request"] = (
                 "人类待办：检查以下权限边界问题，决定采用合规的本地方案或暂停。\n"
                 "原因：本次包含不能自动重试的审计违规，编排器不会扩大权限；无需手工修改机器 JSON。\n"

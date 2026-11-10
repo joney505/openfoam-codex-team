@@ -44,9 +44,6 @@ class HandoffRoutingTests(unittest.TestCase):
         for role, status, expected_phase in [
             ('writer', 'completed', 'completed'),
             ('analyzer', 'completed', 'completed'),
-            ('writer', 'maintenance_required', 'waiting_for_maintenance'),
-            ('coder', 'maintenance_required', 'waiting_for_maintenance'),
-            ('analyzer', 'maintenance_required', 'waiting_for_maintenance'),
         ]:
             with self.subTest(role=role, status=status), tempfile.TemporaryDirectory() as temp:
                 case = Path(temp)
