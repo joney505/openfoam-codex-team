@@ -166,3 +166,55 @@ class ReaderReadabilityTests(unittest.TestCase):
             self.assertEqual(backend.invoke.call_args.args[0], "reader")
             self.assertEqual(read_agent_status(case)["phase"], "completed")
             self.assertIn("无需人类补充", (case / "task/history.md").read_text())
+
+    def test_successful_reader_calls_do_not_exhaust_new_evidence_or_repair(self):
+        from unittest.mock import Mock, patch
+        from openfoam_team.storage import load_config, read_events
+        from openfoam_team.workflow import build_workflow, empty_result
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            (case / "references").mkdir()
+            (case / "references/paper.md").write_text("source")
+            backend = Mock()
+            backend.invoke.side_effect = [
+                self.evidence(["references/missing.md 第1行"]),
+                self.evidence(["references/paper.md 第1行"]),
+                empty_result("completed", "已完成新增材料核验"),
+            ]
+            state = dict(case_dir=str(case), task_id="new-evidence", request="核验新资料",
+                         cycle=0, max_cycles=10, last_agent="writer", last_status="need_evidence",
+                         finished=False, run_id="", run_timeout=-1, compile_allowed=False,
+                         solver_library=load_config(case)["solver_library"],
+                         reader_directories=["references"], reader_return_to="writer",
+                         reader_requester="writer", reader_calls=10)
+            with patch("openfoam_team.workflow.prepare_reader_materials", return_value={}):
+                final = build_workflow(backend, entry_point="reader").invoke(state)
+            self.assertEqual([c.args[0] for c in backend.invoke.call_args_list],
+                             ["reader", "reader", "writer"])
+            self.assertEqual(final["reader_calls"], 12)
+            self.assertEqual([e["to"] for e in read_events(case, "new-evidence")[:2]],
+                             ["reader", "writer"])
+
+    def test_reader_execution_failure_is_not_an_evidence_validation_failure(self):
+        from unittest.mock import Mock, patch
+        from openfoam_team.codex_backend import CodexInvocationError
+        from openfoam_team.storage import load_config, read_events
+        from openfoam_team.workflow import build_workflow
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            initialize_case(case, [])
+            backend = Mock()
+            backend.invoke.side_effect = CodexInvocationError("Codex CLI 未返回结果")
+            state = dict(case_dir=str(case), task_id="cli-failure", request="核验新资料",
+                         cycle=0, max_cycles=10, last_agent="writer", last_status="need_evidence",
+                         finished=False, run_id="", run_timeout=-1, compile_allowed=False,
+                         solver_library=load_config(case)["solver_library"],
+                         reader_directories=[], reader_return_to="writer", reader_calls=0)
+            with patch("openfoam_team.workflow.prepare_reader_materials", return_value={}):
+                final = build_workflow(backend, entry_point="reader").invoke(state)
+            backend.invoke.assert_called_once()
+            self.assertEqual(final["result_summary"], "Codex CLI 未返回结果")
+            self.assertEqual(final["reader_calls"], 1)
+            self.assertEqual(final["reader_output_repairs"], 0)
+            self.assertEqual(read_events(case, "cli-failure")[-1]["evidence_file"], "")

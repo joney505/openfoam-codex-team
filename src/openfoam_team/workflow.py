@@ -163,6 +163,12 @@ def resolve_entry_agent(
             if handoffs:
                 latest = handoffs[-1]
                 target = latest.get("to", "")
+                # Older versions sent a synthetic budget refusal through the
+                # output validator. Resume the evidence request it never ran.
+                if (target == "human" and reader_directories and latest.get("from") == "reader"
+                        and any("reader 已达到本任务最大调用次数" in detail
+                                for detail in [latest.get("summary", ""), *latest.get("details", [])])):
+                    return "reader", True, "unfinished_workflow_handoff"
                 if target == "human" and latest.get("from") in {"writer", "coder", "analyzer"} and unfinished_completion(latest):
                     return latest["from"], False, "unfinished_workflow_handoff"
                 if target == "runner":
@@ -909,12 +915,11 @@ def build_workflow(
         elif role == "writer":
             solver_guard = SolverSourceGuard(case_dir)
             solver_guard.capture()
+        reader_invoked = False
+        reader_replied = False
         if role == "maintenance" and state.get("maintenance_calls", 0) >= state["max_cycles"]:
             result = empty_result("blocked", "项目维护调用预算已耗尽，原任务及未完成目标已保留。")
             result["next_request"] = "人类：请决定增加维护预算继续排查或暂停；无需重复提供算例参数。"
-        elif role == "reader" and state.get("reader_calls", 0) >= state["max_cycles"]:
-            result = empty_result("blocked", "reader 已达到本任务最大调用次数。")
-            result["next_request"] = "需要人类检查证据需求后重新提交任务。"
         elif role == "coder" and state.get("coder_calls", 0) >= state["max_cycles"]:
             result = empty_result("blocked", "coder 已达到本任务最大调用次数。")
             result["next_request"] = "需要人类检查求解器能力需求和产物选择后重新提交任务。"
@@ -977,7 +982,9 @@ def build_workflow(
                                 workspace_dir=coder_workspace,
                             )
                         else:
+                            reader_invoked = role == "reader"
                             result = backend.invoke(role, case_dir, prompt)
+                            reader_replied = reader_invoked
             except (CodexInvocationError, OSError) as exc:
                 result = empty_result("blocked", str(exc))
                 result["next_request"] = "检查 Codex CLI 认证、权限和 trace 文件后重试。"
@@ -989,7 +996,9 @@ def build_workflow(
             current_agent=role,
             previous_agent=state.get("last_agent", ""),
             waiting_for="编排器完成权限审计和路由",
-            summary=f"已收到 {role} 返回结果，正在进行本地审计。",
+            summary=("资料核查未返回结果，正在记录执行故障。"
+                     if role == "reader" and not reader_replied
+                     else f"已收到 {role} 返回结果，正在进行本地审计。"),
             worker_pid=os.getpid(),
         )
         for key in ("request_or_discovery", "data_or_evidence", "source_analysis"):
@@ -1133,7 +1142,8 @@ def build_workflow(
         if role == "reader":
             if mineru_details:
                 result.setdefault("details", []).extend(mineru_details)
-            result = result if result.get("_handoff_repair") else enforce_reader_result(
+        if role == "reader" and reader_replied and not result.get("_handoff_repair"):
+            result = enforce_reader_result(
                 case_dir,
                 result,
                 state.get("reader_request", ""),
@@ -1222,7 +1232,7 @@ def build_workflow(
             1 if role == "analyzer" or (role == "runner" and result["status"] == "need_writer") else 0
         )
         coder_calls = state.get("coder_calls", 0) + (1 if role == "coder" else 0)
-        reader_calls = state.get("reader_calls", 0) + (1 if role == "reader" else 0)
+        reader_calls = state.get("reader_calls", 0) + int(reader_invoked)
         if role == "reader":
             destination = (
                 state.get("reader_return_to", "writer")
@@ -1282,7 +1292,7 @@ def build_workflow(
         handoff_repair = result.pop("_handoff_repair", False)
         handoff_repairs = state.get("handoff_repairs", 0) if state.get("last_agent") == role else 0
         if handoff_repair:
-            role_calls = coder_calls if role == "coder" else reader_calls if role == "reader" else 0
+            role_calls = coder_calls if role == "coder" else 0
             if handoff_repairs < 2 and role_calls < state["max_cycles"] and cycle < state["max_cycles"]:
                 destination = role
                 handoff_repairs += 1
@@ -1297,7 +1307,7 @@ def build_workflow(
         reader_repair = result.pop("_reader_output_repair", False)
         reader_output_repairs = state.get("reader_output_repairs", 0)
         if role == "reader":
-            if reader_repair and reader_output_repairs < 2 and reader_calls < state["max_cycles"] and cycle < state["max_cycles"]:
+            if reader_repair and reader_output_repairs < 2 and cycle < state["max_cycles"]:
                 destination = "reader"
                 reader_output_repairs += 1
                 result["details"].append(
@@ -1306,7 +1316,7 @@ def build_workflow(
             elif reader_repair:
                 result["next_request"] = (
                     "人类待办：请选择继续排查来源校验问题或暂停本任务。"
-                    f"自动修正次数或本任务调用预算已达到上限（已自动修正{reader_output_repairs}次，reader调用{reader_calls}次）。"
+                    f"自动修正次数或接力循环已达到上限（已自动修正{reader_output_repairs}次，reader调用{reader_calls}次）。"
                     "无需编辑JSON、论文或重复授权；失败条目及原交接请求见详情。\n"
                     + result["next_request"]
                 )
@@ -1377,7 +1387,7 @@ def build_workflow(
                 case_dir, result, config, state.get("reader_directories", [])
             )
         evidence_file = ""
-        if role == "reader":
+        if role == "reader" and reader_replied:
             try:
                 evidence_file = append_reader_evidence(
                     case_dir,
@@ -1784,7 +1794,7 @@ def continue_after_run(
             "reader_request": "",
             "reader_return_to": "analyzer",
             "reader_requester": "analyzer",
-            "reader_calls": run["task_policy"].get("reader_calls", run["max_cycles"]),
+            "reader_calls": run["task_policy"].get("reader_calls", 0),
             "reader_parsed_files": [],
             "suspended_tasks": run["task_policy"].get("suspended_tasks", []),
             "maintenance_calls": run["task_policy"].get("maintenance_calls", 0),
