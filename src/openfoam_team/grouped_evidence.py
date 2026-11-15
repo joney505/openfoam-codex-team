@@ -85,7 +85,8 @@ def _collect_groups(case: Path, receipt: Path, *, target_steps: int,
             raise ValueError(f'invalid or over-budget log interval: {name}')
         remaining -= end-begin
         # Stream only the declared byte interval into a disposable parser input.
-        with tempfile.TemporaryDirectory(prefix='group-evidence-') as directory:
+        (case/'temp').mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='group-evidence-',dir=case/'temp') as directory:
             segment = Path(directory)/'segment.log'
             hash_value = hashlib.sha256()
             with log.open('rb') as inp, segment.open('wb') as out:

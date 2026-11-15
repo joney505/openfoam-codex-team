@@ -430,3 +430,7 @@ cd /path/to/openfoam-codex-team/workflow_scripts
 项目自测不依赖真实算例配置，会检查 Bash、Python、JSON Schema 和单元测试。
 
 当 `preparsed` 模式缺少 PPTX 对应解析输入而交还人类时，返回要求会明确列出已有解析目录、允许解析原件或手工提供工况三种回复方式。材料尚未核验时，不将其描述为已确认的参数缺失；只有重提任务后才继续处理。
+
+## 算例日志与临时文件长期规则
+
+所有运行/验证日志归算例log/分类，完整运行须保留所有OpenFOAM软件输出；临时文件归temp/。确认无须保存的辅助日志及时清理，唯一失败/验收依据不得删除。分类、保留及历史迁移命令见[目录规则](docs/CASE_DIRECTORY_RULES.md)。

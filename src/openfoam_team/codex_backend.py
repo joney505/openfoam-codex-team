@@ -100,7 +100,7 @@ class CodexCliBackend:
         )
         workspace = (workspace_dir or case_dir).resolve()
         local_tmp = (
-            workspace / ".tmp" if workspace_dir is not None else runtime / "tmp"
+            workspace / "temp" if workspace_dir is not None else paths["temp"]
         )
         local_tmp.mkdir(exist_ok=True)
         paths["workflow_log"].mkdir(parents=True, exist_ok=True)
@@ -137,7 +137,7 @@ class CodexCliBackend:
         for attempt in range(1, max_attempts + 1):
             attempt_id = f"{invocation_id}-attempt-{attempt}"
             output_path = runtime / f"{attempt_id}-{role}-result.json"
-            trace_path = runtime / f"{attempt_id}-{role}-codex.jsonl"
+            trace_path = paths["workflow_log"] / f"{attempt_id}-{role}-codex.jsonl"
             attempt_command = list(command)
             output_index = attempt_command.index("--output-last-message") + 1
             attempt_command[output_index] = str(output_path)

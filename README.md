@@ -195,3 +195,7 @@ cd workflow_scripts
 ```
 
 该命令检查 Bash 语法、Python 单元测试与编译，以及 JSON Schema。
+
+## 算例日志与临时文件长期规则
+
+所有运行/验证日志归算例log/分类，完整运行须保留所有OpenFOAM软件输出；临时文件归temp/。确认无须保存的辅助日志及时清理，唯一失败/验收依据不得删除。分类、保留及历史迁移命令见[目录规则](docs/CASE_DIRECTORY_RULES.md)。

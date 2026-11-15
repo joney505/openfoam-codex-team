@@ -39,6 +39,7 @@ def case_paths(case_dir: Path) -> Dict[str, Path]:
         "task": task_dir,
         "log": case_dir / "log",
         "workflow_log": case_dir / "log" / "workflow",
+        "temp": case_dir / "temp",
         "events": task_dir / "events.jsonl",
         "history": task_dir / "history.md",
         "case_conditions": task_dir / "case_conditions.md",
@@ -147,6 +148,7 @@ def initialize_case(
     paths["task"].mkdir(exist_ok=True)
     paths["log"].mkdir(exist_ok=True)
     paths["workflow_log"].mkdir(exist_ok=True)
+    paths["temp"].mkdir(exist_ok=True)
     paths["runtime"].mkdir(exist_ok=True)
     paths["events"].touch(exist_ok=True)
     paths["history"].touch(exist_ok=True)
@@ -228,6 +230,7 @@ def initialize_case(
         "reader_evidence": "task/evidence/",
         "simulation_logs": "log/",
         "workflow_logs": "log/workflow/",
+        "temporary_files": "temp/",
         "workflow_log_max_files": workflow_log_max_files,
         "workflow_log_max_bytes": workflow_log_max_bytes,
         "solver_evidence_target_steps": solver_evidence_target_steps,

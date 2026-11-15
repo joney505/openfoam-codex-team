@@ -185,3 +185,5 @@ Git 提交中更新本文件，并推送到 `main`，使记录可在 GitHub 仓�
 - [`7d87acc`](https://github.com/joney505/openfoam-codex-team/commit/7d87acc) 修正系统 Python 安装说明。
 - [`c5d8789`](https://github.com/joney505/openfoam-codex-team/commit/c5d8789) 同时支持虚拟环境和系统 Python 运行模式。
 - [`023941b`](https://github.com/joney505/openfoam-codex-team/commit/023941b) 创建 OpenFOAM Codex Agent 工作流初始版本。
+
+- 新增长期算例log/分类和temp/规则、可预览且校验SHA的历史整理工具、保留副本的辅助日志去重；watcher日志归log/workflow，初始化创建temp。

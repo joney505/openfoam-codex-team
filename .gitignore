@@ -11,3 +11,7 @@ htmlcov/
 workflow_scripts/workflow.local.conf
 
 .tmp/
+
+# Runtime logs and temporary work are local, not source release payloads
+/log/
+/temp/

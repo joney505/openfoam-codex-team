@@ -112,7 +112,9 @@ def spawn_watcher(case_dir: Path, run_id: str) -> int:
         raise RuntimeError("Workflow is suspended; watcher was not started")
     runtime = case_paths(case_dir)["runtime"]
     runtime.mkdir(parents=True, exist_ok=True)
-    watcher_log = runtime / f"watcher-{run_id}.log"
+    watcher_dir = case_paths(case_dir)["workflow_log"]
+    watcher_dir.mkdir(parents=True, exist_ok=True)
+    watcher_log = watcher_dir / f"watcher-{run_id}.log"
     with watcher_log.open("a", encoding="utf-8") as stream:
         process = subprocess.Popen(
             [

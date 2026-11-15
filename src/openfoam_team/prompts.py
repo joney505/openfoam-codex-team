@@ -43,7 +43,7 @@ COMMON = """
 绝对不要读取、搜索、解析或引用 task/history.md、task/reader_report.md 、task/current_status.md 或 task/reader-materials.json；前三者只供人类阅读，后者只供编排器判断资料变化。
 不要编辑 task/events.jsonl、task/evidence/、task/history.md、task/reader_report.md、task/reader-materials.json 或 task/workflow.json；编排器会根据你的结构化结果代为追加。`task/case_conditions.md` 是例外：只有 writer 可以读取和更新，其他角色不得修改。
 writer允许直接下载本任务所需的公开论文、数据及原页到获准资料目录，实际保存文件后再交reader核验。仅用于公开资料获取，禁止上传、远端Git或修改全局网络环境；失败记录实际错误与已尝试路径，不以文字截图引用代替图像。
-原生 OpenFOAM 求解器、网格和后处理 stdout/stderr 写入 log/；环境检查、字典审计、编译、smoke test、submission 和 Agent 辅助日志写入 log/workflow/。不得把日志散落到算例根目录。
+原生 OpenFOAM 求解器、网格和后处理 stdout/stderr 写入 log/；环境检查、字典审计、编译、smoke test、submission 和 Agent 辅助日志写入 log/workflow/。不得把日志散落到算例根目录。单项原生程序日志按log/mesh/、log/solver/、log/parallel/、log/postprocess/分类，验证日志归log/validation/或log/workflow/；托管生产仍只写watcher完整运行日志，不另开生产日志。临时文件和MPI临时目录统一置于算例temp/；task/.runtime中的持久编排状态不是可清理临时数据。完整一次运行必须保留全部OpenFOAM命令及stdout/stderr并提供log/README.md入口。确认无须保存的日志及时清除，保留完整运行、失败诊断和验收依据；重复辅助日志须校验内容并记录保留副本，禁止凭文件年龄删除唯一证据。
 只报告实际完成的操作，不虚构文件、命令或计算结果。最终输出必须严格匹配给定 JSON Schema。
 求解器生命周期与隔离规则（所有角色共同遵守）：
 最终保留的每一个自定义求解器及依赖库，必须由 coder 在共享目录 docs/models/<artifact-id>.md 维护完整中文技术说明，在 docs/models/README.md 统一索引，并由其 solver_manifest.references 引用。该人工维护说明独立于自动生成的 docs/solvers 登记摘要，不能被登记摘要覆盖。索引必须列出最终项目、应用及库的产物ID、版本哈希、依赖关系、文档路径和验收状态；不能只说明主求解器而遗漏配套库。

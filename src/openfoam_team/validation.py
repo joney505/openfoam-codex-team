@@ -109,8 +109,9 @@ def _preflight(
         "artifact_id": artifact_id,
         "validation_level": "numerical_startup_only",
     }
+    (case / "temp").mkdir(exist_ok=True)
     temporary = Path(
-        tempfile.mkdtemp(prefix="preflight-", dir=case / "task" / ".runtime")
+        tempfile.mkdtemp(prefix="preflight-", dir=case / "temp")
     )
     report["smoke_case"] = str(temporary.relative_to(case))
 
