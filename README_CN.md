@@ -21,7 +21,7 @@ human -> [reader] -> writer -> runner -> watcher
 | `writer` | 编写算例和三个固定脚本，执行有界验证 | 不编写或编译本地求解器 |
 | `coder` | 检索、编写并授权编译父目录共享求解器 | 不修改算例；未授权时只给方案 |
 | `runner` | 确认生产命令并交给 watcher | 不分析日志，不修改算例输入 |
-| `analyzer` | 只读分析结果、错误和运行期指标 | 不修改文件，不执行算例 |
+| `analyzer` | 分析结果、错误和运行期指标 | 原始数据只读；在编排器指定的 analysis 目录编写与执行后处理，不执行算例 |
 | submission worker | 后台执行 Agent 准备流程 | 同一算例同时只允许一个 |
 | watcher | 独立运行、监控和终止 OpenFOAM | 不判断 CFD 物理有效性 |
 
@@ -430,3 +430,11 @@ cd /path/to/openfoam-codex-team/workflow_scripts
 项目自测不依赖真实算例配置，会检查 Bash、Python、JSON Schema 和单元测试。
 
 当 `preparsed` 模式缺少 PPTX 对应解析输入而交还人类时，返回要求会明确列出已有解析目录、允许解析原件或手工提供工况三种回复方式。材料尚未核验时，不将其描述为已确认的参数缺失；只有重提任务后才继续处理。
+
+## 算例日志与临时文件长期规则
+
+所有运行/验证日志归算例log/分类，完整运行须保留所有OpenFOAM软件输出；临时文件归temp/。确认无须保存的辅助日志及时清理，唯一失败/验收依据不得删除。分类、保留及历史迁移命令见[目录规则](docs/CASE_DIRECTORY_RULES.md)。
+
+## 阶段交付与验证循环修复
+
+阶段契约、启动检查与科学验收分离、受限后处理权限、停滞恢复及 2026-11-16 审计误报核查见 [阶段工作流说明](docs/STAGE_WORKFLOW.md)。旧任务不自动扩大授权；新增 `stage-status`、`stage-resume`，preflight 自动复用有效证据，强制重验需 `--force --reason`。

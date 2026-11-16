@@ -11,6 +11,12 @@
 
 # 更新记录
 
+## 2026-11-16
+
+- 核查 00:39:39 temom-bubble-test coder 错误阻断：本地头文件 gh.H 被旧 gh 正则误识别为网络命令。按完整命令词及字面读取参数分类修复，保留真实网络/越权拦截；增加原始命令及 coder→analyzer 路由回归。
+- 增加原请求提供的阶段契约及交付出口，分开启动检查、阶段运行与科学验收；队列和 watcher 核对用途、参数、时间跨度、核数、运行次数与超时，保留生产禁止及人工停止，不能改标诊断绕过。
+- 启用独立目录受限后处理、基于输入/证据的重复交接恢复、可恢复调度暂停；preflight 默认复用有效证据，字典/网格按依赖复用，强制重验需新问题说明，重验日志独立保留。
+
 ## 2026-11-05
 
 - 收窄返回状态校验：移除按pending_actions非空一律拒绝completed的规则，保留明确交接、权限与运行准入校验。接通need_writer完整候选清单的身份登记及writer候选预检，通过后才接入运行；纯文档交接不要求产物，不再为登记重复编译或新增状态。
@@ -185,3 +191,5 @@ Git 提交中更新本文件，并推送到 `main`，使记录可在 GitHub 仓�
 - [`7d87acc`](https://github.com/joney505/openfoam-codex-team/commit/7d87acc) 修正系统 Python 安装说明。
 - [`c5d8789`](https://github.com/joney505/openfoam-codex-team/commit/c5d8789) 同时支持虚拟环境和系统 Python 运行模式。
 - [`023941b`](https://github.com/joney505/openfoam-codex-team/commit/023941b) 创建 OpenFOAM Codex Agent 工作流初始版本。
+
+- 新增长期算例log/分类和temp/规则、可预览且校验SHA的历史整理工具、保留副本的辅助日志去重；watcher日志归log/workflow，初始化创建temp。

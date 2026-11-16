@@ -114,7 +114,8 @@ def load_continuation_context(case_dir):
             if checkpoint:
                 values = checkpoint.checkpoint['channel_values']
                 for key in ('request', 'solver_artifact_id', 'candidate_artifact_id', 'suspended_tasks',
-                            'reader_request', 'reader_return_to', 'reader_requester', 'reader_parsed_files'):
+                            'reader_request', 'reader_return_to', 'reader_requester', 'reader_parsed_files',
+                            'stage_contract', 'stage_progress'):
                     if key in values:
                         context[key] = values[key]
     if events:

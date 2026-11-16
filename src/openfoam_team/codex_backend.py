@@ -99,14 +99,20 @@ class CodexCliBackend:
             paths["workflow_log"] / f"codex-retry-{role}-{invocation_id}.log"
         )
         workspace = (workspace_dir or case_dir).resolve()
+        analysis_mode = role == "analyzer" and workspace_dir is not None and not read_only
+        if analysis_mode:
+            analysis_root = case_dir.resolve() / "analysis"
+            if (analysis_root.is_symlink() or not workspace.is_relative_to(analysis_root)
+                    or workspace == analysis_root):
+                raise CodexInvocationError("analyzer 写权限只能授予算例 analysis/ 的独立子目录")
         local_tmp = (
-            workspace / ".tmp" if workspace_dir is not None else runtime / "tmp"
+            workspace / "temp" if workspace_dir is not None else paths["temp"]
         )
         local_tmp.mkdir(exist_ok=True)
         paths["workflow_log"].mkdir(parents=True, exist_ok=True)
         sandbox = (
             "read-only"
-            if read_only or role in {"analyzer", "reader", "runner"}
+            if read_only or role in {"reader", "runner"} or (role == "analyzer" and not analysis_mode)
             else "workspace-write"
         )
         command = [
@@ -131,13 +137,22 @@ class CodexCliBackend:
         ]
         if self.model:
             command.extend(["--model", self.model])
+        if analysis_mode:
+            log_dir = case_dir / "log" / "postprocess" / workspace.name
+            if not log_dir.resolve().is_relative_to(case_dir.resolve()):
+                raise CodexInvocationError("analyzer 日志目录越界")
+            log_dir.mkdir(parents=True, exist_ok=True)
+            command.extend(["--config", "sandbox_workspace_write.writable_roots=" + json.dumps([str(log_dir.resolve())])])
+            prompt += f"\n分析工作目录：{workspace}；唯一额外可写日志目录：{log_dir.resolve()}。原始算例只读。stage_delivery.evidence 中路径仍须相对于原始算例目录，而非分析工作目录。\n"
         environment = os.environ.copy()
         environment["TMPDIR"] = str(local_tmp)
+        if analysis_mode:
+            environment["PYTHONDONTWRITEBYTECODE"] = "1"
         started = time.monotonic()
         for attempt in range(1, max_attempts + 1):
             attempt_id = f"{invocation_id}-attempt-{attempt}"
             output_path = runtime / f"{attempt_id}-{role}-result.json"
-            trace_path = runtime / f"{attempt_id}-{role}-codex.jsonl"
+            trace_path = paths["workflow_log"] / f"{attempt_id}-{role}-codex.jsonl"
             attempt_command = list(command)
             output_index = attempt_command.index("--output-last-message") + 1
             attempt_command[output_index] = str(output_path)

@@ -41,9 +41,12 @@ from .watcher import queue_and_spawn
 from .resources import schema_path as packaged_schema_path
 from .locking import serialized_case
 from .validation import check_preflight, case_manifest
+from .stages import StageBoundaryError, request_contract, validate_delivery, progress_route, save_stage
 
 
 class WorkflowState(TypedDict):
+    stage_contract: dict
+    stage_progress: dict
     case_dir: str
     task_id: str
     request: str
@@ -466,6 +469,7 @@ def empty_result(status: str, summary: str) -> Dict[str, Any]:
         "task_outcome": "completed",
         "specific_request": "",
         "pending_actions": [],
+        "stage_delivery": None,
         "timeout_seconds": 0,
         "request_or_discovery": [],
         "data_or_evidence": [],
@@ -867,6 +871,17 @@ def build_workflow(
             load_performance_report(config),
         )
         prompt += f"\n当前工作流已接入的 artifact ID（不代表人类固定版本）：{state.get('solver_artifact_id', '')}。\n"
+        contract = state.get("stage_contract", {})
+        if contract:
+            prompt += (
+                "\n人类阶段契约（不可由角色回报扩大；既有禁止条件仍有效）：\n"
+                + json.dumps(contract, ensure_ascii=False)
+                + "\n阶段进度：" + json.dumps(state.get("stage_progress", {}), ensure_ascii=False)
+                + "\n必须填写stage_delivery：question具体问题、metric指标、criterion判据及来源、"
+                "evidence算例相对路径、decision(advance/repair/block)、next_action通过或失败后的具体动作。"
+                "启动验证不等于科学验收；启动条件满足时推进已授权阶段，不能以尚未完成网格独立性为由反复短验证。"
+                "诊断运行开始前写清上述出口；新增验证必须有新输入或新故障证据。\n"
+            )
         if candidate_artifact_id:
             prompt += f"\n本轮待验证候选产物：{candidate_artifact_id}。writer须用该ID执行preflight；验证通过且ready_for_run后才接入运行。\n"
         suspended_tasks = list(state.get("suspended_tasks", []))
@@ -893,6 +908,12 @@ def build_workflow(
         if role == "maintenance":
             from .maintenance import maintenance_prompt, project_workspace
             prompt = maintenance_prompt({**state, "suspended_tasks": suspended_tasks}, events, project_workspace())
+        if role == "analyzer":
+            prompt += (
+                f"\n本阶段允许受限后处理：原算例 {case_dir.resolve()} 的输入与原始结果只读；"
+                "仅可在本次analysis工作目录写分析脚本和派生数据，在指定log/postprocess目录保存执行日志。"
+                "不得运行网格、求解器或生产入口；脚本只读原始数据，不能改变模型、授权和机器登记。\n"
+            )
         guard: Optional[RunnerGuard] = None
         if role == "reader" and config["reader_document_mode"] == "preparsed":
             prompt += (
@@ -981,6 +1002,12 @@ def build_workflow(
                                 prompt,
                                 workspace_dir=coder_workspace,
                             )
+                        elif role == "analyzer" and isinstance(backend, CodexCliBackend):
+                            analysis_dir = case_dir / "analysis" / state["task_id"]
+                            if not analysis_dir.resolve().is_relative_to(case_dir.resolve()) or analysis_dir.is_symlink() or (case_dir / "analysis").is_symlink():
+                                raise CodexInvocationError("分析目录越界或包含符号链接")
+                            analysis_dir.mkdir(parents=True, exist_ok=True)
+                            result = backend.invoke(role, case_dir, prompt, workspace_dir=analysis_dir)
                         else:
                             reader_invoked = role == "reader"
                             result = backend.invoke(role, case_dir, prompt)
@@ -1184,6 +1211,14 @@ def build_workflow(
             )
 
         run_id = state.get("run_id", "")
+        if contract and role == "writer" and result["status"] == "ready_for_run":
+            try:
+                validate_delivery(result.get("stage_delivery"))
+            except ValueError as exc:
+                result["status"] = "blocked"
+                result["summary"] = str(exc)
+                result["next_request"] = "交 writer：补齐本次验证的问题、指标、判据、证据与后续出口，不重复运行。"
+                result["_handoff_repair"] = True
         if role == "runner" and result["status"] == "launch_requested":
             purpose = result.get("run_purpose", "production")
             if purpose not in {"production", "diagnostic"} or purpose != state.get("approved_run_purpose", "production"):
@@ -1210,7 +1245,8 @@ def build_workflow(
                     compile_allowed=state["compile_allowed"],
                     solver_library=config["solver_library"],
                     primary_run_script=config["primary_run_script"],
-                    task_policy={"run_purpose": state.get("approved_run_purpose", "production"), **{
+                    task_policy={"run_purpose": state.get("approved_run_purpose", "production"),
+                                 "stage_contract": contract, "stage_progress": state.get("stage_progress", {}), **{
                         key: state.get(key, default)
                         for key, default in (
                             ("coder_mode", "auto"), ("solver_artifact_id", ""),
@@ -1224,6 +1260,12 @@ def build_workflow(
                 result["summary"] += f" 后台 watcher 已接管，run_id={run_id}。"
                 result["log_files"] = sorted(
                     set(result["log_files"] + [run["log_path"]])
+                )
+            except StageBoundaryError as exc:
+                result = empty_result("need_writer", f"阶段边界检查未通过，尚未启动计算：{exc}")
+                result["next_request"] = (
+                    "交 writer：将用途、参数和预算收敛至原授权范围，复用仍有效的启动证据。"
+                    "不得自动扩大范围或将生产改标为诊断；确需超出范围时说明具体需要的人类决定。"
                 )
             except (OSError, ValueError, sqlite3.Error) as exc:
                 result = empty_result("issue", f"后台运行启动失败：{exc}")
@@ -1360,7 +1402,17 @@ def build_workflow(
         if role == "analyzer" and state.get("last_status") == "compute_stopped":
             destination = "human"
             result["next_request"] = "计算由人类停止；分析后等待新任务，不自动修改或重启。"
+        stage_enabled = bool(contract or result.get("stage_delivery") or state.get("stage_progress"))
+        destination, stage_progress = progress_route(
+            case_dir, (contract or {"owner": "writer", "phase": "startup", "goal": state["request"]}) if stage_enabled else {},
+            state.get("stage_progress", {}), role, destination, result, run_id
+        )
+        if stage_progress.get("paused"):
+            result["status"] = "scheduling_paused"
+            result["summary"] = "无信息增量的重复交接导致调度暂停，阶段目标和证据已保存。"
+            result["next_request"] = "调度恢复入口：openfoam-team stage-resume --case " + str(case_dir.resolve()) + "；不需要重复编译授权，不改变运行限制。"
         if cycle >= state["max_cycles"] and destination not in {"watcher", "human", "maintenance"}:
+            resume_agent = destination
             destination = "human"
             if result["status"] == "need_writer":
                 result["details"] = list(result["details"]) + [
@@ -1382,6 +1434,11 @@ def build_workflow(
                     f"本任务已用完 {state['max_cycles']} 次接力循环预算，尚未调用 {intended}。"
                     "请查看下方原接力请求；需要继续时，以该请求提交新任务并明确循环预算。"
                 )
+            if stage_enabled:
+                stage_progress.update(paused=True, resume_agent=resume_agent, pause_reason="scheduling_budget")
+                result["status"] = "scheduling_paused"
+                result["summary"] = "阶段调度预算耗尽；不是物理或数值失败，已保存可恢复状态。"
+                result["next_request"] = "使用 openfoam-team stage-resume --case " + str(case_dir.resolve()) + " 继续原交接；运行授权边界不变。\n" + result["next_request"]
         if role == "reader" and destination == "human":
             result = clarify_reader_human_request(
                 case_dir, result, config, state.get("reader_directories", [])
@@ -1433,7 +1490,7 @@ def build_workflow(
                 case_dir,
                 task_id=state["task_id"],
                 run_id=run_id,
-                phase="waiting_for_human" if needs_human else "completed",
+                phase="scheduling_paused" if result["status"] == "scheduling_paused" else "waiting_for_human" if needs_human else "completed",
                 previous_agent=role,
                 next_agent="human" if needs_human else "",
                 waiting_for="人类提供缺失信息或作出具体决定（见后续要求）" if needs_human else "",
@@ -1451,7 +1508,9 @@ def build_workflow(
                 summary=result["summary"],
                 worker_pid=os.getpid(),
             )
-        return {
+        update = {
+            "stage_contract": contract,
+            "stage_progress": stage_progress,
             "cycle": cycle,
             "last_agent": role,
             "last_status": result["status"],
@@ -1498,6 +1557,8 @@ def build_workflow(
                 else state.get("reader_requester", "human")
             ),
         }
+        save_stage(case_dir, {**state, **update})
+        return update
 
     def writer(state: WorkflowState) -> Dict[str, Any]:
         return run_role(state, "writer")
@@ -1627,6 +1688,16 @@ def submit(
     if continuation_context:
         initial.update(continuation_context)
         initial["request"] = continuation_context.get("request", "") + "\n\n本次调整要求：\n" + request
+    new_contract = request_contract(case_dir, request)
+    if new_contract:
+        initial["stage_contract"] = new_contract
+        initial["stage_progress"] = {}
+    elif initial.get("stage_contract"):
+        from .stages import production_forbidden
+        if production_forbidden(request):
+            initial["stage_contract"] = {**initial["stage_contract"], "allowed_purposes": [
+                purpose for purpose in initial["stage_contract"]["allowed_purposes"] if purpose != "production"
+            ]}
     backend = CodexCliBackend(schema_path=schema_path, model=model)
     initial["compile_allowed"] = compile_allowed
     initial["solver_library"] = config["solver_library"]
@@ -1798,6 +1869,8 @@ def continue_after_run(
             "reader_parsed_files": [],
             "suspended_tasks": run["task_policy"].get("suspended_tasks", []),
             "maintenance_calls": run["task_policy"].get("maintenance_calls", 0),
+            "stage_contract": run["task_policy"].get("stage_contract", {}),
+            "stage_progress": run["task_policy"].get("stage_progress", {}),
         }
         schema = packaged_schema_path("agent_result")
         if backend is None:

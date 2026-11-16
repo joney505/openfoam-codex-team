@@ -350,7 +350,7 @@ def find_solver_log(case_dir: Path, preferred: Optional[Path] = None) -> Path:
         sorted(
             (
                 path
-                for path in root.glob("*.log")
+                for path in [*root.glob("*.log"), *(root / "solver").glob("*")]
                 if path.is_file() and not path.is_symlink()
             ),
             key=lambda path: path.stat().st_mtime_ns,

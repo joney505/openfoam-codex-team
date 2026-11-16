@@ -12,6 +12,7 @@ from openfoam_team.storage import initialize_case
 from openfoam_team.validation import preflight, check_preflight, case_manifest
 from openfoam_team.run_store import RunStore
 from openfoam_team.watcher import monitor_run
+from openfoam_team.stages import check_stage_run, stage_scope
 
 
 @unittest.skipUnless(
@@ -46,10 +47,16 @@ class OpenFOAMIntegration(unittest.TestCase):
         self.assertEqual(case_manifest(self.case), before)
         self.assertEqual(check_preflight(self.case), [])
         self.assertGreaterEqual(report["checks"]["smoke"]["steps_observed"], 3)
+        self.assertTrue(preflight(self.case, timeout=30, steps=10)["reused"])
         (self.case / "0/U").write_text(
             (self.case / "0/U").read_text().replace("(1 0 0)", "(2 0 0)")
         )
         self.assertTrue(check_preflight(self.case))
+        updated = preflight(self.case, timeout=30, steps=10)
+        self.assertEqual(updated["status"], "passed", updated)
+        self.assertTrue(updated["checks"]["mesh"]["reused"])
+        self.assertNotEqual(updated["checks"]["smoke"]["log"], report["checks"]["smoke"]["log"])
+        self.assertTrue((self.case / report["checks"]["smoke"]["log"]).exists())
 
     def test_mpi_solver_runs_through_watcher(self):
         self.assertIsNotNone(shutil.which("mpirun"))
@@ -62,6 +69,12 @@ class OpenFOAMIntegration(unittest.TestCase):
         )
         report = preflight(self.case, timeout=30, steps=10)
         self.assertEqual(report["status"], "passed", report)
+        contract = dict(id="mpi-baseline", phase="baseline", owner="writer",
+                        goal="isolated baseline integration", case_dir=str(self.case.resolve()),
+                        allowed_purposes=["diagnostic"], max_end_time=10, max_ranks=2,
+                        max_wall_seconds=60, max_runs=1, parameter_bounds={},
+                        stop_patterns=["FOAM FATAL ERROR"])
+        check_stage_run(self.case, contract, "diagnostic", 60, [])
         store = RunStore(self.case)
         run = store.create(
             "mpi",
@@ -72,6 +85,8 @@ class OpenFOAMIntegration(unittest.TestCase):
             0,
             None,
             input_manifest=case_manifest(self.case),
+            task_policy={"run_purpose": "diagnostic", "stage_contract": contract,
+                         "stage_scope": stage_scope(self.case, contract)},
         )
         completed = monitor_run(self.case, run["run_id"], 0.05, False)
         self.assertEqual(completed["status"], "completed", completed)

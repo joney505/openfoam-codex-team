@@ -20,8 +20,11 @@ COMPILE_COMMAND = re.compile(
     re.MULTILINE,
 )
 REMOTE_COMMAND = re.compile(
-    r"\b(git\b.{0,200}\b(push|pull|fetch)\b|gh\b|scp\b|sftp\b|ssh\b|"
-    r"rsync\b|curl\b|wget\b|git\b.{0,200}\bremote\s+(add|set-url))",
+    # Match complete executable words, not gh.H, ssh_config or path components.
+    # Keep interpreter bodies visible: shell_audit_text suppresses only proven data.
+    r"(?<![\w./-])(?:[^\s;|&()'\"]*/)?"
+    r"(?:git\s+[^\n;|&]{0,200}?(?:push|pull|fetch|remote\s+(?:add|set-url))"
+    r"|gh|scp|sftp|ssh|rsync|curl|wget)(?=$|[\s;|&()'\"])",
     re.IGNORECASE,
 )
 SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".C", ".H"}

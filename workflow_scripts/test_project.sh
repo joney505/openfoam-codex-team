@@ -15,6 +15,13 @@ command -v "$PYTHON_COMMAND" >/dev/null || {
     exit 2
 }
 cd "$PROJECT_DIR"
+mkdir -p "$PROJECT_DIR/temp" "$PROJECT_DIR/log/validation"
+export TMPDIR="$PROJECT_DIR/temp"
+export PYTHONPYCACHEPREFIX="$PROJECT_DIR/temp/python-cache"
+if [[ "${OPENFOAM_TEST_LOG_ACTIVE:-0}" != 1 ]]; then
+    OPENFOAM_TEST_LOG_ACTIVE=1 bash "$SCRIPT_DIR/test_project.sh" "$@" 2>&1 | tee "$PROJECT_DIR/log/validation/test-project.log"
+    exit "${PIPESTATUS[0]}"
+fi
 
 bash -n submit_task.sh
 for script in workflow_scripts/*.sh; do

@@ -154,6 +154,11 @@ def parser() -> argparse.ArgumentParser:
     )
     show = commands.add_parser("status", help="show workflow configuration")
     show.add_argument("--case", required=True, type=Path)
+    stage_status = commands.add_parser("stage-status", help="show persisted stage progress and scheduling pauses")
+    stage_status.add_argument("--case", required=True, type=Path)
+    stage_resume = commands.add_parser("stage-resume", help="resume a stage scheduling pause without widening run permissions")
+    stage_resume.add_argument("--case", required=True, type=Path)
+    stage_resume.add_argument("--max-cycles", type=int, default=3)
     script_check = commands.add_parser(
         "script-check", help="validate the three fixed case scripts"
     )
@@ -163,6 +168,8 @@ def parser() -> argparse.ArgumentParser:
     validation.add_argument("--timeout", type=int, default=120)
     validation.add_argument("--steps", type=int, default=10)
     validation.add_argument("--solver-artifact-id", default="")
+    validation.add_argument("--force", action="store_true", help="rerun even when matching startup evidence is valid; record the new question in the stage plan")
+    validation.add_argument("--reason", default="", help="new evidence or question requiring a forced revalidation")
     runs = commands.add_parser("runs", help="list persistent calculation runs")
     runs.add_argument("--case", required=True, type=Path)
     runs.add_argument("--run-id")
@@ -297,6 +304,12 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     from .watcher import recover_active, request_stop
     from .workflow import check_case_script_contracts, submit
     from .validation import preflight
+    if args.command in {"stage-status", "stage-resume"}:
+        from .stages import resume_stage
+        value = (resume_stage(args.case.resolve(), args.max_cycles) if args.command == "stage-resume"
+                 else json.loads((args.case / "task/.runtime/stage.json").read_text()))
+        print(json.dumps(value, ensure_ascii=False, indent=2))
+        return
     if args.command == "solver-add-references":
         from .solver_registry import add_artifact_references
         record = add_artifact_references(
@@ -382,7 +395,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     if args.command == "preflight":
         try:
             value = preflight(case_dir, timeout=args.timeout, steps=args.steps,
-                              artifact_id=args.solver_artifact_id)
+                              artifact_id=args.solver_artifact_id, force=args.force, reason=args.reason)
         except (OSError, ValueError, RuntimeError) as exc:
             raise SystemExit(str(exc)) from exc
         print(json.dumps(value, ensure_ascii=False, indent=2))
