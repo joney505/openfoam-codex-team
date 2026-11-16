@@ -79,6 +79,12 @@ def queue_and_spawn(
     if failures:
         raise ValueError(" ".join(failures))
     store = RunStore(case_dir)
+    from .stages import check_stage_run, check_request_restrictions, stage_scope
+    check_request_restrictions(case_dir, request, (task_policy or {}).get("run_purpose", "production"))
+    check_stage_run(case_dir, (task_policy or {}).get("stage_contract", {}),
+                    (task_policy or {}).get("run_purpose", "production"), timeout_seconds, store.list())
+    if (task_policy or {}).get("stage_contract"):
+        task_policy = {**task_policy, "stage_scope": stage_scope(case_dir, task_policy["stage_contract"])}
     run = store.create(
         task_id,
         request,
@@ -209,6 +215,14 @@ def _monitor_owned(
                 exit_code=exit_code,
                 termination_reason="用户请求停止。",
             )
+            break
+        from .stages import stage_stop_reason
+        reason = stage_stop_reason(case_dir, run)
+        if reason:
+            terminate_process_group(run, grace_seconds=10, child=child)
+            exit_code = child.wait() if child is not None else None
+            store.update(run_id, status="failed", ended_at=now_iso(), exit_code=exit_code,
+                         termination_reason=reason)
             break
         if (
             run["timeout_seconds"] > 0
@@ -342,6 +356,10 @@ def _start_child(
 ) -> subprocess.Popen[Any]:
     config = load_config(case_dir)
     purpose = run["task_policy"].get("run_purpose", "production")
+    from .stages import check_stage_run, check_request_restrictions
+    check_request_restrictions(case_dir, run["request"], purpose)
+    check_stage_run(case_dir, run["task_policy"].get("stage_contract", {}), purpose,
+                    run["timeout_seconds"], store.list(), run["run_id"])
     if purpose not in {"production", "diagnostic"}:
         raise ValueError("invalid persisted run purpose")
     command = validate_run_command(run["command"], config["primary_run_script"])

@@ -22,6 +22,7 @@ PHASE_LABELS = {
     "processing_result": "正在处理 Agent 返回结果",
     "waiting_for_run": "正在等待 OpenFOAM 计算",
     "waiting_for_human": "正在等待人类处理",
+    "scheduling_paused": "调度已暂停（目标和证据已保存，非物理失败）",
     "waiting_for_maintenance": "工作流因项目内部维护问题停止",
     "completed": "本次提交已结束（不代表算例整体完成）",
     "failed": "工作流异常",
@@ -164,7 +165,7 @@ def human_status(case_dir: Path) -> str:
         lines.append(f"说明：{status['summary']}")
     # Older status snapshots stored only a generic wait label. Show the actual
     # final handoff as well, scoped to this task, without rewriting old records.
-    if phase in {"waiting_for_human", "waiting_for_maintenance", "completed", "routing"} and task_id:
+    if phase in {"waiting_for_human", "waiting_for_maintenance", "completed", "routing", "scheduling_paused"} and task_id:
         try:
             events = read_events(case_dir, task_id)
         except (OSError, ValueError):
@@ -180,6 +181,8 @@ def human_status(case_dir: Path) -> str:
                 lines.append(f"人类待办：无；下一执行角色为 {destination}。")
             elif phase == "completed":
                 lines.append("人类待办：无必需操作，结果供查阅。")
+            elif phase == "scheduling_paused":
+                lines.append("这是调度暂停，不是物理验收失败；stage-resume 可恢复既有目标、证据和授权边界。")
             if latest.get("next_request"):
                 lines.append("具体后续要求：\n" + latest["next_request"])
             lines.append("当前简报：task/current_status.md；完整依据：task/history.md。")

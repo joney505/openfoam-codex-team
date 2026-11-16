@@ -142,7 +142,29 @@ def shell_audit_text(command: str) -> str:
             for pos in range(index + 1, end):
                 lines[pos] = "\n" if lines[pos].endswith("\n") else ""
         index = end + 1
-    return _mask_search_arguments("".join(lines))
+    return _mask_literal_read_arguments(_mask_search_arguments("".join(lines)))
+
+
+def _mask_literal_read_arguments(command: str) -> str:
+    """A literal filename passed to cat/head/etc. is not an executable.
+
+    Keep expansions and process substitutions visible and do not cross shell
+    operators. Unknown interpreters remain subject to conservative auditing.
+    """
+    pattern = re.compile(
+        r"(?P<head>(?:^|[;|&\n])\s*(?:/[^\s;|&()]+/)?"
+        r"(?:cat|head|tail|nl|sha256sum|ls)\b)(?P<args>[^;|&\n()]*)", re.M
+    )
+    def mask(match):
+        args = match['args']
+        if '$' in args or '`' in args or '<<' in args:
+            return match[0]
+        try:
+            shlex.split(args)
+        except ValueError:
+            return match[0]
+        return match['head'] + ' ' * len(args)
+    return pattern.sub(mask, command)
 
 
 def _mask_search_arguments(command: str) -> str:

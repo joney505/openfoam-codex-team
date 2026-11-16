@@ -41,6 +41,50 @@
     "run_purpose": {"type": "string", "enum": ["production", "diagnostic"], "description": "writer 审核、runner 核对的运行用途；非运行回报填写 production，不表示已获生产授权。"},
     "specific_request": {"type": "string", "description": "完整中文说明当前问题、目标、范围及验收条件。"},
     "pending_actions": {"type": "array", "items": {"type": "string"}, "description": "按顺序写清负责角色、操作对象、具体动作及完成标准；无待办时为空。"},
+    "stage_delivery": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "question": {
+          "type": "string"
+        },
+        "metric": {
+          "type": "string"
+        },
+        "criterion": {
+          "type": "string"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "decision": {
+          "type": "string",
+          "enum": [
+            "advance",
+            "repair",
+            "block"
+          ]
+        },
+        "next_action": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "question",
+        "metric",
+        "criterion",
+        "evidence",
+        "decision",
+        "next_action"
+      ],
+      "additionalProperties": false,
+      "description": "阶段契约启用时填写验证问题、指标、判据来源、证据文件和出口；旧任务可为null。"
+    },
     "solver_manifest": {
       "type": ["object", "null"],
       "properties": {
@@ -64,6 +108,7 @@
   "required": [
     "status",
     "task_outcome",
+    "stage_delivery",
     "summary",
     "details",
     "files_changed",

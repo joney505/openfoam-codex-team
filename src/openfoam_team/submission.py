@@ -316,7 +316,7 @@ def run_job(job_path: Path, lock_fd: int) -> int:
             allow_active_run=job.get("allow_active_run", False),
         )
         job.update(
-            status="completed",
+            status="scheduling_paused" if result.get("last_status") == "scheduling_paused" else "completed",
             ended_at=now_iso(),
             last_agent=result.get("last_agent", ""),
             last_status=result.get("last_status", ""),

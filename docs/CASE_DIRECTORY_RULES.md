@@ -12,6 +12,7 @@
 |log/postprocess/|后处理程序stdout/stderr；数值数据仍在postProcessing/|
 |log/validation/|字典检查及辅助验证|
 |log/workflow/|环境、脚本启动、agent、watcher和测试套件日志|
+|analysis/<task_id>/|独立派生分析脚本和数据；原始算例数据只读，临时文件置于该目录的 temp/|
 |temp/|算例临时文件、MPI会话缓存等可再生成中间数据|
 
 完整运行日志必须保留该次所有OpenFOAM软件的命令、stdout/stderr和退出失败信息，不能只有主求解器的末尾输出。托管生产仍由watcher统一捕获，脚本继承stdout/stderr，不另开生产日志；原有运行库索引保持有效。独立脚本可同时保留分类单程序日志和完整运行日志。重跑用新算例目录或既有托管run ID，不覆盖独有失败或验收证据。

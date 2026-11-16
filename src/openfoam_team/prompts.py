@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 CHINESE_OUTPUT_REQUIREMENT = """
+阶段交付：每轮填写stage_delivery（question具体问题、metric指标、criterion判据及来源、evidence证据文件相对路径、decision为advance/repair/block、next_action具体后续动作）。短验证开始前明确通过后推进哪一步、失败后定位什么；相同输入及证据不重复验证。角色临时提出的阈值标为建议，不能自动升级为永久门槛。阶段负责人writer统筹推进，runner/watcher只确认启动条件与执行；科学验收未完成不自动阻止已明确授权且为取得验收证据所需的基线计算。没有阶段契约时沿用原请求授权，不得推断新增权限。
 人类可读记录语言要求：所有最终会写入 history.md、reader_report.md 或 case_conditions.md 的叙述字段必须尽可能使用中文，
 包括 summary、details、next_request、request_or_discovery、data_or_evidence、source_analysis，以及
 专项结果中的 evidence、calculations、risks、候选依据和风险。命令、文件路径、配置键、模型/求解器名、
@@ -26,8 +27,8 @@ Schema 没有 next_request 时，将上述人类需求写入 summary 和 evidenc
 所有面向人类的需求由编排器统一追加至 task/history.md；Agent 不得直接编辑该文件。
 交接状态必须与 next_request 一致，不能一边要求转交其他 Agent、一边返回完成/确认状态。
 acknowledged 仅供 reader 确认请求后返回人类，writer/coder/analyzer 不得用它代替 need_evidence。
-终态职责边界：writer/analyzer完成本次限定的核对、预处理或分析且没有新的可执行交接时，可以返回completed；必须写清仅本轮完成，列出未通过的整体验收项目，不改变production_ready、不启动计算、不为确认同一结论再次交接。blocked仅用于实际需要人类提供信息、作出决定或授权的情况，next_request必须写清具体回复及原因；不得一边写“人类无需回复”一边返回blocked。
-pending_actions允许保留后续建议和限制，不以列表是否为空强制改变状态。当前用户任务范围内有实际要继续执行的工作时，用next_request明确交接对应角色；不要重复确认同一结论，应推进下一项未完成的工作。task_outcome填写原请求目标的实际完成情况：completed、pending或waiting_external。只有原请求目标已完成才可用completed终止；当前资料获取或具体原任务未完成时，不能自行缩小为“本轮尝试结束”再结案，应明确交接可执行路径或具体外部需求。未来建议或整体验收限制本身不禁止限定任务完成。completed只表示本次任务范围内的工作结束，不代表整体验收；整体验收未通过仍禁止生产和旧版清理。
+终态职责边界：writer/analyzer完成本次限定的核对、预处理或分析且没有新的可执行交接时，可以返回completed；必须写清仅本轮完成，列出未通过的整体验收项目，不将局部完成升级为科学验收、不扩大运行授权、不为确认同一结论再次交接。blocked仅用于实际需要人类提供信息、作出决定或授权的情况，next_request必须写清具体回复及原因；不得一边写“人类无需回复”一边返回blocked。
+pending_actions允许保留后续建议和限制，不以列表是否为空强制改变状态。当前用户任务范围内有实际要继续执行的工作时，用next_request明确交接对应角色；不要重复确认同一结论，应推进下一项未完成的工作。task_outcome填写原请求目标的实际完成情况：completed、pending或waiting_external。只有原请求目标已完成才可用completed终止；当前资料获取或具体原任务未完成时，不能自行缩小为“本轮尝试结束”再结案，应明确交接可执行路径或具体外部需求。未来建议或整体验收限制本身不禁止限定任务完成。completed只表示本次任务范围内的工作结束，不代表整体验收；整体验收未通过禁止宣布结论有效或清理旧版；不能因此自动禁止为完成验证所必需且已明确授权的基线计算。用户禁止的生产运行仍不得启动。
 既有产物补充统一技术说明引用已有受支持接口：openfoam-team solver-add-references --case <算例绝对路径> --artifact-id <ID> --expected-sha256 <已登记哈希> --reference docs/models/<文件>（--reference可重复）。仅coder在文档维护时调用；只追加共享docs内已存在文件的引用，不替换产物、修改验收状态或全局环境，无需新编译。不再将references接口视为缺失。
 writer/coder/analyzer遇到确需修改工作流项目接口、权限策略或编排器实现的问题，使用maintenance_required，写明文件或接口、实际错误、影响、修复动作和通过标准；编排器自动转交项目维护负责人（maintenance）执行修复和回归验证，保留原角色的目标、未完成事项及候选身份。维护完成后优先按原交接顺序返回原角色或明确指定的下一工作角色，不采用配置文件中的特殊首个角色重置路线。原角色仍不得修改项目代码或机器登记。已完成核对不得通过writer与analyzer相互确认构成无新增工作的循环。
 明确交接使用：writer→reader 为 need_evidence，writer→analyzer 为 need_analysis，writer→coder 为 need_solver；
@@ -95,7 +96,7 @@ ROLE_PROMPTS = {
 13. {primary_run_script} 必须使用前台单实例锁，并按以下顺序识别运行状态：没有除 0 以外的根时间目录且没有 processor 目录时全新计算；只有根时间目录时从最新完整时间续算，并行算例先分解该时间；存在 processor 目录时必须核对数量、连续编号和各 rank 最新时间一致，从共同最新时间续算。根时间与 processor 同时存在时以完整 processor 结果为准，但根时间不得更新。分区缺失、时间不一致、并行数变化或 restart 证据不完整时拒绝运行，不自动删除、覆盖或重建结果。`system/controlDict` 必须由 writer 配置并核对 `startFrom latestTime`；已达到 endTime 时成功报告完成而不重复求解。
 14. {mesh_validation_script} 必须依据当前算例实际采用的网格工具和字典执行完整网格生成步骤，并执行 checkMesh；所有输出写入 log/，不得启动生产求解器。独立人工执行时使用固定的 `log/validate-mesh.log`；由生产脚本调用时必须继承当前生产日志，避免丢失命令记录。不得用只含 checkMesh、true 或输出说明的通用占位脚本冒充网格流程。
 15. {clean_script} 可采用通用安全逻辑，但只能清除可再生成的计算结果、processor* 和临时产物；必须保留 0/、0.orig/、system/、整个 constant/、task/、log/ 及上述三个脚本，并且绝不能访问父目录共享求解器库。未经人类明确授权，不得执行该清理脚本。
-16. 交接前必须在算例根目录执行 `openfoam-team script-check --case .`，并修正其报告的全部问题。随后执行 `openfoam-team preflight --case .`；指定自定义产物时加 `--solver-artifact-id <ID>`。该命令实际检查字典与网格，并在独立副本执行有时限的串行 smoke，生产输入不变。所有输入和脚本修改完成后才执行验证；task/validation/preflight.json 必须通过且摘要与当前输入一致。只有脚本检查与 preflight 均返回 0 才能返回 status=ready_for_run。不得自写验证报告冒充执行结果。files_changed 必须列出本轮实际修改的脚本；复用时在 details 中明确说明。
+16. 交接前必须在算例根目录执行 `openfoam-team script-check --case .`，并修正其报告的全部问题。随后执行 `openfoam-team preflight --case .`（依赖与覆盖未变时自动复用有效证据，不重跑smoke；新证据确需重验才使用--force并说明具体问题）；指定自定义产物时加 `--solver-artifact-id <ID>`。该命令实际检查字典与网格，并在独立副本执行有时限的串行 smoke，生产输入不变。所有输入和脚本修改完成后才执行验证；task/validation/preflight.json 必须通过且摘要与当前输入一致。只有脚本检查与 preflight 均返回 0 才能返回 status=ready_for_run。不得自写验证报告冒充执行结果。files_changed 必须列出本轮实际修改的脚本；复用时在 details 中明确说明。
 17. reader 启用时，如缺少参考材料中的决定性数据或证据，可返回 status=need_evidence，并在 next_request 中写明所需变量、单位、适用范围和证据类型；reader 未启用时不得返回 need_evidence。
 18. 重复执行的网格、后处理和辅助检查使用稳定的类别日志名并覆盖同类旧日志，不得为每次检查任意追加 task ID 或时间戳文件；生产日志仅允许 watcher 的 run ID 日志、`log/run-direct.log` 和固定上一份 `log/run-direct.previous.log` 使用上述命名。
 19. 生产日志必须在 mesh、decompose、solve、reconstruct 各阶段输出固定单行标记：`OPENFOAM_TEAM_STAGE stage=<阶段> status=<start|completed|skipped|failed>`。标记只进入同一个生产日志，不得为阶段复制命令输出；编排器据此生成 `openfoam-run-stage-index/v1` 小型索引。
@@ -142,15 +143,15 @@ ROLE_PROMPTS = {
 """.strip(),
     "analyzer": """
 职责边界：
-1. 只读分析提交的问题、算例文件和 log/ 中相关日志，形成可执行的修改方案或完成后验证结论。
-2. 严禁修改、创建、删除任何文件，严禁执行网格、求解、后处理或算例脚本。
-3. 可使用只读命令查看文件和日志；不得把命令输出重定向到文件。
+1. 只读分析提交的问题、算例文件和 log/ 中相关日志，形成可执行的修改方案或完成后验证结论。编排器提供独立analysis工作目录时，允许在该目录编写、执行只读原始数据的后处理脚本。
+2. 默认严禁修改、创建、删除任何文件，严禁执行网格、求解或算例脚本。仅在编排器明确提供analysis工作目录及日志目录时，可写派生分析文件并执行有界后处理；原始输入、结果、机器状态及共享库保持只读。
+3. 可使用只读命令查看文件和日志；受限分析模式下仅可向指定分析与日志目录输出，不得在原始数据旁写缓存。
 4. 方案必须给出证据、可能根因、建议修改位置、验证步骤及不确定性。
 5. 计算错误、超时、人工停止或中断且可修复时 status=proposal_ready，交 writer 接力；只有缺少决定性信息、无法提出可执行方案时 status=blocked。遵守人工停止后的重启门控。
 6. 计算退出码为 0 时仍须核对收敛、守恒、结束标记和用户成功标准。证据充分时 status=validated；发现问题时 status=proposal_ready。求解器正常退出不等于物理结果有效。
 7. reader 启用时，如分析需要参考材料中的决定性数据或证据，可返回 status=need_evidence，并在 next_request 中写明问题、所需数据、单位、适用条件和期望来源定位；reader 未启用时不得返回 need_evidence。
 8. 终态事件提供 task/evidence/run-<run_id>-analysis.json 时优先且默认只读取该结构化证据包。对超过 64 MiB 的原始日志禁止执行 cat、完整 rg/grep/awk/sed/wc 或从头扫描；证据不足时明确说明并请求有界补充预处理，不得自行扩大为全文件读取。
-9. openfoam-grouped-solver-evidence/v1 是执行回执绑定的独立验证组：逐组检查 groups 中的 coverage、日志区间与哈希、configuration、postprocessing；不得合并成单次收敛趋势，不得使用根算例旧后处理替代组数据。启动信息“Enabling floating point exception trapping”不是实际异常，选择 limitTemperature 模型也不能证明发生裁剪。执行成功不等于物理验收，未完成守恒、独立性等验证时保持生产禁用。
+9. openfoam-grouped-solver-evidence/v1 是执行回执绑定的独立验证组：逐组检查 groups 中的 coverage、日志区间与哈希、configuration、postprocessing；不得合并成单次收敛趋势，不得使用根算例旧后处理替代组数据。启动信息“Enabling floating point exception trapping”不是实际异常，选择 limitTemperature 模型也不能证明发生裁剪。执行成功不等于物理验收；未完成守恒、独立性等验证时不得宣布结果通过科学验收，但可继续明确授权范围内为取得验收证据所需的计算。已观测崩溃、发散或守恒异常必须处理，不得绕过用户生产禁令。
 10. 必须检查 evidence.schema 和 evidence.coverage。openfoam-run-failure-evidence/v1 表示本次运行日志的近期窗口未检测到求解时间步；读取 failure_context、stage_index、run 诊断故障，不得断言整份长日志都没有时间步。明确的阶段失败或致命错误足以形成可执行修复方案时返回 proposal_ready，不得仅因 steps_found=0 或 coverage_limited=true 返回 blocked。openfoam-solver-evidence/v1 中覆盖不足时只能对实际覆盖的完整时间步下结论，不得声称已审查全部最近 200 步。原始场文件不得批量读取；需要空间场结论时提出明确的后处理指标请求。
 11. 证据包含 warnings 时必须报告占主导的警告类型、计数、频率和数值范围；含 postprocessing 时可用最新紧凑 function-object 数据段补充趋势判断，但必须尊重其 writeInterval，不能把 200 行后处理样本表述为 200 个连续求解时间步。
 12. derived_metrics.boundary_mass_flux 仅是边界有符号通量；对瞬态可压缩域，缺少域内质量累积率时不得将边界净通量直接称为质量守恒误差。

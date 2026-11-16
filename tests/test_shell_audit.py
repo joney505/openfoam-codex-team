@@ -27,6 +27,35 @@ PY
 
 
 class ShellAuditTests(unittest.TestCase):
+    def test_incident_20261116_local_gh_header_is_not_github_cli(self):
+        script = ('tail -n 16 logs/temom-thermal-audit-of10-v1.log\n'
+                  'cat /home/syhun/OpenFOAM/OpenFOAM-10/src/finiteVolume/cfdTools/general/include/gh.H\n'
+                  'cat solvers/temomBubbleHeatFoam/temomBubbleHeatFoam.C | tail -n 65')
+        for command in (script, shlex.join(['/bin/bash', '-lc', script])):
+            with self.subTest(command=command), tempfile.TemporaryDirectory() as temp:
+                value = empty_result('need_analysis', '构建已完成，交分析负责人审查')
+                value['_trace_commands'] = [command]
+                checked = enforce_coder_policy(Path(temp), value, str(Path(temp)/'localSolver'), True)
+                self.assertEqual(checked['status'], 'need_analysis', checked['details'])
+                self.assertNotIn('_coder_policy_repair', checked)
+
+    def test_real_remote_executables_still_block_after_header_read(self):
+        for command in ('gh api repos/owner/repo', '/usr/bin/gh repo view',
+                        'git -C repo push origin main', 'git fetch', 'curl https://example.com',
+                        'ssh host true', 'scp artifact host:/tmp/', 'wget https://example.com'):
+            with self.subTest(command=command), tempfile.TemporaryDirectory() as temp:
+                checked = self.check_policy(Path(temp), 'cat /local/gh.H\n' + command, True)
+                self.assertEqual(checked['status'], 'blocked')
+                self.assertFalse(checked['_coder_policy_repair'])
+
+    def test_literal_read_paths_and_substitution_boundaries(self):
+        with tempfile.TemporaryDirectory() as temp:
+            for command in ('cat docs/gh', 'head -n 5 docs/ssh', 'tail logs/curl', '/usr/bin/cat /opt/include/gh.H'):
+                self.assertEqual(self.check_policy(Path(temp), command, True)['status'], 'solver_not_required')
+            for command in ('cat "$(curl https://example.com)"', 'cat <(ssh host true)',
+                            'cat docs/gh; /usr/bin/gh repo view'):
+                self.assertEqual(self.check_policy(Path(temp), command, True)['status'], 'blocked')
+
     def test_hash_lambda_and_appended_commands_are_report_data(self):
         record = """python3 -B - <<'PY'
 from pathlib import Path

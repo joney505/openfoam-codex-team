@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import tempfile
 import fcntl
+import uuid
 from pathlib import Path
 
 from .guard import input_files, _digest
@@ -72,19 +73,30 @@ def check_preflight(case: Path, artifact_id: str = "") -> list[str]:
 
 
 def preflight(
-    case: Path, *, timeout: int = 120, steps: int = 10, artifact_id: str = ""
+    case: Path, *, timeout: int = 120, steps: int = 10, artifact_id: str = "", force: bool = False,
+    reason: str = ""
 ) -> dict:
+    if not 1 <= steps <= 100 or not 1 <= timeout <= 3600:
+        raise ValueError("preflight requires 1-100 smoke steps and a 1-3600 second timeout")
+    if force and not reason.strip():
+        raise ValueError("强制重验必须通过 --reason 记录新证据或新问题")
     lock_path = case.resolve() / "task" / ".runtime" / "preflight.lock"
     with lock_path.open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise RuntimeError("该算例已有 preflight 正在执行。") from exc
-        return _preflight(case, timeout=timeout, steps=steps, artifact_id=artifact_id)
+        if not force and not check_preflight(case, artifact_id):
+            report = json.loads((case / REPORT).read_text())
+            if (report.get("artifact_id", "") == artifact_id
+                    and report["checks"]["smoke"].get("steps_observed", 0) >= steps):
+                return {**report, "reused": True}
+        return _preflight(case, timeout=timeout, steps=steps, artifact_id=artifact_id, force=force, reason=reason)
 
 
 def _preflight(
-    case: Path, *, timeout: int = 120, steps: int = 10, artifact_id: str = ""
+    case: Path, *, timeout: int = 120, steps: int = 10, artifact_id: str = "", force: bool = False,
+    reason: str = ""
 ) -> dict:
     """Run syntax/mesh checks and an isolated serial smoke run with hard limits."""
     case = case.resolve()
@@ -97,7 +109,13 @@ def _preflight(
     if not all(identity.values()):
         raise ValueError("请先加载目标 OpenFOAM 环境。")
     inputs = case_manifest(case)
-    log_root = case / "log" / "workflow"
+    # Keep old validation evidence immutable, even after a failed revalidation.
+    log_root = case / "log" / "workflow" / ("preflight-" + uuid.uuid4().hex)
+    log_root.mkdir(parents=True)
+    try:
+        previous = json.loads((case / REPORT).read_text()) if not force else {}
+    except (OSError, ValueError):
+        previous = {}
     report = {
         "schema": "openfoam-preflight/v1",
         "status": "failed",
@@ -108,6 +126,14 @@ def _preflight(
         "commands": [],
         "artifact_id": artifact_id,
         "validation_level": "numerical_startup_only",
+        "plan": {
+            "question": "当前输入、网格和所选求解器能否读取并推进？",
+            "metric": "字典解析、Mesh OK、完整时间步、正常结束及致命错误",
+            "criterion": f"字典与网格通过，至少{min(steps, 3)}个完整时间步，正常End且无致命数值错误",
+            "on_pass": "进入原请求已授权的基线或验证阶段；不代表科学验收通过",
+            "on_fail": "依据失败的具体检查定位修复；输入改变后只重验受影响部分",
+            "new_evidence_or_question": reason,
+        },
     }
     (case / "temp").mkdir(exist_ok=True)
     temporary = Path(
@@ -138,12 +164,27 @@ def _preflight(
                     child.wait()
                     raise
 
+    def dependencies(name):
+        return {key: value for key, value in inputs.items()
+                if (not key.startswith("constant/polyMesh/") if name == "dictionaries"
+                    else key.startswith(("constant/", "system/")))}
+
+    def reuse(name):
+        if previous.get("artifact_id", "") != artifact_id:
+            return False
+        check = reusable_component(case, previous, name, dependencies(name), identity)
+        if check:
+            report["checks"][name] = {**check, "reused": True}
+        return bool(check)
+
     def record(name, log, passed):
         report["checks"][name] = {
             "passed": bool(passed),
             "log": str(log.relative_to(case)),
             "sha256": _digest(log),
         }
+        if name in {"dictionaries", "mesh"}:
+            report["checks"][name]["dependencies"] = dependencies(name)
 
     try:
         # Copy only initial inputs; existing production results are never touched.
@@ -156,26 +197,28 @@ def _preflight(
             ):
                 raise ValueError(f"preflight 不接受输入树中的符号链接：{name}")
             shutil.copytree(source, temporary / name)
-        syntax_log = log_root / "preflight-dictionaries.log"
-        syntax_log.write_text("")
-        syntax_ok = True
-        for directory in ("0", "system", "constant"):
-            for path in sorted((temporary / directory).iterdir()):
-                if path.is_file() and path.suffix not in {".stl", ".obj", ".gz"}:
-                    syntax_ok &= (
-                        run(["foamDictionary", "-expand", str(path)], syntax_log) == 0
-                    )
-        record("dictionaries", syntax_log, syntax_ok)
-        if not syntax_ok:
-            raise ValueError("字典语法检查失败。")
-        mesh_log = log_root / "preflight-mesh.log"
-        mesh_log.write_text("")
-        mesh_ok = run(["checkMesh", "-case", str(temporary)], mesh_log) == 0
-        mesh_text = mesh_log.read_text(errors="replace")
-        mesh_ok &= "Mesh OK." in mesh_text and "Failed " not in mesh_text
-        record("mesh", mesh_log, mesh_ok)
-        if not mesh_ok:
-            raise ValueError("网格检查未通过。")
+        if not reuse("dictionaries"):
+            syntax_log = log_root / "preflight-dictionaries.log"
+            syntax_log.write_text("")
+            syntax_ok = True
+            for directory in ("0", "system", "constant"):
+                for path in sorted((temporary / directory).iterdir()):
+                    if path.is_file() and path.suffix not in {".stl", ".obj", ".gz"}:
+                        syntax_ok &= (
+                            run(["foamDictionary", "-expand", str(path)], syntax_log) == 0
+                        )
+            record("dictionaries", syntax_log, syntax_ok)
+            if not syntax_ok:
+                raise ValueError("字典语法检查失败。")
+        if not reuse("mesh"):
+            mesh_log = log_root / "preflight-mesh.log"
+            mesh_log.write_text("")
+            mesh_ok = run(["checkMesh", "-case", str(temporary)], mesh_log) == 0
+            mesh_text = mesh_log.read_text(errors="replace")
+            mesh_ok &= "Mesh OK." in mesh_text and "Failed " not in mesh_text
+            record("mesh", mesh_log, mesh_ok)
+            if not mesh_ok:
+                raise ValueError("网格检查未通过。")
         control = temporary / "system" / "controlDict"
 
         def value(key):
@@ -255,3 +298,17 @@ def _preflight(
         if report["status"] == "passed":
             shutil.rmtree(temporary)
     return report
+
+
+def reusable_component(case: Path, previous: dict, name: str, dependencies: dict, identity: dict) -> dict:
+    check = previous.get("checks", {}).get(name, {})
+    if (previous.get("schema") != "openfoam-preflight/v1" or previous.get("environment") != identity
+            or check.get("passed") is not True or check.get("dependencies") != dependencies):
+        return {}
+    try:
+        path = case / check["log"]
+        if not path.resolve().is_relative_to(case.resolve()) or _digest(path) != check["sha256"]:
+            return {}
+    except (OSError, KeyError):
+        return {}
+    return check
