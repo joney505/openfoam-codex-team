@@ -162,6 +162,7 @@ ALLOW_SOLVER_COMPILE=false # 持久授权开关；修改后执行 ./initialize.s
 | 发现或授权配置 forceCoeffs 参数 | `./discover_force_coeffs.sh` | 默认只报告；双重授权后可修改 controlDict |
 | 查看当前 Agent、等待对象、下一目标和计算摘要 | `./agent_status.sh` | 否 |
 | 查看全部或指定 run | `./list_runs.sh` | 否 |
+| 查看求解进度、耗时和最新日志 | `./run_progress.sh` | 否 |
 | 每 2 秒持续刷新高可读状态 | `./monitor.sh` | 否；`Ctrl-C` 只退出显示 |
 | 停止指定或最新活动计算 | `./stop_run.sh` | 向计算进程组发停止请求 |
 | 暂停算例并关闭全部工作流后台进程 | `./shutdown_workflow.sh` | 停止 Agent、watcher、复查 worker 和活动计算 |
@@ -173,6 +174,16 @@ ALLOW_SOLVER_COMPILE=false # 持久授权开关；修改后执行 ./initialize.s
 
 `stop_run.sh` 默认自动选择最新的 `queued/running/stop_requested` run。需要操作指定 run
 时，在 `workflow.local.conf` 设置 `TARGET_RUN_ID`，完成后再清空。
+
+`./run_progress.sh` 优先查看活动计算，空闲时查看最近一次已登记的计算。默认显示最近 20 行日志，
+汇总最新 `Time`、求解器累计墙钟及 CPU 耗时，以及工作流自身的运行耗时。每次最多读取日志末尾 256 KiB。
+用 `--watch` 每 2 秒刷新，按 `Ctrl-C` 退出显示。用 `--lines 0` 只看摘要。也可通过 `--case`、`--run-id`
+指定目标，命令行参数优先于配置文件。
+
+```bash
+./run_progress.sh --watch --lines 30
+./run_progress.sh --case /path/to/case --run-id <run_id>
+```
 
 提交脚本返回的 `task_id` 可在 `./agent_status.sh` 查看。实时节点状态保存在
 `task/.runtime/agent-status.json`，由编排器原子更新，不写入 Agent 通信上下文，因此不会增加

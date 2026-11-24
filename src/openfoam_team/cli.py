@@ -173,6 +173,11 @@ def parser() -> argparse.ArgumentParser:
     runs = commands.add_parser("runs", help="list persistent calculation runs")
     runs.add_argument("--case", required=True, type=Path)
     runs.add_argument("--run-id")
+    progress = commands.add_parser("run-progress", help="show recent solver log and elapsed time")
+    progress.add_argument("--case", required=True, type=Path)
+    progress.add_argument("--run-id", default="")
+    progress.add_argument("--lines", type=int, default=20, help="raw log lines to show (0 disables the tail)")
+    progress.add_argument("--watch", action="store_true", help="refresh every two seconds")
     submissions = commands.add_parser(
         "submissions", help="list detached agent workflow submissions"
     )
@@ -284,8 +289,17 @@ def parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[Sequence[str]] = None) -> None:
-    args = parser().parse_args(argv)
+    argument_parser = parser()
+    args = argument_parser.parse_args(argv)
     case_dir = args.case.expanduser().resolve()
+    if args.command == "run-progress":
+        from .run_progress import show_run_progress
+        if args.lines < 0:
+            argument_parser.error("--lines 必须为非负整数")
+        if not (case_dir / "task/workflow.json").is_file():
+            argument_parser.error(f"算例未初始化：{case_dir}")
+        show_run_progress(case_dir, args.run_id, args.lines, args.watch)
+        return
     if args.command == "agent-status":
         print(human_status(case_dir), end="")
         return

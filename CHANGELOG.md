@@ -11,6 +11,10 @@
 
 # 更新记录
 
+## 2026-11-24
+
+- 新增 `workflow_scripts/run_progress.sh` 与 `openfoam-team run-progress`，只读查看托管计算的阶段、当前求解步、耗时和日志尾部，支持持续刷新。
+
 ## 2026-11-16
 
 - 核查 00:39:39 temom-bubble-test coder 错误阻断：本地头文件 gh.H 被旧 gh 正则误识别为网络命令。按完整命令词及字面读取参数分类修复，保留真实网络/越权拦截；增加原始命令及 coder→analyzer 路由回归。

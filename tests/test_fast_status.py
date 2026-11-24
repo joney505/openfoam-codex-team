@@ -76,3 +76,42 @@ assert not any(x in sys.modules for x in (
                                 env=env, check=True, capture_output=True, text=True, timeout=5)
         self.assertEqual(result.stdout.strip(), 'ready')
         self.assertEqual(calls.read_text().splitlines(), [f'agent-status --case {self.case}'])
+
+    def test_run_progress_uses_registered_logs_and_keeps_solver_timing_in_reconstruct(self):
+        from openfoam_team.run_progress import run_progress
+
+        database = self.case / 'task/runs.sqlite3'
+        self.assertIn('暂无已登记的计算', run_progress(self.case))
+        self.assertFalse(database.exists())
+        store = RunStore(self.case)
+        previous = store.create('previous', '', 'bash run_case.sh', 120, 3, 0, None)
+        store.update(
+            previous['run_id'], status='completed', exit_code=0,
+            started_at='2026-11-23T10:00:00+08:00', ended_at='2026-11-23T10:00:15+08:00',
+        )
+        run = store.create('current', '', 'bash run_case.sh', 120, 3, 0, None)
+        self.assertIn('日志尚不可用', run_progress(self.case))
+        store.update(run['run_id'], status='running')
+        path = self.case / run['log_path']
+        path.write_text(
+            'OPENFOAM_TEAM_STAGE stage=mesh status=start\n'
+            'Time = 0s\n'
+            'OPENFOAM_TEAM_STAGE stage=solve status=start\n'
+            'Time = 25s\n'
+            'ExecutionTime = 12.4 s  ClockTime = 13 s\n'
+            'Time = 26s\n'
+            'OPENFOAM_TEAM_STAGE stage=solve status=completed\n'
+            'OPENFOAM_TEAM_STAGE stage=reconstruct status=start\n'
+            'Time = 0s\n'
+            'partial output'
+        )
+        display = run_progress(self.case, tail_lines=1)
+        self.assertIn(run['run_id'], display)
+        self.assertIn('并行重构 · 进行中', display)
+        self.assertIn('（Time）：26s', display)
+        self.assertIn('墙钟 13 s，CPU 12.4 s（记录于 Time = 25s）', display)
+        self.assertIn('最近 1 行原始日志\nTime = 0s', display)
+        self.assertNotIn('partial output', display)
+        past = run_progress(self.case, previous['run_id'], tail_lines=0)
+        self.assertIn('工作流运行耗时：15 s', past)
+        self.assertIn('退出码：0', past)
