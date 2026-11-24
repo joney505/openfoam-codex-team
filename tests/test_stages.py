@@ -96,6 +96,19 @@ class StageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '物理输入或网格变化'):
             check_stage_run(self.case, c, 'diagnostic', 60, [previous])
 
+    def test_terminal_audit_block_preserves_previous_stage_delivery(self):
+        progress = {"last_delivery": delivery()}
+        blocked = empty_result("blocked", "编排器回滚了受保护文件。")
+        blocked["details"] = ["customSolver.C"]
+
+        destination, after = progress_route(
+            self.case, contract(self.case), progress, "writer", "human", blocked, ""
+        )
+
+        self.assertEqual(destination, "human")
+        self.assertEqual(after, progress)
+        self.assertEqual(blocked["details"], ["customSolver.C"])
+
     def test_log_timestamp_and_wallclock_changes_are_not_new_evidence(self):
         log = self.case/'log/metric.log'
         log.write_text('Date : Nov 15\nTime = 0.1\nheat flux = 10\nExecutionTime = 2 s\n')

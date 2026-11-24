@@ -3503,6 +3503,24 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(guard.restore_violations(), ["escaped.o"])
             self.assertFalse(escaped_object.exists())
 
+    def test_writer_guard_accepts_native_surface_check_output(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            diagnostic = case / "selfInterPoints.obj"
+            for content in (b"", b"v -0.25 1e-4 2\nv 0 1 2\n"):
+                guard = SolverSourceGuard(case)
+                guard.capture()
+                diagnostic.write_bytes(content)
+                self.assertEqual(guard.restore_violations(), [])
+                self.assertEqual(diagnostic.read_bytes(), content)
+
+            guard = SolverSourceGuard(case)
+            guard.capture()
+            diagnostic.write_bytes(b"\x7fELF")
+            (case / "custom.obj").write_bytes(b"object")
+            self.assertEqual(guard.restore_violations(), ["custom.obj", "selfInterPoints.obj"])
+            self.assertFalse(diagnostic.exists())
+
     def test_solver_source_guard_and_runner_guard_restore_outside_changes(self):
         with tempfile.TemporaryDirectory() as temp:
             case = Path(temp)

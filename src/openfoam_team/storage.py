@@ -529,6 +529,20 @@ def append_history(
         body.extend("- " + _markdown_prose(value).replace("\n", "\n  ") for value in details)
     else:
         body.append("本条没有提供额外说明。")
+    delivery = result.get("stage_delivery") or {}
+    if delivery:
+        body += ["", "**阶段交付**", ""]
+        for key, label in (("question", "核查问题"), ("criterion", "判据"),
+                           ("metric", "实测结果"), ("next_action", "下一步")):
+            if delivery.get(key):
+                value = _markdown_prose(delivery[key]).replace("\n", "\n  ")
+                body.append(f"- **{label}**　{value}")
+        decision = {"advance": "按阶段推进或交付", "repair": "修正后复核", "block": "暂缓"}.get(delivery.get("decision"))
+        if decision:
+            body.append(f"- **处理结论**　{decision}")
+        if delivery.get("evidence"):
+            body += ["", "**阶段证据**", ""]
+            body.extend(f"- {_markdown_code(path)}" for path in delivery["evidence"])
     # Preserve the complete handoff, including older responses with no action list.
     if legacy_request and (actions or legacy_request != request):
         body += ["", "完整后续要求：", "", _markdown_prose(legacy_request)]
@@ -578,15 +592,23 @@ def append_history(
 
 def write_current_status(case_dir: Path, agent: str, result: Dict[str, Any], *, destination: str) -> None:
     """Replace the small human view; history/events retain the complete record."""
-    needs_human = destination == "human" and result.get("status") in {
+    blocked_at_handoff = destination == "human" and result.get("status") in {
         "blocked", "issue", "compile_authorization_required", "insufficient"
     }
     request = str(result.get("next_request") or "").strip()
+    if blocked_at_handoff:
+        responsibility = "等待人类决定" if request else "工作流已暂停交接"
+    else:
+        responsibility = "项目维护负责人（自动执行）" if destination == "maintenance" else destination or agent
     lines = ["# 当前任务", "", f"更新时间：{now_iso()}",
              f"当前结论：{_markdown_prose(result.get('summary', '无摘要'))}",
-             f"执行责任：{'等待人类决定' if needs_human else '项目维护负责人（自动执行）' if destination == 'maintenance' else destination or agent}", ""]
-    if needs_human:
-        lines += ["## 人类待办", "", _markdown_prose(request or "回报缺少具体决策项，应由编排器补齐。")]
+             f"执行责任：{responsibility}", ""]
+    if blocked_at_handoff:
+        lines += ["## 人类待办", "", _markdown_prose(request) if request else "本条未提出需人类处理的事项。"]
+        details = result.get("details") or []
+        if details:
+            lines += ["", "## 问题详情", ""]
+            lines.extend(f"- {_markdown_prose(_markdown_single_line(item))}" for item in details[:3])
     else:
         lines += ["人类待办：无。", "", "## 下一步工作", "",
                   _markdown_prose(request)

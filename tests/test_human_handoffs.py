@@ -9,6 +9,27 @@ from openfoam_team.timestep import _record_agent_result
 
 
 class HumanHandoffTests(unittest.TestCase):
+    def test_block_details_and_stage_delivery_are_readable(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case = Path(temp)
+            paths = initialize_case(case, [])
+            append_history(case, "writer", {
+                "status": "blocked", "summary": "算例文件审计中止了交接。",
+                "details": ["已回滚 customSolver.C。"],
+                "stage_delivery": {
+                    "question": "窄区是否连通？", "metric": "最少一个单元。",
+                    "criterion": "至少一个单元", "evidence": ["log/mesh/gap.log"],
+                    "decision": "block", "next_action": "复核审计结果。",
+                },
+            }, destination="human")
+            card = (case / "task/current_status.md").read_text()
+            history = paths["history"].read_text()
+            self.assertIn("## 问题详情", card)
+            self.assertIn("已回滚 customSolver.C", card)
+            self.assertNotIn("等待人类决定", card)
+            for expected in ("核查问题", "最少一个单元", "至少一个单元", "log/mesh/gap.log", "复核审计结果"):
+                self.assertIn(expected, history)
+
     def test_current_view_is_replaced_and_history_retains_full_details(self):
         with tempfile.TemporaryDirectory() as temp:
             case = Path(temp)

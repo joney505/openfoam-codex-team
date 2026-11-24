@@ -224,6 +224,9 @@ def progress_route(case: Path, contract: dict, progress: dict, role: str,
     if not contract:
         return destination, progress
     delivery = result.get("stage_delivery")
+    # A terminal block can originate in the orchestrator before a delivery is accepted.
+    if not delivery and result["status"] == "blocked" and destination == "human":
+        return destination, progress
     try:
         validate_delivery(delivery)
     except ValueError as exc:

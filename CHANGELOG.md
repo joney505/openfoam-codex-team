@@ -20,6 +20,11 @@
 
 - 新增 `workflow_scripts/run_progress.sh` 与 `openfoam-team run-progress`，只读查看托管计算的阶段、当前求解步、耗时和日志尾部，支持持续刷新。
 
+## 2026-11-23
+
+- 修复 `surfaceCheck -checkSelfIntersection` 生成的 `selfInterPoints.obj` 被误判为编译产物的问题。例外限定在算例根目录的非可执行普通文件，内容须为空或仅包含三坐标 OBJ 顶点行。
+- 状态简报显示拦截原因和实际人类待办。历史记录列出阶段判据、指标、证据和后续动作。编排器在接收阶段交付前拦截的任务保留其原始拦截原因。
+
 ## 2026-11-16
 
 - 核查 00:39:39 temom-bubble-test coder 错误阻断：本地头文件 gh.H 被旧 gh 正则误识别为网络命令。按完整命令词及字面读取参数分类修复，保留真实网络/越权拦截；增加原始命令及 coder→analyzer 路由回归。

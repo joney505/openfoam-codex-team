@@ -1041,7 +1041,10 @@ def build_workflow(
                     "blocked",
                     "writer 越权修改了算例内的求解器源码或编译产物，编排器已回滚。",
                 )
-                result["details"] = restored_sources
+                result["details"] = [
+                    f"已回滚 {path}。该路径被算例求解器源码及编译产物保护规则命中。"
+                    for path in restored_sources
+                ]
             result = enforce_script_contracts(
                 case_dir,
                 config["primary_run_script"],

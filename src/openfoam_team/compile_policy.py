@@ -30,6 +30,19 @@ REMOTE_COMMAND = re.compile(
 SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".C", ".H"}
 BUILD_SUFFIXES = {".o", ".obj", ".a", ".so", ".dep", ".d"}
 RELOCATION_COMMAND = re.compile(r"(?<![\w.-])(cp|mv|install|ln)(?![\w.-])")
+OBJ_COORDINATE = rb"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
+SURFACE_CHECK_VERTEX = re.compile(rb"v(?:[ \t]+" + OBJ_COORDINATE + rb"){3}[ \t]*\r?\n?")
+
+
+def _is_surface_check_output(path: Path) -> bool:
+    """Foundation surfaceCheck writes an empty file or one OBJ vertex per hit."""
+    if path.is_symlink() or path.stat().st_mode & 0o111:
+        return False
+    with path.open("rb") as stream:
+        for line in iter(lambda: stream.readline(256), b""):
+            if len(line) == 256 or not SURFACE_CHECK_VERTEX.fullmatch(line):
+                return False
+    return True
 
 
 class SolverSourceGuard:
@@ -77,6 +90,8 @@ class SolverSourceGuard:
                 continue
             relative = path.relative_to(self.case_dir)
             if "task/.runtime" in relative.as_posix():
+                continue
+            if relative == Path("selfInterPoints.obj") and _is_surface_check_output(path):
                 continue
             legacy_solver_file = relative.parts[0] == "localSolver"
             if (
