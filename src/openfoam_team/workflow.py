@@ -1402,6 +1402,11 @@ def build_workflow(
         if role == "analyzer" and state.get("last_status") == "compute_stopped":
             destination = "human"
             result["next_request"] = "计算由人类停止；分析后等待新任务，不自动修改或重启。"
+        # Admission is complete here. Scheduling may replace ready_for_run with
+        # scheduling_paused below; that must not discard the reviewed purpose.
+        approved_run_purpose = state.get("approved_run_purpose", "production")
+        if role == "writer" and result.get("status") == "ready_for_run":
+            approved_run_purpose = result.get("run_purpose", "production")
         stage_enabled = bool(contract or result.get("stage_delivery") or state.get("stage_progress"))
         destination, stage_progress = progress_route(
             case_dir, (contract or {"owner": "writer", "phase": "startup", "goal": state["request"]}) if stage_enabled else {},
@@ -1519,11 +1524,7 @@ def build_workflow(
             "result_summary": result["summary"],
             "run_id": run_id,
             "coder_calls": coder_calls,
-            "approved_run_purpose": (
-                result.get("run_purpose", "production")
-                if role == "writer" and result.get("status") == "ready_for_run"
-                else state.get("approved_run_purpose", "production")
-            ),
+            "approved_run_purpose": approved_run_purpose,
             "solver_artifact_id": (
                 active_artifact_id if (role == "coder" and result.get("status") == "solver_ready")
                 or (role == "writer" and result.get("status") == "ready_for_run")

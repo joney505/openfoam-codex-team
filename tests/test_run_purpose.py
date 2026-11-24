@@ -1,3 +1,5 @@
+import copy
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -8,6 +10,8 @@ from openfoam_team.run_store import RunStore
 from openfoam_team.storage import initialize_case, load_config
 from openfoam_team.watcher import _start_child, queue_and_spawn
 from openfoam_team.workflow import build_workflow, empty_result
+from openfoam_team.stages import progress_route, resume_stage
+from test_stages import delivery
 from test_workflow import write_contract_scripts, record_preflight_fixture
 
 
@@ -76,6 +80,103 @@ class RunPurposeTests(unittest.TestCase):
                 launch.assert_not_called()
                 self.assertEqual([x.args[0] for x in backend.invoke.call_args_list], ['writer','runner','writer'])
                 self.assertEqual(final['next_agent'], 'human')
+
+    def test_review_survives_pause_resume_and_watcher(self):
+        for pause in ('repeated_handoff', 'scheduling_budget'):
+            for purpose in ('diagnostic', 'production'):
+                with self.subTest(pause=pause, purpose=purpose):
+                    writer = empty_result('ready_for_run', '有限范围启动审核通过')
+                    writer.update(run_purpose=purpose, stage_delivery=delivery())
+                    resumed_writer = copy.deepcopy(writer)
+                    initial = self.state()
+                    initial.update(approved_run_purpose='production' if purpose == 'diagnostic' else 'diagnostic',
+                                   run_timeout=86400)
+                    if pause == 'repeated_handoff':
+                        # Seed the same content signature and its first recovery;
+                        # the next real writer handoff must take the pause path.
+                        c = dict(owner='writer', phase='startup', goal=initial['request'])
+                        _, progress = progress_route(self.case, c, {}, 'writer', 'runner', writer, '')
+                        progress['recoveries'] = list(progress['signatures'])
+                        initial['stage_progress'] = progress
+                    else:
+                        initial.update(cycle=3, max_cycles=3)
+                    backend = Mock()
+                    backend.invoke.return_value = writer
+                    with patch('openfoam_team.workflow.queue_and_spawn') as queue:
+                        paused = build_workflow(backend).invoke(initial)
+                    queue.assert_not_called()
+                    self.assertEqual(paused['last_status'], 'scheduling_paused')
+                    saved = json.loads((self.case/'task/.runtime/stage.json').read_text())
+                    self.assertEqual(saved['approved_run_purpose'], purpose)
+                    self.assertEqual(saved['run_timeout'], 86400)
+                    # Resume still requires useful progress, not replaying the
+                    # same paused decision. Supply a compact owner review.
+                    evidence = self.case/'log/validation/resume-review.txt'
+                    evidence.parent.mkdir(exist_ok=True)
+                    evidence.write_text(f'恢复交接已合并：{pause}，审核用途{purpose}，保持原范围。')
+                    resumed_writer['stage_delivery']['evidence'] = ['log/validation/resume-review.txt']
+
+                    runner = empty_result('launch_requested', '执行已审核有限范围')
+                    runner.update(run_purpose=purpose, run_command='bash ./run_case.sh',
+                                  timeout_seconds=86400, stage_delivery=delivery())
+                    resumed_backend = Mock()
+                    resumed_backend.invoke.side_effect = (
+                        [resumed_writer, runner] if pause == 'repeated_handoff' else [runner])
+
+                    def invoke(case, thread, restored, unused_backend, entry, limit):
+                        self.assertEqual(restored['approved_run_purpose'], purpose)
+                        self.assertEqual(entry, 'writer' if pause == 'repeated_handoff' else 'runner')
+                        return build_workflow(resumed_backend, entry_point=entry).invoke(restored)
+
+                    # Exercise the supported resume loader and real queue/store;
+                    # replace only external agent execution and process creation.
+                    with patch('openfoam_team.workflow._invoke_persistent', side_effect=invoke), patch(
+                        'openfoam_team.watcher.spawn_watcher'
+                    ):
+                        final = resume_stage(self.case, 5)
+                    self.assertEqual(final['next_agent'], 'watcher')
+                    prompt = resumed_backend.invoke.call_args.args[2]
+                    self.assertIn(f'writer 已审核的本次运行用途：{purpose}', prompt)
+                    store = RunStore(self.case)
+                    run = store.get(final['run_id'])
+                    self.assertEqual(run['task_policy']['run_purpose'], purpose)
+                    self.assertEqual(run['timeout_seconds'], 86400)
+                    self.assertEqual(run['command'], '/bin/bash ./run_case.sh')
+                    with patch('openfoam_team.watcher.subprocess.Popen', return_value=Mock(pid=os.getpid())) as launch:
+                        _start_child(self.case, store, run)
+                    env = launch.call_args.kwargs['env']
+                    self.assertEqual(env['OPENFOAM_TEAM_RUN_PURPOSE'], purpose)
+                    self.assertEqual(env['OPENFOAM_TEAM_RECONSTRUCT_POLICY'],
+                                     'none' if purpose == 'diagnostic' else 'latest')
+                    store.update(run['run_id'], status='completed')
+
+    def test_failed_admission_does_not_approve_purpose(self):
+        for failure in ('preflight', 'scripts', 'delivery', 'purpose'):
+            with self.subTest(failure=failure):
+                writer = empty_result('ready_for_run', '请求启动审核')
+                writer.update(run_purpose='diagnostic', stage_delivery=delivery())
+                initial = self.state()
+                initial.update(approved_run_purpose='production', max_cycles=1, cycle=1)
+                if failure == 'scripts':
+                    (self.case/'run_case.sh').unlink()
+                elif failure == 'delivery':
+                    from test_stages import contract
+                    initial['stage_contract'] = contract(self.case)
+                    writer['stage_delivery'] = None
+                elif failure == 'purpose':
+                    writer['run_purpose'] = 'unknown'
+                backend = Mock()
+                backend.invoke.return_value = writer
+                with patch('openfoam_team.workflow.check_preflight',
+                           return_value=['输入身份失效'] if failure == 'preflight' else []), patch(
+                    'openfoam_team.workflow.queue_and_spawn'
+                ) as queue:
+                    final = build_workflow(backend).invoke(initial)
+                queue.assert_not_called()
+                self.assertEqual(final['approved_run_purpose'], 'production')
+                if failure == 'scripts':
+                    write_contract_scripts(self.case)
+                    record_preflight_fixture(self.case)
 
     def test_invalid_persisted_purpose_never_starts_child(self):
         store = RunStore(self.case)
