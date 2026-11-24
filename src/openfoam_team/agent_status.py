@@ -98,7 +98,7 @@ def human_status(case_dir: Path) -> str:
     submissions = _submission_records(case_dir)
     run_error = ""
     try:
-        runs = _run_records(case_dir)
+        runs = read_run_records(case_dir)
     except (OSError, sqlite3.Error) as exc:
         runs = []
         run_error = str(exc)
@@ -260,19 +260,23 @@ def _submission_lock_held(case_dir: Path) -> bool:
     return False
 
 
-def _run_records(case_dir: Path) -> list[dict[str, Any]]:
+def read_run_records(case_dir: Path, run_id: str = "") -> list[dict[str, Any]]:
     """Read current runs without migrations, writes or 30-second busy waits."""
     database = case_paths(case_dir)['runs_database']
     if not database.is_file():
         return []
     with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True, timeout=0.1)) as connection:
         connection.row_factory = sqlite3.Row
-        columns = 'run_id, status, command, log_path, heartbeat_at, termination_reason, created_at'
-        rows = connection.execute(
-            f"SELECT {columns} FROM runs WHERE status IN ('queued','running','stop_requested') "
-            f"OR run_id = (SELECT run_id FROM runs ORDER BY created_at DESC LIMIT 1) "
-            "ORDER BY created_at DESC"
-        ).fetchall()
+        columns = ('run_id, status, command, log_path, heartbeat_at, termination_reason, '
+                   'created_at, started_at, ended_at, exit_code')
+        if run_id:
+            rows = connection.execute(f"SELECT {columns} FROM runs WHERE run_id = ?", (run_id,)).fetchall()
+        else:
+            rows = connection.execute(
+                f"SELECT {columns} FROM runs WHERE status IN ('queued','running','stop_requested') "
+                "OR run_id = (SELECT run_id FROM runs ORDER BY created_at DESC LIMIT 1) "
+                "ORDER BY created_at DESC"
+            ).fetchall()
     return [dict(row) for row in rows]
 
 

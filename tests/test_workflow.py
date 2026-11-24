@@ -919,6 +919,7 @@ class WorkflowTests(unittest.TestCase):
             "initialize.sh",
             "install_recovery_service.sh",
             "list_runs.sh",
+            "run_progress.sh",
             "monitor.sh",
             "recover.sh",
             "service_status.sh",
