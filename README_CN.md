@@ -1,5 +1,7 @@
 # OpenFOAM Codex 五 Agent 工作流
 
+[求解器技术档案维护规范与14节模板](docs/SOLVER_DOSSIER.md)
+
 2026-09-22 可靠性更新：runner 改为严格只读，新增生产前 `preflight`，并修复并发启动、
 恢复策略、产物版本核验和时间步回滚。升级与验证边界见 [可靠性说明](docs/reliability.md)。
 

@@ -33,6 +33,7 @@ def initialize_solver_library(root: Path) -> None:
         "registry/solvers",
         "registry",
         "docs/solvers",
+        "docs/models",
         "logs",
         "validation",
         ".locks",
@@ -41,10 +42,20 @@ def initialize_solver_library(root: Path) -> None:
     index = root / "registry" / "index.json"
     if not index.exists():
         _atomic_json(index, {"schema": "openfoam-solver-index/v1", "artifacts": []})
+    models = root / "docs" / "models" / "README.md"
+    if not models.exists():
+        models.write_text(
+            "# 求解器与依赖库技术档案\\n\\n"
+            "按用途列出当前应用、配套库、诊断候选和历史版本。每个制品链接一份中文正文。\\n\\n"
+            "|用途与应用或库|制品 ID|SHA256|依赖|技术说明|验收状态|\\n"
+            "|---|---|---|---|---|---|\\n",
+            encoding="utf-8",
+        )
     readme = root / "docs" / "README.md"
     if not readme.exists():
         readme.write_text(
             "# 本地求解器目录\n\n"
+            "[求解器与依赖库技术档案](models/README.md) · 按用途查找控制方程、源码和验证边界。\n\n"
             "本目录由 OpenFOAM Agent 工作流维护。`solvers/` 存放自定义求解器工程，"
             "`src/` 存放运行时库和其他模型；每个构建工程的最终产物进入 `artifacts/`。"
             "`registry/` 是机器事实来源，"

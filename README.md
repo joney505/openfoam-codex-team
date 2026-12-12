@@ -171,6 +171,8 @@ openfoam-team solver-add-references --case /path/to/case \
 自定义路径仅在调用它的子进程生效，库仅由需要它的算例显式加载。
 验收需同时检查自定义运行和关闭自定义调用后的原生运行。
 
+[求解器技术档案维护规范与14节模板](docs/SOLVER_DOSSIER.md)涵盖开发、交接和最终复核。共享库从 `docs/README.md` 进入技术档案索引。
+
 最终保留的每个自定义求解器和依赖库必须在共享目录
 `docs/models/<artifact-id>.md` 保存完整中文技术说明，由 `docs/models/README.md`
 统一索引，并在对应 manifest 的 `references` 中引用。该说明独立于自动生成的登记摘要。

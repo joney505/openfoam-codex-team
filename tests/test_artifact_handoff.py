@@ -76,7 +76,7 @@ class ArtifactHandoffTests(unittest.TestCase):
             (root/'artifacts/demo-v1/libDemo.so').write_bytes(b'\x7fELFold')
             original = json.loads(before)
             doc = root/'docs/models/demo.md'
-            doc.parent.mkdir()
+            self.assertTrue(doc.parent.is_dir())
             doc.write_text('控制方程与来源')
             updated = add_artifact_references(root, 'demo-v1', original['artifact_sha256'], ['docs/models/demo.md'])
             self.assertEqual(updated['references'], ['test', 'docs/models/demo.md'])
@@ -268,3 +268,30 @@ class ArtifactHandoffTests(unittest.TestCase):
                 register_solver_result(library, value)
             self.assertFalse((library/'registry/solvers/demo-v2.json').exists())
             self.assertEqual((library/'registry/solvers/demo-v1.json').read_bytes(), before)
+
+
+class SolverDossierTests(unittest.TestCase):
+    def test_index_navigation_and_preservation(self):
+        from openfoam_team.solver_registry import initialize_solver_library
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            initialize_solver_library(root)
+            homepage = root / 'docs/README.md'
+            models = root / 'docs/models/README.md'
+            self.assertIn('(models/README.md)', homepage.read_text())
+            self.assertIn('验收状态', models.read_text())
+            for path in (homepage, models):
+                path.write_text('人工内容')
+            initialize_solver_library(root)
+            for path in (homepage, models):
+                self.assertEqual(path.read_text(), '人工内容')
+
+    def test_common_prompt_covers_dossier_sections(self):
+        from openfoam_team.prompts import COMMON
+        spec = Path(__file__).resolve().parents[1] / 'docs/SOLVER_DOSSIER.md'
+        sections = [row.split('|')[2] for row in spec.read_text().splitlines()
+                    if row.startswith('|') and row.split('|')[1].isdigit()]
+        self.assertEqual(len(sections), 14)
+        for section in sections:
+            self.assertIn(section, COMMON)
+        self.assertIn('逐项方程追溯表', COMMON)
