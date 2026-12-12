@@ -72,6 +72,9 @@ class RunStore:
                 for row in connection.execute("PRAGMA table_info(runs)").fetchall()
             }
             for name, sql_type in (
+                ("stop_requested_at", "TEXT"),
+                ("worker_exit", "INTEGER"),
+                ("worker_end", "TEXT"),
                 ("watcher_pid", "INTEGER"),
                 ("watcher_start_ticks", "TEXT"),
                 ("handler_pid", "INTEGER"),
@@ -232,11 +235,30 @@ class RunStore:
             raise ValueError(f"Unknown run fields: {sorted(unknown)}")
         updates: Dict[str, Any] = dict(fields)
         if status is not None:
+            if status not in (ACTIVE_STATES | TERMINAL_STATES) - {"queued"}:
+                raise ValueError("invalid next run state")
+            if status == "stop_requested":
+                updates["stop_requested_at"] = now_iso()
             updates["status"] = status
         if not updates:
             return False
         assignments = ", ".join(f"{key} = ?" for key in updates)
         with self._connect() as connection:
+            if status is not None:
+                connection.execute("BEGIN IMMEDIATE")
+                row = connection.execute("SELECT status FROM runs WHERE run_id=?", (run_id,)).fetchone()
+                if not row or row[0] not in ACTIVE_STATES:
+                    return False
+                if status == "running" and row[0] != "queued":
+                    return False
+                if row[0] == "stop_requested":
+                    if status not in TERMINAL_STATES:
+                        return False
+                    # An accepted stop wins a race with a late completion.
+                    if status != "stopped":
+                        status = updates["status"] = "stopped"
+                        fields["termination_reason"] = updates["termination_reason"] = "用户已请求停止。"
+                        assignments = ", ".join(f"{key} = ?" for key in updates)
             cursor = connection.execute(
                 f"UPDATE runs SET {assignments} WHERE run_id = ?"
                 + (" AND status = ?" if expected_status else ""),
@@ -247,6 +269,15 @@ class RunStore:
         if status is not None:
             self.append_event(run_id, status, fields)
         return True
+
+    def record_exit(self, run_id: str, code: int) -> None:
+        """Only the recorded launcher may publish the shell result, once."""
+        with self._connect() as connection:
+            connection.execute(
+                "UPDATE runs SET worker_exit=?, worker_end=? WHERE run_id=? "
+                "AND pid=? AND process_start_ticks=? AND worker_end IS NULL",
+                (code, now_iso(), run_id, os.getpid(), process_start_ticks(os.getpid())),
+            )
 
     def claim_handler(self, run_id: str) -> bool:
         with self._connect() as connection:

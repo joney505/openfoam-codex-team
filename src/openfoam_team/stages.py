@@ -269,9 +269,10 @@ def save_stage(case: Path, state: dict) -> None:
         _atomic_json(case / "task" / ".runtime" / "stage.json", state)
 
 
-def stage_stop_reason(case: Path, run: dict) -> str:
+def stage_stop_reason(case: Path, run: dict, *, final: bool = False) -> str:
     patterns = run.get("task_policy", {}).get("stage_contract", {}).get("stop_patterns", [])
-    if not patterns:
+    limit = run.get("task_policy", {}).get("stage_contract", {}).get("max_ranks")
+    if not patterns and not limit:
         return ""
     path = case / run["log_path"]
     if not path.is_file():
@@ -285,21 +286,27 @@ def stage_stop_reason(case: Path, run: dict) -> str:
     offset = cursor.get("offset", 0)
     if offset > path.stat().st_size:
         offset = 0
-    overlap = max(len(p.encode()) for p in patterns) - 1
+    overlap = max([128] + [len(p.encode()) - 1 for p in patterns])
     tail = bytes.fromhex(cursor.get("tail", "")) if offset else b""
     with path.open("rb") as stream:
         stream.seek(offset)
         # Bounded work per poll; preserve the cursor so no middle interval is skipped.
-        for _ in range(4):
+        peak = cursor.get("peak_ranks", 0) if offset else 0
+        for _ in range(1 + path.stat().st_size // (1024 * 1024) if final else 4):
             chunk = stream.read(1024 * 1024)
             if not chunk:
                 break
             text = tail + chunk
+            if limit:
+                for match in re.finditer(rb"(?m)^[ \t]*nProcs[ \t]*:[ \t]*(\d{1,12})\b", text):
+                    peak = max(peak, int(match[1]))
+                    if peak > limit:
+                        return f"运行日志 nProcs={peak} 超出阶段并行上限 {limit}"
             for pattern in patterns:
                 if pattern.encode() in text:
                     return "触发人类阶段停止条件：" + pattern
             tail = text[-overlap:] if overlap else b""
-        _atomic_json(cursor_path, {"offset": stream.tell(), "tail": tail.hex()})
+        _atomic_json(cursor_path, {"offset": stream.tell(), "tail": tail.hex(), "peak_ranks": peak})
     return ""
 
 

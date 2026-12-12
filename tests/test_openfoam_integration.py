@@ -46,7 +46,9 @@ class OpenFOAMIntegration(unittest.TestCase):
         self.assertEqual(report["status"], "passed", report)
         self.assertEqual(case_manifest(self.case), before)
         self.assertEqual(check_preflight(self.case), [])
-        self.assertGreaterEqual(report["checks"]["smoke"]["steps_observed"], 3)
+        self.assertEqual(report["checks"]["smoke"]["steps_observed"], 10)
+        self.assertEqual(report["numerical_coverage"]["steps_found"], 10)
+        self.assertIn("continuity_peak", report["numerical_summary"])
         self.assertTrue(preflight(self.case, timeout=30, steps=10)["reused"])
         (self.case / "0/U").write_text(
             (self.case / "0/U").read_text().replace("(1 0 0)", "(2 0 0)")
@@ -57,6 +59,14 @@ class OpenFOAMIntegration(unittest.TestCase):
         self.assertTrue(updated["checks"]["mesh"]["reused"])
         self.assertNotEqual(updated["checks"]["smoke"]["log"], report["checks"]["smoke"]["log"])
         self.assertTrue((self.case / report["checks"]["smoke"]["log"]).exists())
+
+    def test_nested_dictionary_is_checked(self):
+        folder = self.case / "system" / "nested"
+        folder.mkdir()
+        (folder / "settings").write_text(foam_header("settings") + "a 1;")
+        report = preflight(self.case, steps=2)
+        self.assertEqual(report["status"], "passed", report)
+        self.assertTrue(any(command[-1].endswith("/nested/settings") for command in report["commands"]))
 
     def test_mpi_solver_runs_through_watcher(self):
         self.assertIsNotNone(shutil.which("mpirun"))

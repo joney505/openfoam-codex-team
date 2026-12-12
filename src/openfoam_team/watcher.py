@@ -192,17 +192,6 @@ def _monitor_owned(
     elif run["status"] not in ACTIVE_STATES:
         return _handle(case_dir, run_id, invoke_handler)
 
-    if child is None and not same_process(
-        case_dir, run.get("pid"), run.get("process_start_ticks")
-    ):
-        store.update(
-            run_id,
-            status="interrupted",
-            ended_at=now_iso(),
-            termination_reason="监控恢复时未找到匹配的计算进程。",
-        )
-        return _handle(case_dir, run_id, invoke_handler)
-
     while True:
         run = store.get(run_id)
         if run["status"] == "stop_requested":
@@ -224,6 +213,17 @@ def _monitor_owned(
             store.update(run_id, status="failed", ended_at=now_iso(), exit_code=exit_code,
                          termination_reason=reason)
             break
+        exit_code = child.poll() if child is not None else None
+        if exit_code is not None or (child is None and not same_process(
+            case_dir, run.get("pid"), run.get("process_start_ticks")
+        )):
+            reason = stage_stop_reason(case_dir, run, final=True)
+            if reason:
+                store.update(run_id, status="failed", ended_at=now_iso(), exit_code=exit_code,
+                             termination_reason=reason)
+            else:
+                _finish_exit(store, run_id, exit_code)
+            break
         if (
             run["timeout_seconds"] > 0
             and _elapsed_seconds(run) >= run["timeout_seconds"]
@@ -238,51 +238,29 @@ def _monitor_owned(
                 termination_reason=f"超过 {run['timeout_seconds']} 秒运行时限。",
             )
             break
-        if child is not None:
-            exit_code = child.poll()
-            if exit_code is not None:
-                status = "completed" if exit_code == 0 else "failed"
-                store.update(
-                    run_id,
-                    status=status,
-                    ended_at=now_iso(),
-                    exit_code=exit_code,
-                    termination_reason=(
-                        "计算命令正常退出。"
-                        if exit_code == 0
-                        else f"计算命令以非零退出码 {exit_code} 结束。"
-                    ),
-                )
-                break
-        elif not same_process(case_dir, run.get("pid"), run.get("process_start_ticks")):
-            store.update(
-                run_id,
-                status="interrupted",
-                ended_at=now_iso(),
-                termination_reason="恢复监控的进程已结束，无法取得可靠退出码。",
-            )
-            break
         store.update(run_id, heartbeat_at=now_iso())
         time.sleep(poll_seconds)
     _write_managed_stage_index(case_dir, run_id)
     return _handle(case_dir, run_id, invoke_handler)
 
 
+def _finish_exit(store: RunStore, run_id: str, code: Optional[int]) -> None:
+    run = store.get(run_id)
+    if run.get("worker_exit") is not None:
+        code = run["worker_exit"]
+    if code is None:
+        status, reason = "interrupted", "计算进程丢失且没有可信退出记录。"
+    elif code == 0:
+        status, reason = "completed", "计算命令正常退出。"
+    else:
+        status, reason = "failed", f"计算命令以非零退出码 {code} 结束。"
+    store.update(run_id, status=status, ended_at=run.get("worker_end") or now_iso(),
+                 exit_code=code, termination_reason=reason)
+
+
 def request_stop(case_dir: Path, run_id: str) -> Dict[str, Any]:
     store = RunStore(case_dir)
-    run = store.get(run_id)
-    if run["status"] not in ACTIVE_STATES:
-        return run
     store.update(run_id, status="stop_requested")
-    if run["status"] == "running" and not same_process(
-        case_dir, run.get("pid"), run.get("process_start_ticks")
-    ):
-        store.update(
-            run_id,
-            status="interrupted",
-            ended_at=now_iso(),
-            termination_reason="停止时未找到匹配的计算进程。",
-        )
     return store.get(run_id)
 
 
@@ -316,21 +294,14 @@ def recover_active(case_dir: Path) -> Dict[str, int]:
                 )
             except ProcessLookupError:
                 pass
-        if run["status"] == "queued" or (
-            run["status"] in ACTIVE_STATES
-            and same_process(case_dir, run.get("pid"), run.get("process_start_ticks"))
-        ):
+        if run["status"] in ACTIVE_STATES:
+            # Let the exclusive monitor reconcile the exit record and final log.
             spawn_watcher(case_dir, run["run_id"])
-            recovered += 1
-        elif run["status"] in ACTIVE_STATES:
-            store.update(
-                run["run_id"],
-                status="interrupted",
-                ended_at=now_iso(),
-                termination_reason="恢复扫描未找到匹配的计算进程。",
-            )
-            spawn_watcher(case_dir, run["run_id"])
-            interrupted += 1
+            if (run["status"] == "running" and run.get("worker_exit") is None
+                    and not same_process(case_dir, run.get("pid"), run.get("process_start_ticks"))):
+                interrupted += 1
+            else:
+                recovered += 1
         elif (
             run["status"]
             in {

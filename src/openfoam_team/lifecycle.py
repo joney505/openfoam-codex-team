@@ -125,7 +125,9 @@ def _stop_runs(case_dir: Path, grace_seconds: int) -> list[str]:
     stopped: list[str] = []
     for run in store.list(active_only=True):
         run_id = run["run_id"]
-        if run["status"] == "running" and same_process(
+        store.update(run_id, status="stop_requested")
+        run = store.get(run_id)
+        if run["status"] == "stop_requested" and same_process(
             case_dir, run.get("pid"), run.get("process_start_ticks")
         ):
             terminate_process_group(run, grace_seconds)

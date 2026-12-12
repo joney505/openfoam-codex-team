@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import os
 import sys
+import subprocess
+from pathlib import Path
+
+from .run_store import RunStore
 
 
 def main() -> None:
@@ -14,7 +18,10 @@ def main() -> None:
         raise SystemExit(126)
     with open(os.devnull, "rb") as null:
         os.dup2(null.fileno(), 0)
-    os.execv(argv[0], argv)
+    store = RunStore(Path.cwd())
+    code = subprocess.call(argv)
+    store.record_exit(os.environ["OPENFOAM_TEAM_RUN_ID"], code)
+    raise SystemExit(code if code >= 0 else 128 - code)
 
 
 if __name__ == "__main__":

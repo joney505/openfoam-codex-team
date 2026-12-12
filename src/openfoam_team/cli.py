@@ -165,6 +165,7 @@ def parser() -> argparse.ArgumentParser:
     script_check.add_argument("--case", required=True, type=Path)
     validation = commands.add_parser("preflight", help="run dictionary/mesh checks and isolated serial smoke")
     validation.add_argument("--case", required=True, type=Path)
+    validation.add_argument("--total-timeout", type=int, default=600)
     validation.add_argument("--timeout", type=int, default=120)
     validation.add_argument("--steps", type=int, default=10)
     validation.add_argument("--solver-artifact-id", default="")
@@ -408,7 +409,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         return
     if args.command == "preflight":
         try:
-            value = preflight(case_dir, timeout=args.timeout, steps=args.steps,
+            value = preflight(case_dir, timeout=args.timeout, steps=args.steps, total_timeout=args.total_timeout,
                               artifact_id=args.solver_artifact_id, force=args.force, reason=args.reason)
         except (OSError, ValueError, RuntimeError) as exc:
             raise SystemExit(str(exc)) from exc

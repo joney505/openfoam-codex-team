@@ -2,6 +2,23 @@
 
 本轮更新针对 2026-09-22 审查确认的十项缺陷，保持五角色流程与现有 CLI，收紧生产准入。
 
+## 三阶段更新与升级注意事项
+
+五个 Agent 与交接路径保持不变。升级后请在下一次生产运行前重新执行 preflight。
+旧报告缺少完整步数、求解器摘要和递归检查记录，不能直接作为新准入证据。
+
+1. SQLite 事务保护终态，已受理的停止请求保存 stop_requested_at。启动进程保存
+   worker_exit 与 worker_end。恢复监控优先核对退出记录，缺失记录且进程消失时仍标记
+   interrupted。升级前已启动的任务没有新版退出记录。
+2. smoke 按递增的 Time 和对应的 ExecutionTime、ClockTime 计数，必须完成全部请求步数。
+   自定义求解器缺少这些日志时会拒绝放行。报告绑定求解器实际路径、SHA-256 及产物 ID。
+   递归字典检查跳过 polyMesh、triSurface、geometry 目录和 stl、obj、gz 文件。
+3. --total-timeout 默认 600 秒，单命令使用剩余预算和 --timeout 的较小值。
+   复制和摘要等文件操作在检查点核对预算，不能中途抢占单次文件操作。
+   阶段监控读取 OpenFOAM 的 nProcs，超限判失败，结束时检查剩余日志。
+   这依赖程序输出，无法作为操作系统级 CPU 配额。预检保存数值摘要、告警与覆盖范围，
+   阻断 NaN 和 Inf。残差、守恒、Courant 数和物理验收阈值需根据具体工况确定。
+
 ## 行为变化
 
 - runner 使用只读沙箱，发现脚本问题交回 writer；原 RUNNER_SCRIPTS/runner_editable_scripts
@@ -36,11 +53,11 @@ openfoam-team preflight --case /path/to/case --steps 10 --timeout 120
 # --solver-artifact-id <artifact-id>
 ```
 
-preflight 将 0/、constant/、system/ 复制到 task/.runtime/ 的专用目录，检查字典与 checkMesh，
+preflight 将 0/、constant/、system/ 复制到 temp/ 的专用目录，检查字典与 checkMesh，
 再以 controlDict 的 application（或指定本地产物）执行串行、有界 smoke。
 只在副本中调整起止时间、写出周期及自适应设置；不写生产场，也不覆盖原 controlDict。
 每条命令默认最多 120 秒，可设置 1–3600 秒；步数可设置 1–100。日志固定保存到
-log/workflow/preflight-*.log，报告保存到 task/validation/preflight.json。
+log/workflow/preflight-*/preflight-*.log，报告保存到 task/validation/preflight.json。
 成功后清除该次临时副本，失败保留副本和错误记录。固定日志不参与普通辅助日志轮转。
 
 报告绑定输入、基础网格、脚本、证据日志 SHA-256 和 OpenFOAM 环境。writer 交接、排队和

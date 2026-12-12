@@ -94,10 +94,13 @@ def record_preflight_fixture(case):
         log = case / "log" / "workflow" / f"preflight-{name}.log"
         log.write_text("unit-test evidence\n")
         checks[name] = {"passed": True, "log": str(log.relative_to(case)), "sha256": _digest(log)}
+    from openfoam_team.validation import solver_identity
+    checks["smoke"].update(steps_requested=10, steps_observed=10)
+    checks["dictionaries"]["recursive"] = True
     report = case / "task" / "validation" / "preflight.json"
     report.parent.mkdir(exist_ok=True)
     report.write_text(json.dumps({"schema": "openfoam-preflight/v1", "status": "passed",
-                                  "environment": environment_identity(), "checks": checks,
+                                  "environment": environment_identity(), "checks": checks, "solver": solver_identity("/bin/bash"),
                                   "inputs": case_manifest(case)}))
 
 

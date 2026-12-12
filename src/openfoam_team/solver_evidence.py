@@ -27,6 +27,7 @@ FATAL_PATTERNS = {
     "floating_point_exception": re.compile(rb"Floating point exception(?![ \t]+trapping\b)", re.I),
     "segmentation_fault": re.compile(rb"Segmentation fault", re.I),
     "mpi_abort": re.compile(rb"MPI_ABORT", re.I),
+    "infinity": re.compile(rb"\bInf(?:inity)?\b", re.I),
     "nan": re.compile(rb"(?:^|[^A-Za-z])nan(?:[^A-Za-z]|$)", re.I),
 }
 
@@ -219,6 +220,7 @@ def _consume_reverse_line(state: dict[str, Any], raw: bytes, target_steps: int) 
             b"segmentation fault",
             b"mpi_abort",
             b"nan",
+            b"inf",
             b"solving for",
             b"pimple:",
             b"piso:",
@@ -238,7 +240,7 @@ def _consume_reverse_line(state: dict[str, Any], raw: bytes, target_steps: int) 
         state["terminal_marker"] = True
     if any(
         marker in lower
-        for marker in (b"fatal", b"floating", b"segmentation", b"mpi_abort", b"nan")
+        for marker in (b"fatal", b"floating", b"segmentation", b"mpi_abort", b"nan", b"inf")
     ):
         fatal_markers = set(state["fatal_markers"])
         for name, pattern in FATAL_PATTERNS.items():
