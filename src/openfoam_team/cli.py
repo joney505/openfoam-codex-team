@@ -22,6 +22,10 @@ MB_BYTES = 1024 * 1024
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(prog="openfoam-team")
     commands = result.add_subparsers(dest="command", required=True)
+    audit = commands.add_parser("solver-dossier-check", help="audit registered solver documentation")
+    audit.add_argument("--case", required=True, type=Path)
+    audit.add_argument("--artifact-id", required=True)
+    audit.add_argument("--final", action="store_true")
     references = commands.add_parser("solver-add-references", help="append existing local docs without changing artifact identity")
     references.add_argument("--case", required=True, type=Path)
     references.add_argument("--artifact-id", required=True)
@@ -324,6 +328,15 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         value = (resume_stage(args.case.resolve(), args.max_cycles) if args.command == "stage-resume"
                  else json.loads((args.case / "task/.runtime/stage.json").read_text()))
         print(json.dumps(value, ensure_ascii=False, indent=2))
+        return
+    if args.command == "solver-dossier-check":
+        from .dossier import dossier_errors
+        errors = dossier_errors(Path(load_config(args.case)["solver_library"]),
+                                args.artifact_id, final=args.final)
+        print(json.dumps({"artifact_id": args.artifact_id, "final": args.final,
+                          "passed": not errors, "errors": errors}, ensure_ascii=False, indent=2))
+        if errors:
+            raise SystemExit(1)
         return
     if args.command == "solver-add-references":
         from .solver_registry import add_artifact_references

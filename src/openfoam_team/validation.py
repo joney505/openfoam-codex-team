@@ -66,7 +66,7 @@ def complete_steps(text: str) -> int:
     raise ValueError("smoke 缺少正常 End。")
 
 
-def check_preflight(case: Path, artifact_id: str = "") -> list[str]:
+def check_preflight(case: Path, artifact_id: str = "", *, production: bool = False) -> list[str]:
     try:
         report = json.loads((case / REPORT).read_text())
         if (
@@ -97,6 +97,11 @@ def check_preflight(case: Path, artifact_id: str = "") -> list[str]:
         if report.get("artifact_id"):
             config = load_config(case)
             verify_artifact(Path(config["solver_library"]), report["artifact_id"])
+            if production:
+                from .dossier import dossier_errors
+                errors = dossier_errors(Path(config["solver_library"]), artifact_id)
+                if errors:
+                    return ["技术档案需由 coder 补齐：" + "；".join(errors)]
         for check in checks.values():
             log = case / check["log"]
             if (

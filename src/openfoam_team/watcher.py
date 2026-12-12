@@ -75,7 +75,9 @@ def queue_and_spawn(
     if (task_policy or {}).get("run_purpose", "production") not in {"production", "diagnostic"}:
         raise ValueError("invalid reviewed run purpose")
     command = validate_run_command(command, primary_run_script or load_config(case_dir)["primary_run_script"])
-    failures = check_preflight(case_dir, (task_policy or {}).get("solver_artifact_id", ""))
+    policy = task_policy or {}
+    failures = check_preflight(case_dir, policy.get("solver_artifact_id", ""),
+                               production=policy.get("run_purpose", "production") == "production")
     if failures:
         raise ValueError(" ".join(failures))
     store = RunStore(case_dir)
@@ -337,7 +339,7 @@ def _start_child(
     if run["input_manifest"] and input_manifest(case_dir) != run["input_manifest"]:
         raise ValueError("算例输入或脚本在批准后发生变化，必须重新审核。")
     artifact_id = run["task_policy"].get("solver_artifact_id", "")
-    failures = check_preflight(case_dir, artifact_id)
+    failures = check_preflight(case_dir, artifact_id, production=purpose == "production")
     if failures:
         raise ValueError(" ".join(failures))
     if artifact_id:

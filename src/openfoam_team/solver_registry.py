@@ -43,16 +43,29 @@ def initialize_solver_library(root: Path) -> None:
     if not index.exists():
         _atomic_json(index, {"schema": "openfoam-solver-index/v1", "artifacts": []})
     models = root / "docs" / "models" / "README.md"
+    template = (
+            "# 求解器与依赖库技术档案\n\n"
+            "按用途列出当前应用、配套库、诊断候选和历史版本。每个制品链接一份中文正文。\n\n"
+            "|用途与应用或库|制品 ID|SHA256|依赖|技术说明|验收状态|\n"
+            "|---|---|---|---|---|---|\n"
+    )
+    if models.is_symlink() or not models.resolve().is_relative_to(root):
+        raise ValueError("invalid model index path")
     if not models.exists():
-        models.write_text(
-            "# 求解器与依赖库技术档案\\n\\n"
-            "按用途列出当前应用、配套库、诊断候选和历史版本。每个制品链接一份中文正文。\\n\\n"
-            "|用途与应用或库|制品 ID|SHA256|依赖|技术说明|验收状态|\\n"
-            "|---|---|---|---|---|---|\\n",
-            encoding="utf-8",
-        )
+        models.write_text(template, encoding="utf-8")
+    elif models.read_text(encoding="utf-8") == template.replace("\n", r"\n"):
+        # Only migrate a byte-for-byte untouched legacy template.
+        models.write_text(template, encoding="utf-8")
     readme = root / "docs" / "README.md"
-    if not readme.exists():
+    if readme.exists():
+        if readme.is_symlink() or not readme.resolve().is_relative_to(root):
+            raise ValueError("invalid solver documentation homepage")
+        with readme.open("a+", encoding="utf-8") as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX)
+            stream.seek(0)
+            if "](models/README.md)" not in stream.read():
+                stream.write("\n\n[求解器与依赖库技术档案](models/README.md)\n")
+    else:
         readme.write_text(
             "# 本地求解器目录\n\n"
             "[求解器与依赖库技术档案](models/README.md) · 按用途查找控制方程、源码和验证边界。\n\n"

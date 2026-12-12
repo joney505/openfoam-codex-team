@@ -1065,7 +1065,10 @@ def build_workflow(
                            if inputs_before.get(key) != after.get(key)}
                 condition_changes = [key for key in changed if key == "simulation_spec.json"
                                      or key.startswith(("0/", "0.orig/", "constant/", "system/"))]
-                failures = check_preflight(case_dir, candidate_artifact_id or state.get("solver_artifact_id", ""))
+                failures = check_preflight(
+                    case_dir, candidate_artifact_id or state.get("solver_artifact_id", ""),
+                    production=result.get("run_purpose", "production") == "production",
+                )
                 if condition_changes and conditions_path.read_bytes() == conditions_before:
                     failures.append("实际工况输入已变化，但工况文档内容未更新。")
                 if failures:
@@ -1308,6 +1311,15 @@ def build_workflow(
             elif destination == "human" and result["status"] in {"completed", "validated"}:
                 destination = suspended_tasks[-1]["agent"]
                 result["details"].append(f"专项工作完成，返回{destination}继续保留的原任务。")
+        if role == "analyzer" and result["status"] == "validated" and active_artifact_id:
+            from .dossier import dossier_errors
+            errors = dossier_errors(Path(config["solver_library"]), active_artifact_id, final=True)
+            if errors:
+                destination = "human"
+                result["status"] = "blocked"
+                result["summary"] = "技术档案待验，暂不能确认最终验收。"
+                result["details"].extend(errors)
+                result["next_request"] = "人类：请安排 coder 补齐档案，随后由 analyzer 复核。"
         completion_repairs = state.get("completion_repairs", 0)
         if role in {"writer", "coder", "analyzer"} and result["status"] in {"completed", "validated"} and unfinished_completion(result):
             if not suspended_tasks or suspended_tasks[-1]["agent"] != role:

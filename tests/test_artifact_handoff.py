@@ -157,7 +157,7 @@ class ArtifactHandoffTests(unittest.TestCase):
                     final = build_workflow(backend, entry_point='coder').invoke(state)
                 self.assertEqual([c.args[0] for c in backend.invoke.call_args_list], ['coder','writer','runner'])
                 self.assertEqual(final['solver_artifact_id'], 'demo-app')
-                preflight.assert_called_once_with(case, 'demo-app')
+                preflight.assert_called_once_with(case, 'demo-app', production=True)
                 self.assertTrue((library/'registry/solvers/demo-support.json').is_file())
                 self.assertEqual(final['requested_solver_artifact_id'], pinned)
 
@@ -283,8 +283,10 @@ class SolverDossierTests(unittest.TestCase):
             for path in (homepage, models):
                 path.write_text('人工内容')
             initialize_solver_library(root)
-            for path in (homepage, models):
-                self.assertEqual(path.read_text(), '人工内容')
+            initialize_solver_library(root)
+            self.assertTrue(homepage.read_text().startswith('人工内容'))
+            self.assertEqual(homepage.read_text().count('(models/README.md)'), 1)
+            self.assertEqual(models.read_text(), '人工内容')
 
     def test_common_prompt_covers_dossier_sections(self):
         from openfoam_team.prompts import COMMON
